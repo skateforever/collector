@@ -61,17 +61,19 @@
 #                           interactive TTY UI back)
 #   OUTPUTS_DIR           — outputs directory (default: <root>/outputs)
 #   WORDLISTS_DIR         — wordlists directory (default: <root>/wordlists)
-#   WEB_REPORT_DB_DIR     — web-report results DB directory (default: <root>/support/web-report/db,
+#   DATABASE_DIR          — results DB directory (default: <root>/support/database,
 #                           i.e. mounted onto itself — same path host and container side) —
-#                           persists support/web-report/db/collector-results across
+#                           persists support/database/collector-results across
 #                           `docker run --rm` invocations; separate from OUTPUTS_DIR
 #                           since the DB isn't per-run recon output (see collector_db
-#                           in conf.d/operation.conf).
+#                           in conf.d/operation.conf). Shared by the web-report
+#                           dashboard AND collector-mcp.py — a sibling of both
+#                           under support/, not nested inside either.
 #   WEB_REPORT_RUN_DIR    — web-report runtime directory (default: <root>/support/web-report/run,
-#                           mounted onto itself, same as WEB_REPORT_DB_DIR above) —
+#                           mounted onto itself) —
 #                           persists support/web-report/run/web-report.{pid,log} across
 #                           `docker run --rm` invocations, same reasoning as
-#                           WEB_REPORT_DB_DIR (see functions/web_report.sh).
+#                           DATABASE_DIR (see functions/web_report.sh).
 #   CONF_D_DIR            — path to the conf.d/ directory (default: <root>/conf.d),
 #                           mounted whole so operation.conf, functions.conf,
 #                           and whichever of apis-recon.conf/apis-emails.conf
@@ -370,7 +372,7 @@ fi
 COLLECTOR_IMAGE="${COLLECTOR_IMAGE:-collector:latest}"
 OUTPUTS_DIR="${OUTPUTS_DIR:-${DEFAULT_ROOT}/outputs}"
 WORDLISTS_DIR="${WORDLISTS_DIR:-${DEFAULT_ROOT}/wordlists}"
-WEB_REPORT_DB_DIR="${WEB_REPORT_DB_DIR:-${DEFAULT_ROOT}/support/web-report/db}"
+DATABASE_DIR="${DATABASE_DIR:-${DEFAULT_ROOT}/support/database}"
 WEB_REPORT_RUN_DIR="${WEB_REPORT_RUN_DIR:-${DEFAULT_ROOT}/support/web-report/run}"
 MCP_RUN_DIR="${MCP_RUN_DIR:-${DEFAULT_ROOT}/support/mcp/run}"
 CONF_D_DIR="${CONF_D_DIR:-${DEFAULT_ROOT}/conf.d}"
@@ -458,7 +460,7 @@ MCP_PORT_MAPPING="${MCP_HOST_ADDRESS}:${MCP_HOST_PORT}:${MCP_CONTAINER_PORT}"
 # Pre-create the host directories that Docker would otherwise auto-create
 # as root when mounting them as volumes (which then breaks ownership of
 # the outputs produced inside the container).
-mkdir -p "${OUTPUTS_DIR}" "${WORDLISTS_DIR}" "${WEB_REPORT_DB_DIR}" "${WEB_REPORT_RUN_DIR}" "${MCP_RUN_DIR}" 2>/dev/null || true
+mkdir -p "${OUTPUTS_DIR}" "${WORDLISTS_DIR}" "${DATABASE_DIR}" "${WEB_REPORT_RUN_DIR}" "${MCP_RUN_DIR}" 2>/dev/null || true
 
 # Sanity check: if CONF_D_DIR (or its two required files) doesn't exist,
 # abort with a clear message — otherwise Docker would create an empty
@@ -583,8 +585,8 @@ fi
 # sit there anyway. Combined with a target flag, the recon about to run
 # will create the DB, so this check doesn't apply.
 if [[ "${want_report_up}" == "yes" && "${has_target_flag}" == "no" ]]; then
-    if [[ ! -s "${WEB_REPORT_DB_DIR}/collector-results" ]]; then
-        echo "collector-docker: no collector-results DB found at ${WEB_REPORT_DB_DIR}/collector-results" >&2
+    if [[ ! -s "${DATABASE_DIR}/collector-results" ]]; then
+        echo "collector-docker: no collector-results DB found at ${DATABASE_DIR}/collector-results" >&2
         echo "  run at least one recon first, e.g.: collector-docker -d <target> --recon" >&2
         exit 1
     fi
@@ -740,19 +742,21 @@ docker_common_args=(
     "${tz_args[@]}"
     -v "${OUTPUTS_DIR}:/opt/collector/outputs"
     -v "${WORDLISTS_DIR}:/opt/collector/wordlists"
-    -v "${WEB_REPORT_DB_DIR}:/opt/collector/support/web-report/db"
+    -v "${DATABASE_DIR}:/opt/collector/support/database"
     -v "${WEB_REPORT_RUN_DIR}:/opt/collector/support/web-report/run"
     -v "${CONF_D_DIR}:/opt/collector/conf.d:ro"
     "${script_mount_args[@]}"
     # MCP_RUN_DIR mounts AFTER script_mount_args, specifically after the
     # whole-support/ read-only mount it injects above — support/mcp/run is
-    # a SUBDIRECTORY of that same support/ mount, so this has to come
-    # later in the mount list to layer on top of (not get hidden by) the
-    # parent read-only mount. Unlike WEB_REPORT_DB_DIR/WEB_REPORT_RUN_DIR
-    # above (an unrelated top-level path, order-independent), this one
-    # genuinely nests inside support/ — same reasoning collector-mcp.py's
-    # own location under support/mcp/ already established (see
-    # functions/mcp_server.sh), just with a mount-order consequence here.
+    # a SUBDIRECTORY of that same support/ mount. Confirmed this is
+    # order-independent in practice (Docker resolves nested bind mounts
+    # at container-start time regardless of flag order, as long as the
+    # mountpoint directory already exists under the parent mount's
+    # source on the host — support/mcp/run/.gitkeep and
+    # support/database/.gitkeep both guarantee that) — DATABASE_DIR
+    # above and WEB_REPORT_RUN_DIR nest the same way and work the same
+    # way, listed earlier here only to stay grouped with
+    # OUTPUTS_DIR/WORDLISTS_DIR above for readability.
     -v "${MCP_RUN_DIR}:/opt/collector/support/mcp/run"
     "${alert_mount_args[@]}"
 )

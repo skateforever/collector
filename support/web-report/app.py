@@ -33,16 +33,17 @@ from flask import Flask, abort, g, render_template, request
 # the caller happened to `cd` before running `python3 app.py` (e.g. the
 # repo root instead of support/web-report/), silently creating/reading a
 # stray DB at <repo>/collector-results instead of the real
-# support/web-report/db/collector-results. start_web_report() always
-# exports both env vars correctly; these defaults only matter when
-# app.py is run by hand without them, and should still point at the
-# real locations. APP_DIR is support/web-report/ — two levels below the
-# repo root (same depth as collector-mcp.py's own REPO_ROOT, see that
-# file's comment on why that equivalence matters), so OUTPUT_DIR's
-# fallback needs .parent.parent, not .parent, to land back at the repo
-# root's outputs/.
+# support/database/collector-results. start_web_report() always exports
+# both env vars correctly; these defaults only matter when app.py is
+# run by hand without them, and should still point at the real
+# locations. APP_DIR is support/web-report/, so APP_DIR.parent is
+# support/ itself — DB_PATH's fallback just needs "database" under
+# that, a sibling of web-report/ and mcp/. OUTPUT_DIR's fallback needs
+# one more .parent (APP_DIR.parent.parent) to land back at the repo
+# root's outputs/ — same depth as collector-mcp.py's own REPO_ROOT, see
+# that file's comment on why that equivalence matters.
 APP_DIR = Path(__file__).resolve().parent
-DB_PATH = Path(os.environ.get("COLLECTOR_DB") or (APP_DIR / "db" / "collector-results")).resolve()
+DB_PATH = Path(os.environ.get("COLLECTOR_DB") or (APP_DIR.parent / "database" / "collector-results")).resolve()
 OUTPUT_DIR = Path(os.environ.get("COLLECTOR_OUTPUT_DIR") or (APP_DIR.parent.parent / "outputs")).resolve()
 
 app = Flask(__name__)

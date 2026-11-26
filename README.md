@@ -38,7 +38,7 @@ Install it once and use it like a native command:
 
 ```bash
 sudo install -m 0755 /opt/collector/collector-docker /usr/local/bin/collector-docker
-sudo mkdir -p /opt/collector/{outputs,wordlists,support/web-report/db,support/web-report/run,support/mcp/run}
+sudo mkdir -p /opt/collector/{outputs,wordlists,support/database,support/web-report/run,support/mcp/run}
 sudo cp -r /opt/collector/conf.d /opt/collector/conf.d
 ```
 
@@ -49,7 +49,7 @@ Override defaults via environment variables (`<root>` is the checkout directory 
 | `COLLECTOR_IMAGE` | `collector:latest` |
 | `OUTPUTS_DIR` | `<root>/outputs` (mounted to `/opt/collector/outputs`) |
 | `WORDLISTS_DIR` | `<root>/wordlists` (mounted to `/opt/collector/wordlists`) |
-| `WEB_REPORT_DB_DIR` | `<root>/support/web-report/db` (mounted onto itself, `/opt/collector/support/web-report/db`) |
+| `DATABASE_DIR` | `<root>/support/database` (mounted onto itself, `/opt/collector/support/database`) |
 | `WEB_REPORT_RUN_DIR` | `<root>/support/web-report/run` (mounted onto itself, `/opt/collector/support/web-report/run`) |
 | `MCP_RUN_DIR` | `<root>/support/mcp/run` (mounted onto itself, `/opt/collector/support/mcp/run`) |
 | `CONF_D_DIR` | `<root>/conf.d` (mounted to `/opt/collector/conf.d`) |
@@ -177,7 +177,7 @@ The web-report dashboard **never starts unless you explicitly ask for it** with 
 
 | Flag | Description |
 |------|-------------|
-| `-ru \| --report-up` | Requests the dashboard. **Alone** (no target flag): opens it read-only against the existing `outputs/` directory and exits when stopped — skips recon entirely; requires `collector-results` (in `support/web-report/db/`) from a previous run, and fails with a clear message if that file doesn't exist yet. **Combined** with a target flag and `--recon` (e.g. `-d target.com --recon --report-up`): runs the recon first, then brings the dashboard up and keeps the container running afterward. Either way, Ctrl-C or `--shutdown` (from another shell) stops it. |
+| `-ru \| --report-up` | Requests the dashboard. **Alone** (no target flag): opens it read-only against the existing `outputs/` directory and exits when stopped — skips recon entirely; requires `collector-results` (in `support/database/`) from a previous run, and fails with a clear message if that file doesn't exist yet. **Combined** with a target flag and `--recon` (e.g. `-d target.com --recon --report-up`): runs the recon first, then brings the dashboard up and keeps the container running afterward. Either way, Ctrl-C or `--shutdown` (from another shell) stops it. |
 | `-mu \| --mcp-up` | Requests the [MCP server](support/mcp/MCP.md) (`collector-mcp.py`) as a long-lived `streamable-http` service, managed the same way as the dashboard above. **Alone** (no target flag): starts it and keeps the process alive until stopped. **Combined** with a target flag and `--recon`: runs the recon first, then starts the server (after `--report-up`'s own dashboard, if both are passed) and keeps the container running afterward. Requires `collector_mcp_transport="streamable-http"` in `conf.d/operation.conf` — fails with a clear message otherwise (the default `stdio` transport has no network port for a background/foreground service to bind). |
 | `-sd \| --shutdown` | Stop **everything** running in the container — the dashboard and/or the MCP server, whichever (if either) were started, however they were started (alone or combined with a recon). **Must be used alone**: passing any other flag alongside it is rejected with a usage error (checked both by `collector-docker` and by `collector` itself). Sends SIGTERM to each running service, waits 5 s, then SIGKILLs if needed; no-op for a service that wasn't running. Via `collector-docker` it does the equivalent `docker stop collector-reconnaissance` on the host — the whole container, not a per-service stop. |
 
@@ -370,14 +370,14 @@ Both use `collector-docker` — each run fires an ephemeral container. Results p
 
 ## Results database (SQLite)
 
-After every run, `db_usage()` upserts the latest row into `support/web-report/db/collector-results` (path resolved from `collector_db` in `conf.d/operation.conf`; lives on its own volume — `WEB_REPORT_DB_DIR` — independent of `outputs/`, since it isn't per-run recon output). Schema: `targets(domain PK)` + `recon_runs(domain, run_id, ...)` with composite PK, `latest_run` view. Ingestion is idempotent — re-importing the same `run_id` only writes on payload change.
+After every run, `db_usage()` upserts the latest row into `support/database/collector-results` (path resolved from `collector_db` in `conf.d/operation.conf`; lives on its own volume — `DATABASE_DIR` — independent of `outputs/`, since it isn't per-run recon output, and shared by the web-report dashboard and collector-mcp.py). Schema: `targets(domain PK)` + `recon_runs(domain, run_id, ...)` with composite PK, `latest_run` view. Ingestion is idempotent — re-importing the same `run_id` only writes on payload change.
 
 ```bash
 # Access from outside the container
-sqlite3 /opt/collector/support/web-report/db/collector-results \
+sqlite3 /opt/collector/support/database/collector-results \
   "SELECT domain, run_date, findings_critical, findings_high, js_secrets FROM latest_run ORDER BY findings_critical DESC;"
 
-sqlite3 /opt/collector/support/web-report/db/collector-results \
+sqlite3 /opt/collector/support/database/collector-results \
   "SELECT run_date, subdomains, webapp_consolidated, findings_critical FROM recon_runs WHERE domain='example.com' ORDER BY run_date DESC LIMIT 10;"
 ```
 
@@ -403,7 +403,7 @@ collector-docker -d example.com --recon --report-up
 collector-docker --shutdown            # stop when done
 ```
 
-`--report-up` names its container `collector-reconnaissance` (override with `COLLECTOR_CONTAINER_NAME=<name>`) and refuses to start when one is already running. Passed alone, it requires `collector-results` to exist in the `support/web-report/db/` directory — otherwise it aborts with a clear message rather than serving an empty dashboard.
+`--report-up` names its container `collector-reconnaissance` (override with `COLLECTOR_CONTAINER_NAME=<name>`) and refuses to start when one is already running. Passed alone, it requires `collector-results` to exist in the `support/database/` directory — otherwise it aborts with a clear message rather than serving an empty dashboard.
 
 Or set `cloudflare_tunnel="yes"` in `conf.d/operation.conf` for an ephemeral `https://*.trycloudflare.com` URL (only meaningful when `--report-up` is combined with a recon, since that's the only background-dashboard case; `--report-up` alone doesn't publish a tunnel).
 

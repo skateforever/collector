@@ -28,30 +28,31 @@ collector_simulation_report*.md
 # The SQLite results DB (collector_db in conf.d/operation.conf) and the
 # web-report pidfile/logfile (see functions/web_report.sh) — both can
 # contain host-specific runtime state (the DB spans every target ever
-# scanned on this host). Docker mounts the host's own support/web-report/db
+# scanned on this host). Docker mounts the host's own support/database
 # and support/web-report/run onto themselves in the container — same path
 # on both sides, no separate host-side directory name to alias (see
 # docker-compose.yaml / collector-docker) — so their contents are
 # gitignored directly here instead of via a distinct top-level dir. The
 # .gitkeep files stay tracked so both directories are static — always
 # present after a checkout, never created by code at runtime.
-support/web-report/db/*
-!support/web-report/db/.gitkeep
+# support/database is shared by the web-report dashboard AND
+# collector-mcp.py — neither owns it, it's a sibling of both.
+support/database/*
+!support/database/.gitkeep
 support/web-report/run/*
 !support/web-report/run/.gitkeep
 
 # collector-mcp.py's own pidfile/logfile (see functions/mcp_server.sh) —
 # same host-specific-runtime-state reasoning as support/web-report/run/
 # above, just under support/mcp/ instead since that's where
-# collector-mcp.py itself lives (not a sibling of support/web-report/db,
-# no DB of its own to be sibling to). The .gitkeep stays tracked so the
+# collector-mcp.py itself lives. The .gitkeep stays tracked so the
 # directory is always present after a checkout, never created by code
 # at runtime.
 support/mcp/run/*
 !support/mcp/run/.gitkeep
 
 # Local override for compose: lets the user point OUTPUTS_DIR / WORDLISTS_DIR
-# / WEB_REPORT_DB_DIR / CONF_D_DIR elsewhere without modifying the YAML.
+# / DATABASE_DIR / CONF_D_DIR elsewhere without modifying the YAML.
 .env
 
 # Real API key files — carry live credentials (Shodan, SecurityTrails,

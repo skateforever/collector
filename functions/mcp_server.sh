@@ -195,7 +195,7 @@ run_mcp_server(){
     # conf.d/operation.conf on its own when it can read that file — but
     # exported anyway for the same belt-and-suspenders reason run_web_report
     # exports COLLECTOR_DB/COLLECTOR_OUTPUT_DIR for app.py.
-    export COLLECTOR_DB="${collector_db:-${collector_path}/${web_report_dir:-support/web-report}/db/${collector_db_name:-collector-results}}"
+    export COLLECTOR_DB="${collector_db}"
     export COLLECTOR_OUTPUT_DIR="${output_dir}"
 
     if [[ "${mode}" == "foreground" ]]; then

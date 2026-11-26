@@ -104,9 +104,10 @@ collector/
 │   │   ├── collector-mcp.py            read-only tools: targets, runs, artifacts, findings, diffs
 │   │   ├── MCP.md                      setup, tool reference, container/host path rewrite
 │   │   └── requirements.txt            mcp SDK (<2, FastMCP)
+│   ├── database/                       volume (DATABASE_DIR) — collector-results (SQLite),
+│   │                                   shared by web-report AND collector-mcp.py
 │   ├── web-report/                     read-only dashboard (Flask + HTMX + gunicorn)
 │   │   ├── app.py                      routes, reads collector-results
-│   │   ├── db/                         volume (WEB_REPORT_DB_DIR) — collector-results (SQLite)
 │   │   ├── requirements.txt            flask, gunicorn
 │   │   └── templates/                  index, target, runs, findings, diff, artifact, raw
 │   └── templates/                      drop-ins for automation
@@ -219,7 +220,7 @@ Every final artifact lives under `outputs/<domain>/recon_YYYYMMDD/`:
 ### Synthesis and persistence
 `report/llm-prompt.txt` — single bundle with every artifact above plus an instruction header; ready to paste into any LLM for follow-up analysis.
 `<domain>_history.csv` (inside this `report/`) — one row per run, feeds the trend view in the dashboard.
-`support/web-report/db/collector-results` (its own volume, `WEB_REPORT_DB_DIR`) — SQLite with `targets(domain PK)` + `recon_runs(domain, run_id, ...)` + `latest_run` view. Idempotent: re-running the same `run_id` only writes when the payload changes.
+`support/database/collector-results` (its own volume, `DATABASE_DIR`, shared by web-report and collector-mcp.py) — SQLite with `targets(domain PK)` + `recon_runs(domain, run_id, ...)` + `latest_run` view. Idempotent: re-running the same `run_id` only writes when the payload changes.
 
 ## 5. How to run collector
 
@@ -365,7 +366,7 @@ collector-docker -d example.com --recon --report-up
 collector-docker --shutdown           # stop when done
 ```
 
-`--report-up` alone requires a `collector-results` inside `support/web-report/db/` (it aborts with a clear message otherwise, before even starting a container); combined with a recon, that recon is what creates the DB, so no such preflight applies. Either way it refuses to start when another instance is already running (via container-name collision + pidfile), and the dashboard itself is a strict read-only path — the Flask app opens the SQLite database with `mode=ro`. The wrapper names the container `collector-reconnaissance` (override via `COLLECTOR_CONTAINER_NAME=<name>` in the environment), which is what `--shutdown` targets on the host regardless of which of the two forms above started it (and regardless of whether the MCP server is also running there — see 5.6 below).
+`--report-up` alone requires a `collector-results` inside `support/database/` (it aborts with a clear message otherwise, before even starting a container); combined with a recon, that recon is what creates the DB, so no such preflight applies. Either way it refuses to start when another instance is already running (via container-name collision + pidfile), and the dashboard itself is a strict read-only path — the Flask app opens the SQLite database with `mode=ro`. The wrapper names the container `collector-reconnaissance` (override via `COLLECTOR_CONTAINER_NAME=<name>` in the environment), which is what `--shutdown` targets on the host regardless of which of the two forms above started it (and regardless of whether the MCP server is also running there — see 5.6 below).
 
 `--shutdown` must be used alone — passing any other flag alongside it (a target flag, `--report-up`, anything) is rejected with a usage error instead of silently ignored. This is checked twice: by `collector-docker` on the host (before it even touches Docker) and by `collector` itself inside the container (so the rule holds even if you call `collector` directly, bypassing the wrapper).
 
@@ -428,6 +429,6 @@ Key behaviors controlled by these variables:
 
 ## 6. Further details
 
-For the full reference of every flag, the wrapper's environment variables (`COLLECTOR_IMAGE`, `OUTPUTS_DIR`, `WORDLISTS_DIR`, `WEB_REPORT_DB_DIR`, `CONF_D_DIR`, `WEB_REPORT_HOST_ADDRESS`, `WEB_REPORT_HOST_PORT`, `NOTIFY_CONFIG`), the `conf.d/*.conf` parameters (timeouts, threads, port lists, API keys, Cloudflare quick-tunnel options), the cron/systemd templates, the `projectdiscovery/notify` integration, the SQLite schema and ready-made queries, **see the `README.md` in the collector repository**.
+For the full reference of every flag, the wrapper's environment variables (`COLLECTOR_IMAGE`, `OUTPUTS_DIR`, `WORDLISTS_DIR`, `DATABASE_DIR`, `CONF_D_DIR`, `WEB_REPORT_HOST_ADDRESS`, `WEB_REPORT_HOST_PORT`, `NOTIFY_CONFIG`), the `conf.d/*.conf` parameters (timeouts, threads, port lists, API keys, Cloudflare quick-tunnel options), the cron/systemd templates, the `projectdiscovery/notify` integration, the SQLite schema and ready-made queries, **see the `README.md` in the collector repository**.
 
 > **Warning:** collector generates a significant amount of traffic. Use only against targets you have explicit authorization to test.

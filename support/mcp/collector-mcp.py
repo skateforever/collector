@@ -30,7 +30,7 @@ environment variables remain for a one-off override without editing
 that file (e.g. a quick debugging session).
 
 This file lives under support/mcp/ (two levels below the repo root,
-not sibling to support/web-report/db/ or outputs/) — see REPO_ROOT
+not sibling to support/database/ or outputs/) — see REPO_ROOT
 below for how its path fallbacks account for that.
 
 COLLECTOR_CONTAINER_OUTPUT_DIR / collector_mcp_output_dir exist only
@@ -104,18 +104,17 @@ def _config(env_name: str, conf_name: str, default: str) -> str:
 # should still point at the real locations rather than wherever the
 # caller happened to `cd` from.
 #
-# collector_db in operation.conf is itself "${collector_path}/${web_report_dir}/db/${collector_db_name}"
+# collector_db in operation.conf is itself "${collector_path}/support/database/${collector_db_name}"
 # — an expression _read_operation_conf_var() can't resolve (no
-# ${collector_path} in this Python process). web_report_dir and
-# collector_db_name are plain literals though, so COLLECTOR_DB is
-# rebuilt from those two instead of trying to read collector_db
-# itself. COLLECTOR_OUTPUT_DIR has no such equivalent in
-# operation.conf (output_dir there is always the CONTAINER path, see
+# ${collector_path} in this Python process). collector_db_name is a
+# plain literal though, so COLLECTOR_DB is rebuilt from REPO_ROOT +
+# that literal instead of trying to read collector_db itself.
+# COLLECTOR_OUTPUT_DIR has no such equivalent in operation.conf
+# (output_dir there is always the CONTAINER path, see
 # CONTAINER_OUTPUT_DIR below) — collector_mcp_output_dir is this file's
 # own, HOST-side counterpart.
-_web_report_dir = _config("", "web_report_dir", "support/web-report")
 _collector_db_name = _config("", "collector_db_name", "collector-results")
-DB_PATH = Path(os.environ.get("COLLECTOR_DB") or (REPO_ROOT / _web_report_dir / "db" / _collector_db_name)).resolve()
+DB_PATH = Path(os.environ.get("COLLECTOR_DB") or (REPO_ROOT / "support" / "database" / _collector_db_name)).resolve()
 OUTPUT_DIR = Path(_config("COLLECTOR_OUTPUT_DIR", "collector_mcp_output_dir", "") or (REPO_ROOT / "outputs")).resolve()
 
 # report_dir, as stored in recon_runs, is ALWAYS the CONTAINER-side path

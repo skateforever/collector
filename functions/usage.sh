@@ -27,7 +27,7 @@ usage(){
     echo -e "\t\t\t\t        The webapp_enum function will be ignored, and the recon execution will be finished."
     echo -e "\t-ru |--report-up              - Requests the web-report dashboard. The dashboard never starts unless this flag is passed."
     echo -e "\t\t\t\t        Alone (no target flag): opens it read-only against the existing outputs directory and exits when stopped. Skips recon entirely."
-    echo -e "\t\t\t\t        Requires ${yellow}collector-results${reset} inside ${yellow}support/web-report/db${reset} — fails with a clear message if no recon has completed yet."
+    echo -e "\t\t\t\t        Requires ${yellow}collector-results${reset} inside ${yellow}support/database${reset} — fails with a clear message if no recon has completed yet."
     echo -e "\t\t\t\t        Combined with ${yellow}-d|--domain${reset} (or ${yellow}-dl${reset}/${yellow}-u${reset}) and ${yellow}-r|--recon${reset}: runs recon first, then brings the dashboard up and keeps the process alive afterward."
     echo -e "\t\t\t\t        Either way, Ctrl-C, ${yellow}--shutdown${reset}, or ${yellow}docker stop${reset} on the host stops the dashboard and exits."
     echo -e "\t-s  |--subdomain-brute        - Specify the wordlist to put in dns_wordlist array and execute gobuster and dnssearch brute force, ${red}used only with${reset} ${yellow}-d|--domain${reset}."

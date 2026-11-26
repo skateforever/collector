@@ -94,7 +94,7 @@ through as a literal string, unresolved — don't introduce one.
 
 | Variable | conf.d/operation.conf | Default | Meaning |
 |----------|------------------------|---------|---------|
-| `COLLECTOR_DB` | *(rebuilt from `web_report_dir` + `collector_db_name`, both literals)* | `${collector_path}/support/web-report/db/collector-results` | Path to the SQLite results DB, opened `mode=ro`. |
+| `COLLECTOR_DB` | *(rebuilt from `collector_db_name`, a literal)* | `${collector_path}/support/database/collector-results` | Path to the SQLite results DB, opened `mode=ro`. Shared by this server and the web-report dashboard — a sibling of both under `support/`, owned by neither. |
 | `COLLECTOR_OUTPUT_DIR` | `collector_mcp_output_dir` | `${collector_path}/outputs` | Host-side path corresponding to the container's `outputs/` — i.e. the same directory `collector-docker`'s `OUTPUTS_DIR` bind-mounts from. Ships as `"${collector_path}/outputs"` — correct out of the box for any checkout; only change it if `OUTPUTS_DIR` points somewhere else. |
 | `COLLECTOR_CONTAINER_OUTPUT_DIR` | `output_dir` *(reused directly)* | `/opt/collector/outputs` | The container-side prefix stored in `report_dir` — this is `operation.conf`'s own `output_dir`, the exact value collector itself writes to the DB. Only set the env var if `operation.conf` genuinely isn't reachable from wherever this server runs. |
 | `COLLECTOR_MCP_TRANSPORT` | `collector_mcp_transport` | `stdio` | `stdio` (local subprocess) or `streamable-http` (plain HTTP server — see the dedicated section and its security warning below). Ships as `streamable-http` so `-mu|--mcp-up` works out of the box; set back to `stdio` if you only ever launch this script directly from an MCP client. |
@@ -103,12 +103,12 @@ through as a literal string, unresolved — don't introduce one.
 | `COLLECTOR_MCP_PORT` | `collector_mcp_port` | `8010` | Bind port, only used when the transport is `streamable-http`. **Must not collide with `web_report_container_port`/`web_report_host_port`** — see the next section. |
 
 `COLLECTOR_DB`'s conf-file path is special: `operation.conf`'s own
-`collector_db` variable is itself `${collector_path}/${web_report_dir}/db/${collector_db_name}`
-— `${web_report_dir}` isn't handled by the `${collector_path}`
-substitution above, so this one expression as a whole still can't be
-read directly. `web_report_dir` and `collector_db_name` are plain
-literals on their own though, so `COLLECTOR_DB`'s default is rebuilt
-from those two directly instead of trying to read `collector_db`
+`collector_db` variable is itself `${collector_path}/support/database/${collector_db_name}`
+— this one expression as a whole still can't be read directly, since
+only the `${collector_path}` part of it gets substituted above.
+`collector_db_name` is a plain literal on its own though, so
+`COLLECTOR_DB`'s default is rebuilt from `REPO_ROOT`/`support/database`
+plus that literal directly, instead of trying to read `collector_db`
 itself.
 
 The hardcoded fallbacks (used only when `conf.d/operation.conf` itself
@@ -120,7 +120,7 @@ one-level-up resolution.
 
 If you're running this checkout exactly as documented in the main
 [README](../../README.md) (`collector-docker` with its default
-`OUTPUTS_DIR`/`WEB_REPORT_DB_DIR`), the defaults above already point at
+`OUTPUTS_DIR`/`DATABASE_DIR`), the defaults above already point at
 the right place — **no configuration is required**, just point your
 MCP client at the script (see below).
 
@@ -493,7 +493,7 @@ curl -s -X POST "http://127.0.0.1:${MCP_PORT}/mcp" \
 The JSON-RPC `result` looks like:
 
 ```json
-{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"{\n  \"ok\": true,\n  \"targets\": 3,\n  \"db\": \"/path/to/collector/support/web-report/db/collector-results\",\n  \"output_dir\": \"/path/to/collector/outputs\"\n}"}],"isError":false}}
+{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"{\n  \"ok\": true,\n  \"targets\": 3,\n  \"db\": \"/path/to/collector/support/database/collector-results\",\n  \"output_dir\": \"/path/to/collector/outputs\"\n}"}],"isError":false}}
 ```
 
 Two layers to read here, and this is the part that trips people up:
