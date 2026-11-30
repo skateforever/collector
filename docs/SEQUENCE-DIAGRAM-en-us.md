@@ -133,7 +133,8 @@ flowchart LR
     D["Domain"] --> SE["Subdomain enumeration<br/>60+ sources + bruteforce"]
     SE --> RES["DNS resolution<br/>+ aliveness"]
     RES --> INF["Infra mapping<br/>ASN / CIDR / PTR sweep"]
-    INF --> WD["Webapp discovery<br/>HTTP probe + vhost validation"]
+    INF --> TAKEOVER["Takeover scan<br/>CNAME chain + provider fingerprint"]
+    TAKEOVER --> WD["Webapp discovery<br/>HTTP probe + vhost validation"]
     WD --> TECH["Tech fingerprint"]
     TECH --> ENUM["Enumeration<br/>dirsearch / gobuster + robots / sitemap"]
     ENUM --> CRAWL["Crawling<br/>JS secrets/params + spider"]
@@ -198,6 +199,8 @@ sequenceDiagram
     rect rgba(100,120,200,0.12)
     Note over Orc,FS: Phase 2 — infra mapping, port/IP scan, webapp discovery
     Orc->>Orc: infra_data() → infra_ipv4.txt / infra_as.txt
+    Orc->>Scn: takeover_scan() over domains_without_resolution.txt
+    Scn->>FS: domains_takeover.txt (STRONG/MEDIUM/WEAK)
     Orc->>Src: asn-sweep.sh + ptr-sweep.sh over infra_ipv4.txt
     Src->>FS: new hosts merged back into domains_found.txt (re-resolved)
     Orc->>Scn: nmap_scan() / shodan_scan()
@@ -248,6 +251,11 @@ Note the two `start_*` calls happen **before** `message(finished)`, and
 it — both are deliberate fixes baked into the current code: deferring the
 "finished!" line used to mean it only appeared once the container (and its
 possibly hours-long dashboard hold) stopped.
+
+`takeover_scan()` deliberately runs **before** the ASN/PTR sweep and before
+`vhost_check`/`vhost_probe`: `vhost_check` prunes confirmed vhosts out of
+`domains_without_resolution.txt` (takeover's own input), which would hide
+those hosts from the takeover check entirely if it ran after.
 
 ## 5. Post-run consumption (dashboard & MCP reads)
 
@@ -337,6 +345,7 @@ Two narrower entry points reuse the same per-target machinery:
         ├── domains_alive.txt                       subdomains that resolve
         ├── domains_without_resolution.txt         candidates for vhost probing
         ├── domains_excluded.txt
+        ├── domains_takeover.txt                   subdomain-takeover candidates (vhost<TAB>cname_chain<TAB>provider<TAB>confidence<TAB>fpr), STRONG/MEDIUM/WEAK
         ├── domains_aliases.txt
         ├── domains_thirdpart.txt
         ├── domains_infrastructure.txt
@@ -761,14 +770,15 @@ sequenceDiagram
 ## 13. Exposing a new artifact in the dashboard/MCP
 
 A file your source or scanner writes under `report_dir` is **not**
-automatically visible anywhere except on disk. Three independent exposure
+automatically visible anywhere except on disk. Four independent exposure
 paths exist, and a given artifact can be wired into any subset of them:
 
 | Exposure path | What it does | Where to add it |
 |---|---|---|
 | LLM bundle (text) | Concatenates the file verbatim into `llm-prompt.txt` | `functions/llm_prompt.sh::build_llm_prompt()` — add an `llm_emit_artifact` call |
 | LLM bundle (JSON) | Automatic — walks `report_dir` recursively | `functions/llm_json.sh::build_llm_json()` — usually nothing to do; add a `case` skip only if the file should be excluded |
-| Dashboard / MCP | Serves the file through a whitelisted route/tool | `ARTIFACT_KINDS` (or `RAW_FILES` for an unstructured dump) in **both** `support/web-report/app.py` and `support/mcp/collector-mcp.py` |
+| Dashboard / MCP (own artifact page) | Serves the file through a whitelisted route/tool | `ARTIFACT_KINDS` (or `RAW_FILES` for an unstructured dump) in **both** `support/web-report/app.py` and `support/mcp/collector-mcp.py` |
+| Dashboard / MCP (merge into findings) | Shows up alongside nuclei findings in the existing Findings view/tool, instead of its own page — only worth it when your artifact is itself a list of findings with a severity concept | A `parse_<name>()` function mapping your file's own confidence/severity vocabulary onto `parse_nuclei()`'s dict shape (`template`/`proto`/`severity`/`url`/`extras`/`raw`), merged into `findings_all` inside `findings()`/`get_findings()` — again in **both** `app.py` and `collector-mcp.py`. `scans/takeover.sh`'s `domains_takeover.txt` is the one artifact wired this way today: `parse_takeover()` maps its STRONG/MEDIUM/WEAK confidence to high/medium/info, with zero template changes needed since both templates already render a generic list of these dicts |
 | Diff vs. previous run | Produces a `*_diff.txt` + notifies on new lines | `functions/diff.sh::diff_artifacts()` — add a `diff_file` call |
 
 ### 13.1 Sequence — wiring a new artifact into both consumers

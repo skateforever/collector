@@ -136,7 +136,8 @@ flowchart LR
     D["Domínio"] --> SE["Enumeração de subdomínios<br/>60+ fontes + bruteforce"]
     SE --> RES["Resolução DNS<br/>+ vivacidade"]
     RES --> INF["Mapeamento de infra<br/>ASN / CIDR / PTR sweep"]
-    INF --> WD["Descoberta de webapp<br/>probe HTTP + validação de vhost"]
+    INF --> TAKEOVER["Scan de takeover<br/>cadeia CNAME + fingerprint de provedor"]
+    TAKEOVER --> WD["Descoberta de webapp<br/>probe HTTP + validação de vhost"]
     WD --> TECH["Fingerprint de tecnologia"]
     TECH --> ENUM["Enumeração<br/>dirsearch / gobuster + robots / sitemap"]
     ENUM --> CRAWL["Crawling<br/>segredos/params de JS + spider"]
@@ -202,6 +203,8 @@ sequenceDiagram
     rect rgba(100,120,200,0.12)
     Note over Orc,FS: Fase 2 — mapeamento de infra, scan de porta/IP, descoberta de webapp
     Orc->>Orc: infra_data() → infra_ipv4.txt / infra_as.txt
+    Orc->>Scn: takeover_scan() sobre domains_without_resolution.txt
+    Scn->>FS: domains_takeover.txt (STRONG/MEDIUM/WEAK)
     Orc->>Src: asn-sweep.sh + ptr-sweep.sh sobre infra_ipv4.txt
     Src->>FS: novos hosts mesclados de volta em domains_found.txt (reresolvidos)
     Orc->>Scn: nmap_scan() / shodan_scan()
@@ -253,6 +256,11 @@ imediatamente em vez de postergá-la — ambas são correções deliberadas já 
 código atual: postergar a linha "finished!" significava que ela só aparecia
 quando o container (e seu hold de dashboard, possivelmente de horas)
 parasse.
+
+`takeover_scan()` roda deliberadamente **antes** do sweep ASN/PTR e antes de
+`vhost_check`/`vhost_probe`: `vhost_check` remove vhosts confirmados de
+`domains_without_resolution.txt` (o próprio input do takeover), o que
+esconderia esses hosts do takeover inteiramente se ele rodasse depois.
 
 ## 5. Consumo pós-execução (leituras do dashboard & MCP)
 
@@ -347,6 +355,7 @@ alvo:
         ├── domains_alive.txt                       subdomínios que resolvem
         ├── domains_without_resolution.txt         candidatos a probe de vhost
         ├── domains_excluded.txt
+        ├── domains_takeover.txt                   candidatos a subdomain takeover (vhost<TAB>cname_chain<TAB>provider<TAB>confidence<TAB>fpr), STRONG/MEDIUM/WEAK
         ├── domains_aliases.txt
         ├── domains_thirdpart.txt
         ├── domains_infrastructure.txt
@@ -780,7 +789,7 @@ sequenceDiagram
 ## 13. Expondo um novo artefato no dashboard/MCP
 
 Um arquivo que sua fonte ou scanner grava sob `report_dir` **não** fica
-automaticamente visível em nenhum lugar além do disco. Existem três
+automaticamente visível em nenhum lugar além do disco. Existem quatro
 caminhos de exposição independentes, e um dado artefato pode ser conectado
 a qualquer subconjunto deles:
 
@@ -788,7 +797,8 @@ a qualquer subconjunto deles:
 |---|---|---|
 | Pacote LLM (texto) | Concatena o arquivo verbatim em `llm-prompt.txt` | `functions/llm_prompt.sh::build_llm_prompt()` — adicione uma chamada `llm_emit_artifact` |
 | Pacote LLM (JSON) | Automático — percorre `report_dir` recursivamente | `functions/llm_json.sh::build_llm_json()` — normalmente nada a fazer; adicione um `case` de exclusão só se o arquivo deva ser excluído |
-| Dashboard / MCP | Serve o arquivo via rota/tool whitelistada | `ARTIFACT_KINDS` (ou `RAW_FILES` para um dump não estruturado) em **ambos** `support/web-report/app.py` e `support/mcp/collector-mcp.py` |
+| Dashboard / MCP (página própria) | Serve o arquivo via rota/tool whitelistada | `ARTIFACT_KINDS` (ou `RAW_FILES` para um dump não estruturado) em **ambos** `support/web-report/app.py` e `support/mcp/collector-mcp.py` |
+| Dashboard / MCP (mesclado nos findings) | Aparece junto dos findings do nuclei na view/tool de Findings já existente, em vez de ter página própria — só vale a pena quando seu artefato já é uma lista de achados com um conceito de severidade | Uma função `parse_<nome>()` mapeando a confiança/severidade do seu arquivo pro mesmo shape de dict de `parse_nuclei()` (`template`/`proto`/`severity`/`url`/`extras`/`raw`), mesclada em `findings_all` dentro de `findings()`/`get_findings()` — de novo em **ambos** `app.py` e `collector-mcp.py`. `domains_takeover.txt` (de `scans/takeover.sh`) é o artefato conectado dessa forma hoje: `parse_takeover()` mapeia sua confiança STRONG/MEDIUM/WEAK pra high/medium/info, sem precisar mudar nenhum template já que ambos já renderizam uma lista genérica desses dicts |
 | Diff vs. execução anterior | Produz um `*_diff.txt` + notifica em linhas novas | `functions/diff.sh::diff_artifacts()` — adicione uma chamada `diff_file` |
 
 ### 13.1 Sequência — conectando um novo artefato aos dois consumidores

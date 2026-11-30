@@ -234,7 +234,7 @@ svg .band{opacity:0.5;}
 
       <rect class="box" x="344" y="340" width="220" height="56" rx="8"/>
       <text class="boxtitle" x="454" y="364" text-anchor="middle">scans/*.sh</text>
-      <text class="boxsub" x="454" y="380" text-anchor="middle">nmap · nuclei · shodan · acunetix</text>
+      <text class="boxsub" x="454" y="380" text-anchor="middle">nmap · nuclei · shodan · takeover</text>
 
       <rect class="box" x="664" y="240" width="240" height="56" rx="8"/>
       <text class="boxtitle" x="784" y="264" text-anchor="middle">OSINT / recon APIs</text>
@@ -358,15 +358,16 @@ svg .band{opacity:0.5;}
   <h2 id="s3"><span class="num">03</span>Target objectives — the recon pipeline</h2>
   <p>For a single target, this is the pipeline collector drives to completion. Each stage's output seeds the next, and two stages feed discoveries back upstream within the same run.</p>
   <div class="panel wide">
-    <svg viewBox="0 0 1040 300" role="img" aria-label="Pipeline: domain feeds subdomain enumeration, DNS resolution, infra mapping, webapp discovery and tech fingerprinting, then wraps to enumeration, crawling, vulnerability scan, email OSINT, diff against the previous run, the LLM bundle, persisted history and delivery; webapp discovery feeds new hosts back into DNS resolution.">
+    <svg viewBox="0 0 1210 300" role="img" aria-label="Pipeline: domain feeds subdomain enumeration, DNS resolution, infra mapping, a takeover scan, webapp discovery and tech fingerprinting, then wraps to enumeration, crawling, vulnerability scan, email OSINT, diff against the previous run, the LLM bundle, persisted history and delivery; webapp discovery feeds new hosts back into DNS resolution.">
       <defs><marker id="a3c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
       <rect class="box" x="20"  y="40" width="130" height="46" rx="7"/><text class="boxtitle" x="85" y="68" text-anchor="middle" font-size="11.5">Domain</text>
       <rect class="box" x="170" y="40" width="130" height="46" rx="7"/><text class="boxtitle" x="235" y="63" text-anchor="middle" font-size="11">Subdomain</text><text class="boxtitle" x="235" y="76" text-anchor="middle" font-size="11">enumeration</text>
       <rect class="box hi" x="320" y="40" width="130" height="46" rx="7"/><text class="boxtitle" x="385" y="63" text-anchor="middle" font-size="11">DNS</text><text class="boxtitle" x="385" y="76" text-anchor="middle" font-size="11">resolution</text>
       <rect class="box" x="470" y="40" width="130" height="46" rx="7"/><text class="boxtitle" x="535" y="63" text-anchor="middle" font-size="11">Infra</text><text class="boxtitle" x="535" y="76" text-anchor="middle" font-size="11">mapping</text>
-      <rect class="box hi" x="620" y="40" width="130" height="46" rx="7"/><text class="boxtitle" x="685" y="63" text-anchor="middle" font-size="11">Webapp</text><text class="boxtitle" x="685" y="76" text-anchor="middle" font-size="11">discovery</text>
-      <rect class="box" x="770" y="40" width="130" height="46" rx="7"/><text class="boxtitle" x="835" y="63" text-anchor="middle" font-size="11">Tech</text><text class="boxtitle" x="835" y="76" text-anchor="middle" font-size="11">fingerprint</text>
-      <rect class="box" x="920" y="40" width="100" height="46" rx="7"/><text class="boxtitle" x="970" y="68" text-anchor="middle" font-size="11">Enumeration</text>
+      <rect class="box" x="620" y="40" width="130" height="46" rx="7"/><text class="boxtitle" x="685" y="63" text-anchor="middle" font-size="11">Takeover</text><text class="boxtitle" x="685" y="76" text-anchor="middle" font-size="11">scan</text>
+      <rect class="box hi" x="770" y="40" width="130" height="46" rx="7"/><text class="boxtitle" x="835" y="63" text-anchor="middle" font-size="11">Webapp</text><text class="boxtitle" x="835" y="76" text-anchor="middle" font-size="11">discovery</text>
+      <rect class="box" x="920" y="40" width="130" height="46" rx="7"/><text class="boxtitle" x="985" y="63" text-anchor="middle" font-size="11">Tech</text><text class="boxtitle" x="985" y="76" text-anchor="middle" font-size="11">fingerprint</text>
+      <rect class="box" x="1070" y="40" width="100" height="46" rx="7"/><text class="boxtitle" x="1120" y="68" text-anchor="middle" font-size="11">Enumeration</text>
       <g class="ctrl">
       <line x1="150" y1="63" x2="170" y2="63" marker-end="url(#a3c)"/>
       <line x1="300" y1="63" x2="320" y2="63" marker-end="url(#a3c)"/>
@@ -374,27 +375,28 @@ svg .band{opacity:0.5;}
       <line x1="600" y1="63" x2="620" y2="63" marker-end="url(#a3c)"/>
       <line x1="750" y1="63" x2="770" y2="63" marker-end="url(#a3c)"/>
       <line x1="900" y1="63" x2="920" y2="63" marker-end="url(#a3c)"/>
+      <line x1="1050" y1="63" x2="1070" y2="63" marker-end="url(#a3c)"/>
       </g>
-      <path class="ctrl" d="M970,86 L970,130 L920,130" marker-end="url(#a3c)"/>
-      <rect class="box" x="790" y="107" width="130" height="46" rx="7"/><text class="boxtitle" x="855" y="135" text-anchor="middle" font-size="11">Crawling</text>
-      <rect class="box" x="640" y="107" width="130" height="46" rx="7"/><text class="boxtitle" x="705" y="130" text-anchor="middle" font-size="11">Vulnerability</text><text class="boxtitle" x="705" y="143" text-anchor="middle" font-size="11">scan</text>
-      <rect class="box" x="490" y="107" width="130" height="46" rx="7"/><text class="boxtitle" x="555" y="130" text-anchor="middle" font-size="11">Email</text><text class="boxtitle" x="555" y="143" text-anchor="middle" font-size="11">OSINT</text>
-      <rect class="box" x="340" y="107" width="130" height="46" rx="7"/><text class="boxtitle" x="405" y="130" text-anchor="middle" font-size="11">Diff vs.</text><text class="boxtitle" x="405" y="143" text-anchor="middle" font-size="11">previous run</text>
-      <rect class="box" x="190" y="107" width="130" height="46" rx="7"/><text class="boxtitle" x="255" y="130" text-anchor="middle" font-size="11">LLM</text><text class="boxtitle" x="255" y="143" text-anchor="middle" font-size="11">bundle</text>
-      <rect class="box" x="20" y="107" width="150" height="46" rx="7"/><text class="boxtitle" x="95" y="135" text-anchor="middle" font-size="11">Persisted history</text>
+      <path class="ctrl" d="M1120,86 L1120,130 L1070,130" marker-end="url(#a3c)"/>
+      <rect class="box" x="940" y="107" width="130" height="46" rx="7"/><text class="boxtitle" x="1005" y="135" text-anchor="middle" font-size="11">Crawling</text>
+      <rect class="box" x="790" y="107" width="130" height="46" rx="7"/><text class="boxtitle" x="855" y="130" text-anchor="middle" font-size="11">Vulnerability</text><text class="boxtitle" x="855" y="143" text-anchor="middle" font-size="11">scan</text>
+      <rect class="box" x="640" y="107" width="130" height="46" rx="7"/><text class="boxtitle" x="705" y="130" text-anchor="middle" font-size="11">Email</text><text class="boxtitle" x="705" y="143" text-anchor="middle" font-size="11">OSINT</text>
+      <rect class="box" x="490" y="107" width="130" height="46" rx="7"/><text class="boxtitle" x="555" y="130" text-anchor="middle" font-size="11">Diff vs.</text><text class="boxtitle" x="555" y="143" text-anchor="middle" font-size="11">previous run</text>
+      <rect class="box" x="340" y="107" width="130" height="46" rx="7"/><text class="boxtitle" x="405" y="130" text-anchor="middle" font-size="11">LLM</text><text class="boxtitle" x="405" y="143" text-anchor="middle" font-size="11">bundle</text>
+      <rect class="box" x="170" y="107" width="150" height="46" rx="7"/><text class="boxtitle" x="245" y="135" text-anchor="middle" font-size="11">Persisted history</text>
       <g class="ctrl">
+      <line x1="940" y1="130" x2="920" y2="130" marker-end="url(#a3c)"/>
       <line x1="790" y1="130" x2="770" y2="130" marker-end="url(#a3c)"/>
       <line x1="640" y1="130" x2="620" y2="130" marker-end="url(#a3c)"/>
       <line x1="490" y1="130" x2="470" y2="130" marker-end="url(#a3c)"/>
       <line x1="340" y1="130" x2="320" y2="130" marker-end="url(#a3c)"/>
-      <line x1="190" y1="130" x2="170" y2="130" marker-end="url(#a3c)"/>
       </g>
-      <path class="ctrl" d="M95,153 L95,185 L970,185 L970,170" marker-end="url(#a3c)"/>
-      <rect class="box hi" x="880" y="140" width="160" height="56" rx="7"/>
-      <text class="boxtitle" x="960" y="164" text-anchor="middle" font-size="11">Delivery</text>
-      <text class="boxsub" x="960" y="180" text-anchor="middle" font-size="9.5">Dashboard / MCP / Notify</text>
-      <path class="spawn" d="M685,40 C685,-6 385,-6 385,40" marker-end="url(#a3c)" style="stroke:var(--spawn)"/>
-      <text class="lbl" x="535" y="10" text-anchor="middle">new hosts re-resolved — ASN/PTR sweep, confirmed vhost_probe hits</text>
+      <path class="ctrl" d="M245,153 L245,185 L1120,185 L1120,170" marker-end="url(#a3c)"/>
+      <rect class="box hi" x="1030" y="140" width="160" height="56" rx="7"/>
+      <text class="boxtitle" x="1110" y="164" text-anchor="middle" font-size="11">Delivery</text>
+      <text class="boxsub" x="1110" y="180" text-anchor="middle" font-size="9.5">Dashboard / MCP / Notify</text>
+      <path class="spawn" d="M835,40 C835,-6 385,-6 385,40" marker-end="url(#a3c)" style="stroke:var(--spawn)"/>
+      <text class="lbl" x="610" y="10" text-anchor="middle">new hosts re-resolved — ASN/PTR sweep, confirmed vhost_probe hits</text>
     </svg>
     <p class="cap">Figure 3 — not a one-shot script: <code>diff_artifacts()</code>/<code>diff_domains()</code> compare every artifact against the previous <code>recon_*</code> run for that domain, and infra/vhost stages feed newly discovered hosts back into DNS resolution <em>within the same run</em> before the webapp stages continue.</p>
   </div>
@@ -402,20 +404,20 @@ svg .band{opacity:0.5;}
   <h2 id="s4"><span class="num">04</span>Full run — call sequence</h2>
   <p>One run of <code>collector-docker -d target.com --recon --webapp-discovery --report-up --mcp-up</code>, from the operator's command to both services announced as up.</p>
   <div class="panel wide">
-    <svg viewBox="0 0 1040 1000" role="img" aria-label="Full sequence diagram across seven lanes — Operator, host wrapper, container orchestrator, OSINT and scan APIs, storage, services, and notify — tracing every call from invocation through discovery, infra mapping, crawling and scanning, persistence, and finally spawning the dashboard and MCP server in the background.">
+    <svg viewBox="0 0 1040 1038" role="img" aria-label="Full sequence diagram across seven lanes — Operator, host wrapper, container orchestrator, OSINT and scan APIs, storage, services, and notify — tracing every call from invocation through discovery, infra mapping, a takeover scan, crawling and scanning, persistence, and finally spawning the dashboard and MCP server in the background.">
       <defs>
         <marker id="a4c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
         <marker id="a4d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--data)"/></marker>
         <marker id="a4s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--spawn)"/></marker>
       </defs>
       <g class="lane-line">
-        <line x1="60"  y1="70" x2="60"  y2="960"/>
-        <line x1="200" y1="70" x2="200" y2="960"/>
-        <line x1="360" y1="70" x2="360" y2="960"/>
-        <line x1="540" y1="70" x2="540" y2="960"/>
-        <line x1="700" y1="70" x2="700" y2="960"/>
-        <line x1="840" y1="70" x2="840" y2="960"/>
-        <line x1="980" y1="70" x2="980" y2="960"/>
+        <line x1="60"  y1="70" x2="60"  y2="998"/>
+        <line x1="200" y1="70" x2="200" y2="998"/>
+        <line x1="360" y1="70" x2="360" y2="998"/>
+        <line x1="540" y1="70" x2="540" y2="998"/>
+        <line x1="700" y1="70" x2="700" y2="998"/>
+        <line x1="840" y1="70" x2="840" y2="998"/>
+        <line x1="980" y1="70" x2="980" y2="998"/>
       </g>
       <g font-family="var(--font-display)" font-size="11" font-weight="600">
         <rect class="box" x="18"  y="36" width="84"  height="30" rx="6"/><text x="60"  y="56" text-anchor="middle">Operator</text>
@@ -427,15 +429,15 @@ svg .band{opacity:0.5;}
         <rect class="box" x="938" y="36" width="84"  height="30" rx="6"/><text x="980" y="56" text-anchor="middle">Notify</text>
       </g>
       <rect class="band" x="40" y="80"  width="970" height="150" fill="var(--accent-soft)"/>
-      <rect class="band" x="40" y="230" width="970" height="190" fill="var(--data-soft)"/>
-      <rect class="band" x="40" y="420" width="970" height="150" fill="var(--accent-soft)"/>
-      <rect class="band" x="40" y="570" width="970" height="130" fill="var(--data-soft)"/>
-      <rect class="band" x="40" y="700" width="970" height="230" fill="var(--spawn-soft)"/>
+      <rect class="band" x="40" y="230" width="970" height="228" fill="var(--data-soft)"/>
+      <rect class="band" x="40" y="458" width="970" height="150" fill="var(--accent-soft)"/>
+      <rect class="band" x="40" y="608" width="970" height="130" fill="var(--data-soft)"/>
+      <rect class="band" x="40" y="738" width="970" height="230" fill="var(--spawn-soft)"/>
       <text class="zone-ttl" x="48" y="96">Phase 1 — start &amp; subdomain discovery</text>
-      <text class="zone-ttl" x="48" y="246">Phase 2 — infra mapping &amp; webapp discovery</text>
-      <text class="zone-ttl" x="48" y="436">Phase 3 — email OSINT, crawling &amp; vuln scan</text>
-      <text class="zone-ttl" x="48" y="586">Phase 4 — diff, LLM bundle &amp; persistence</text>
-      <text class="zone-ttl" x="48" y="716">Phase 5 — service delivery</text>
+      <text class="zone-ttl" x="48" y="246">Phase 2 — infra mapping, takeover scan &amp; webapp discovery</text>
+      <text class="zone-ttl" x="48" y="474">Phase 3 — email OSINT, crawling &amp; vuln scan</text>
+      <text class="zone-ttl" x="48" y="624">Phase 4 — diff, LLM bundle &amp; persistence</text>
+      <text class="zone-ttl" x="48" y="754">Phase 5 — service delivery</text>
 
       <circle class="step" cx="60" cy="120" r="10"/><text class="step-n" x="60" y="123.5" text-anchor="middle">1</text>
       <line class="ctrl" x1="60" y1="120" x2="200" y2="120" marker-end="url(#a4c)"/>
@@ -467,73 +469,77 @@ svg .band{opacity:0.5;}
 
       <circle class="step" cx="360" cy="356" r="10"/><text class="step-n" x="360" y="359.5" text-anchor="middle">8</text>
       <line class="ctrl" x1="360" y1="356" x2="540" y2="356" marker-end="url(#a4c)"/>
-      <text class="lbl" x="368" y="348">asn-sweep.sh / ptr-sweep.sh over infra_ipv4.txt — new hosts merge back &amp; re-resolve</text>
+      <text class="lbl" x="368" y="348">takeover_scan() over domains_without_resolution.txt → domains_takeover.txt (STRONG/MEDIUM/WEAK) — before vhost_check, which would prune its input</text>
 
-      <circle class="step" cx="360" cy="398" r="10"/><text class="step-n" x="360" y="401.5" text-anchor="middle">9</text>
-      <line class="ctrl" x1="360" y1="398" x2="540" y2="398" marker-end="url(#a4c)"/>
-      <text class="lbl" x="368" y="390">nmap_scan() / shodan_scan()</text>
+      <circle class="step" cx="360" cy="394" r="10"/><text class="step-n" x="360" y="397.5" text-anchor="middle">9</text>
+      <line class="ctrl" x1="360" y1="394" x2="540" y2="394" marker-end="url(#a4c)"/>
+      <text class="lbl" x="368" y="386">asn-sweep.sh / ptr-sweep.sh over infra_ipv4.txt — new hosts merge back &amp; re-resolve</text>
 
-      <circle class="step" cx="360" cy="450" r="10"/><text class="step-n" x="360" y="453.5" text-anchor="middle">10</text>
-      <line class="data" x1="360" y1="450" x2="700" y2="450" marker-end="url(#a4d)"/>
-      <text class="lbl" x="368" y="442">webapp_alive(), vhost-check.sh / vhost-probe.sh → webapp_consolidated.txt</text>
+      <circle class="step" cx="360" cy="436" r="10"/><text class="step-n" x="360" y="439.5" text-anchor="middle">10</text>
+      <line class="ctrl" x1="360" y1="436" x2="540" y2="436" marker-end="url(#a4c)"/>
+      <text class="lbl" x="368" y="428">nmap_scan() / shodan_scan()</text>
 
-      <circle class="step" cx="360" cy="482" r="10"/><text class="step-n" x="360" y="485.5" text-anchor="middle">11</text>
-      <path class="ctrl" d="M360,482 C400,482 400,498 360,498" marker-end="url(#a4c)"/>
-      <text class="lbl" x="372" y="480">webapp_tech(): fingerprint every consolidated URL</text>
+      <circle class="step" cx="360" cy="488" r="10"/><text class="step-n" x="360" y="491.5" text-anchor="middle">11</text>
+      <line class="data" x1="360" y1="488" x2="700" y2="488" marker-end="url(#a4d)"/>
+      <text class="lbl" x="368" y="480">webapp_alive(), vhost-check.sh / vhost-probe.sh → webapp_consolidated.txt</text>
 
       <circle class="step" cx="360" cy="520" r="10"/><text class="step-n" x="360" y="523.5" text-anchor="middle">12</text>
-      <line class="ctrl" x1="360" y1="520" x2="540" y2="520" marker-end="url(#a4c)"/>
-      <text class="lbl" x="368" y="512">emails_recon()</text>
+      <path class="ctrl" d="M360,520 C400,520 400,536 360,536" marker-end="url(#a4c)"/>
+      <text class="lbl" x="372" y="518">webapp_tech(): fingerprint every consolidated URL</text>
 
-      <circle class="step" cx="360" cy="552" r="10"/><text class="step-n" x="360" y="555.5" text-anchor="middle">13</text>
-      <line class="data" x1="360" y1="552" x2="700" y2="552" marker-end="url(#a4d)"/>
-      <text class="lbl" x="368" y="544">crawler_js / crawler_params / spider.sh → webapp_js_secrets.txt, webapp_js_params.txt</text>
+      <circle class="step" cx="360" cy="558" r="10"/><text class="step-n" x="360" y="561.5" text-anchor="middle">13</text>
+      <line class="ctrl" x1="360" y1="558" x2="540" y2="558" marker-end="url(#a4c)"/>
+      <text class="lbl" x="368" y="550">emails_recon()</text>
 
-      <circle class="step" cx="360" cy="600" r="10"/><text class="step-n" x="360" y="603.5" text-anchor="middle">14</text>
-      <line class="ctrl" x1="360" y1="600" x2="540" y2="600" marker-end="url(#a4c)"/>
-      <text class="lbl" x="368" y="592">nuclei_scan() — when --webapp-scan</text>
+      <circle class="step" cx="360" cy="590" r="10"/><text class="step-n" x="360" y="593.5" text-anchor="middle">14</text>
+      <line class="data" x1="360" y1="590" x2="700" y2="590" marker-end="url(#a4d)"/>
+      <text class="lbl" x="368" y="582">crawler_js / crawler_params / spider.sh → webapp_js_secrets.txt, webapp_js_params.txt</text>
 
-      <circle class="step" cx="540" cy="632" r="10"/><text class="step-n" x="540" y="635.5" text-anchor="middle">15</text>
-      <line class="data" x1="540" y1="632" x2="700" y2="632" marker-end="url(#a4d)"/>
-      <text class="lbl" x="548" y="624">scan/nuclei/nuclei_scan.result</text>
+      <circle class="step" cx="360" cy="638" r="10"/><text class="step-n" x="360" y="641.5" text-anchor="middle">15</text>
+      <line class="ctrl" x1="360" y1="638" x2="540" y2="638" marker-end="url(#a4c)"/>
+      <text class="lbl" x="368" y="630">nuclei_scan() — when --webapp-scan</text>
 
-      <circle class="step" cx="360" cy="664" r="10"/><text class="step-n" x="360" y="667.5" text-anchor="middle">16</text>
-      <line class="data" x1="360" y1="664" x2="700" y2="664" marker-end="url(#a4d)"/>
-      <text class="lbl" x="368" y="656">diff_artifacts() vs. previous recon_* run for this domain</text>
+      <circle class="step" cx="540" cy="670" r="10"/><text class="step-n" x="540" y="673.5" text-anchor="middle">16</text>
+      <line class="data" x1="540" y1="670" x2="700" y2="670" marker-end="url(#a4d)"/>
+      <text class="lbl" x="548" y="662">scan/nuclei/nuclei_scan.result</text>
 
       <circle class="step" cx="360" cy="702" r="10"/><text class="step-n" x="360" y="705.5" text-anchor="middle">17</text>
       <line class="data" x1="360" y1="702" x2="700" y2="702" marker-end="url(#a4d)"/>
-      <text class="lbl" x="368" y="694">build_llm_prompt/json() → llm-prompt.txt · record_history() → &lt;domain&gt;_history.csv</text>
+      <text class="lbl" x="368" y="694">diff_artifacts() vs. previous recon_* run for this domain</text>
 
-      <circle class="step" cx="360" cy="734" r="10"/><text class="step-n" x="360" y="737.5" text-anchor="middle">18</text>
-      <line class="data" x1="360" y1="734" x2="700" y2="734" marker-end="url(#a4d)"/>
-      <text class="lbl" x="368" y="726">db_usage(): upsert targets/recon_runs — idempotent on run_id</text>
+      <circle class="step" cx="360" cy="740" r="10"/><text class="step-n" x="360" y="743.5" text-anchor="middle">18</text>
+      <line class="data" x1="360" y1="740" x2="700" y2="740" marker-end="url(#a4d)"/>
+      <text class="lbl" x="368" y="732">build_llm_prompt/json() → llm-prompt.txt · record_history() → &lt;domain&gt;_history.csv</text>
 
-      <circle class="step" cx="360" cy="778" r="10"/><text class="step-n" x="360" y="781.5" text-anchor="middle">19</text>
-      <line class="spawn" x1="360" y1="778" x2="840" y2="778" marker-end="url(#a4s)"/>
-      <text class="lbl" x="368" y="770">start_web_report() — spawns gunicorn, background</text>
+      <circle class="step" cx="360" cy="772" r="10"/><text class="step-n" x="360" y="775.5" text-anchor="middle">19</text>
+      <line class="data" x1="360" y1="772" x2="700" y2="772" marker-end="url(#a4d)"/>
+      <text class="lbl" x="368" y="764">db_usage(): upsert targets/recon_runs — idempotent on run_id</text>
 
-      <circle class="step" cx="840" cy="806" r="10"/><text class="step-n" x="840" y="809.5" text-anchor="middle">20</text>
-      <line class="ctrl" x1="840" y1="806" x2="360" y2="806" marker-end="url(#a4c)"/>
-      <text class="lbl" x="372" y="798">pidfile confirmed alive → "dashboard is up" (+ optional Cloudflare tunnel)</text>
+      <circle class="step" cx="360" cy="816" r="10"/><text class="step-n" x="360" y="819.5" text-anchor="middle">20</text>
+      <line class="spawn" x1="360" y1="816" x2="840" y2="816" marker-end="url(#a4s)"/>
+      <text class="lbl" x="368" y="808">start_web_report() — spawns gunicorn, background</text>
 
-      <circle class="step" cx="360" cy="838" r="10"/><text class="step-n" x="360" y="841.5" text-anchor="middle">21</text>
-      <line class="spawn" x1="360" y1="838" x2="840" y2="838" marker-end="url(#a4s)"/>
-      <text class="lbl" x="368" y="830">start_mcp_server() — spawns collector-mcp.py, background</text>
+      <circle class="step" cx="840" cy="844" r="10"/><text class="step-n" x="840" y="847.5" text-anchor="middle">21</text>
+      <line class="ctrl" x1="840" y1="844" x2="360" y2="844" marker-end="url(#a4c)"/>
+      <text class="lbl" x="372" y="836">pidfile confirmed alive → "dashboard is up" (+ optional Cloudflare tunnel)</text>
 
-      <circle class="step" cx="840" cy="866" r="10"/><text class="step-n" x="840" y="869.5" text-anchor="middle">22</text>
-      <line class="ctrl" x1="840" y1="866" x2="360" y2="866" marker-end="url(#a4c)"/>
-      <text class="lbl" x="372" y="858">pidfile confirmed alive → "MCP server is up"</text>
+      <circle class="step" cx="360" cy="876" r="10"/><text class="step-n" x="360" y="879.5" text-anchor="middle">22</text>
+      <line class="spawn" x1="360" y1="876" x2="840" y2="876" marker-end="url(#a4s)"/>
+      <text class="lbl" x="368" y="868">start_mcp_server() — spawns collector-mcp.py, background</text>
 
-      <circle class="step" cx="360" cy="898" r="10"/><text class="step-n" x="360" y="901.5" text-anchor="middle">23</text>
-      <line class="ctrl" x1="360" y1="898" x2="980" y2="898" marker-end="url(#a4c)"/>
-      <text class="lbl" x="700" y="890" text-anchor="middle">message(finished) → webhook</text>
+      <circle class="step" cx="840" cy="904" r="10"/><text class="step-n" x="840" y="907.5" text-anchor="middle">23</text>
+      <line class="ctrl" x1="840" y1="904" x2="360" y2="904" marker-end="url(#a4c)"/>
+      <text class="lbl" x="372" y="896">pidfile confirmed alive → "MCP server is up"</text>
 
-      <circle class="step" cx="360" cy="930" r="10"/><text class="step-n" x="360" y="933.5" text-anchor="middle">24</text>
-      <path class="ctrl" d="M360,930 C420,930 420,946 360,946" marker-end="url(#a4c)"/>
-      <text class="lbl" x="372" y="928">_collector_hold_for_dashboard / _mcp_server — polls pidfiles, keeps PID 1 alive</text>
+      <circle class="step" cx="360" cy="936" r="10"/><text class="step-n" x="360" y="939.5" text-anchor="middle">24</text>
+      <line class="ctrl" x1="360" y1="936" x2="980" y2="936" marker-end="url(#a4c)"/>
+      <text class="lbl" x="700" y="928" text-anchor="middle">message(finished) → webhook</text>
+
+      <circle class="step" cx="360" cy="968" r="10"/><text class="step-n" x="360" y="971.5" text-anchor="middle">25</text>
+      <path class="ctrl" d="M360,968 C420,968 420,984 360,984" marker-end="url(#a4c)"/>
+      <text class="lbl" x="372" y="966">_collector_hold_for_dashboard / _mcp_server — polls pidfiles, keeps PID 1 alive</text>
     </svg>
-    <p class="cap">Figure 4 — numbered to match <code>functions/domains_recon.sh</code> and <code>functions/message.sh</code> in order. <code>start_web_report()</code> and <code>start_mcp_server()</code> run <em>before</em> <code>message(finished)</code> deliberately: the dashboard/MCP "is up" line is meant to read before the run's own "finished!" verdict, not after a possibly hours-long dashboard hold.</p>
+    <p class="cap">Figure 4 — numbered to match <code>functions/domains_recon.sh</code> and <code>functions/message.sh</code> in order. <code>start_web_report()</code> and <code>start_mcp_server()</code> run <em>before</em> <code>message(finished)</code> deliberately: the dashboard/MCP "is up" line is meant to read before the run's own "finished!" verdict, not after a possibly hours-long dashboard hold. <code>takeover_scan()</code> (step 8) deliberately runs before the ASN/PTR sweep and before <code>vhost_check</code>/<code>vhost_probe</code>: <code>vhost_check</code> prunes confirmed vhosts out of <code>domains_without_resolution.txt</code> (takeover's own input), which would hide those hosts from the takeover check entirely if it ran after.</p>
   </div>
 
   <h2 id="s5"><span class="num">05</span>Post-run consumption &amp; <span class="num" style="margin-left:4px">06</span>lifecycle</h2>
@@ -594,6 +600,7 @@ svg .band{opacity:0.5;}
     └── report/
         ├── &lt;domain&gt;_history.csv           <span class="c">per-run trend log</span>
         ├── domains_found.txt / domains_diff.txt / domains_alive.txt
+        ├── domains_takeover.txt            <span class="c">subdomain-takeover candidates, STRONG/MEDIUM/WEAK</span>
         ├── infra_ipv4.txt / infra_as.txt / infra_blocks.txt
         ├── webapp_consolidated.txt         <span class="c">all live HTTP(S) URLs</span>
         ├── etc_hosts_file.txt              <span class="c">vhost→IP, injected into /etc/hosts</span>
@@ -907,7 +914,8 @@ svg .band{opacity:0.5;}
     <tr><th>Exposure path</th><th>What it does</th><th>Where to add it</th></tr>
     <tr><td>LLM bundle (text)</td><td>Concatenates the file verbatim into <code>llm-prompt.txt</code></td><td><code>llm_prompt.sh::build_llm_prompt()</code> — add an <code>llm_emit_artifact</code> call</td></tr>
     <tr><td>LLM bundle (JSON)</td><td>Automatic — walks <code>report_dir</code> recursively</td><td><code>llm_json.sh::build_llm_json()</code> — usually nothing to do</td></tr>
-    <tr><td>Dashboard / MCP</td><td>Serves the file through a whitelisted route/tool</td><td><code>ARTIFACT_KINDS</code> in <strong>both</strong> <code>app.py</code> and <code>collector-mcp.py</code></td></tr>
+    <tr><td>Dashboard / MCP (own page)</td><td>Serves the file through a whitelisted route/tool</td><td><code>ARTIFACT_KINDS</code> in <strong>both</strong> <code>app.py</code> and <code>collector-mcp.py</code></td></tr>
+    <tr><td>Dashboard / MCP (merge into findings)</td><td>Shows up alongside nuclei findings instead of its own page — only when the artifact is itself a list of findings with a severity concept</td><td>A <code>parse_&lt;name&gt;()</code> mapping your severity vocabulary onto <code>parse_nuclei()</code>'s shape, merged into <code>findings_all</code> inside <code>findings()</code>/<code>get_findings()</code> — again in <strong>both</strong> files. <code>domains_takeover.txt</code> is wired this way today (<code>parse_takeover()</code>, STRONG/MEDIUM/WEAK → high/medium/info)</td></tr>
     <tr><td>Diff vs. previous run</td><td>Produces a <code>*_diff.txt</code> + notifies on new lines</td><td><code>diff.sh::diff_artifacts()</code> — add a <code>diff_file</code> call</td></tr>
   </table>
 
