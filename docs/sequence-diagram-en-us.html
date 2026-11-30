@@ -1,0 +1,1090 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>collector — integration guide</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&amp;family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+/* layout concept: a terminal scrollback — numbered sections and figures
+   read top-to-bottom, each framed like a pane in the tool's own log output */
+:root{
+  --bg:#eef1f0;
+  --surface:#ffffff;
+  --surface-2:#f3f5f4;
+  --fg:#0f1620;
+  --muted:#59636d;
+  --line:#d7dcda;
+  --accent:#0e7490;
+  --accent-soft:#e0f2f6;
+  --data:#15803d;
+  --data-soft:#e3f3e8;
+  --spawn:#9a6b00;
+  --spawn-soft:#f6ecd8;
+  --warn:#b42318;
+  --font-display:'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --font-body:'Inter', system-ui, -apple-system, sans-serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#0b0f14; --surface:#121820; --surface-2:#161d26; --fg:#e6edf3;
+    --muted:#8b98a5; --line:#26303a; --accent:#22d3ee; --accent-soft:#0f2e36;
+    --data:#4ade80; --data-soft:#123321; --spawn:#f0b429; --spawn-soft:#352a0f;
+    --warn:#ff6b61; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0b0f14; --surface:#121820; --surface-2:#161d26; --fg:#e6edf3;
+  --muted:#8b98a5; --line:#26303a; --accent:#22d3ee; --accent-soft:#0f2e36;
+  --data:#4ade80; --data-soft:#123321; --spawn:#f0b429; --spawn-soft:#352a0f;
+  --warn:#ff6b61; color-scheme: dark;
+}
+
+*{box-sizing:border-box;}
+body{
+  background:var(--bg); color:var(--fg); font-family:var(--font-body); line-height:1.55;
+  padding-left:max(16px, env(safe-area-inset-left,0px));
+  padding-right:max(16px, env(safe-area-inset-right,0px));
+}
+.wrap{max-width:1040px; margin:0 auto; padding-block: 24px 64px;}
+
+h1,h2,h3{font-family:var(--font-display); font-weight:700; text-wrap:balance; letter-spacing:-0.01em;}
+h1{font-size:clamp(1.4rem,4vw,2rem); margin:0 0 6px;}
+h2{font-size:1.2rem; margin:48px 0 4px; display:flex; align-items:baseline; gap:10px;}
+h2 .num{color:var(--accent); font-size:0.85em;}
+h3{font-size:1rem; margin:22px 0 8px; color:var(--muted); font-weight:600;}
+h3.sub{font-size:0.92rem;}
+p{margin:10px 0; max-width:74ch;}
+.lede{color:var(--muted); font-size:0.98rem; margin-top:0;}
+code{font-family:var(--font-display); font-size:0.88em; background:var(--surface-2); padding:0.1em 0.4em; border-radius:4px; border:1px solid var(--line);}
+a{color:var(--accent);}
+
+.top-rule{height:1px; background:linear-gradient(to right, var(--accent), transparent); margin:18px 0 0;}
+
+.badge-row{display:flex; gap:8px; flex-wrap:wrap; margin:14px 0 0;}
+.badge{font-family:var(--font-display); font-size:0.72rem; letter-spacing:0.02em; text-transform:uppercase; padding:4px 9px; border-radius:999px; border:1px solid var(--line); color:var(--muted); background:var(--surface);}
+
+.lang-row{display:flex; gap:10px; margin:10px 0 0; font-family:var(--font-display); font-size:0.8rem;}
+.lang-row a{text-decoration:none; padding:3px 10px; border:1px solid var(--line); border-radius:6px; color:var(--muted);}
+.lang-row a.current{color:var(--fg); border-color:var(--accent); background:var(--accent-soft);}
+
+.part-divider{
+  margin:56px 0 8px; padding-top:18px; border-top:2px solid var(--accent);
+  font-family:var(--font-display); font-size:0.78rem; letter-spacing:0.08em;
+  text-transform:uppercase; color:var(--accent);
+}
+
+nav.toc{background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:16px 18px; margin-top:22px;}
+nav.toc .ttl{font-family:var(--font-display); font-size:0.78rem; text-transform:uppercase; letter-spacing:0.06em; color:var(--muted); margin-bottom:6px;}
+nav.toc .grp{font-family:var(--font-display); font-size:0.7rem; text-transform:uppercase; letter-spacing:0.05em; color:var(--accent); margin:10px 0 4px;}
+nav.toc ol{margin:0; padding-left:1.2em; columns:2; column-gap:24px;}
+nav.toc li{margin-bottom:4px; font-size:0.9rem;}
+nav.toc a{color:var(--fg); text-decoration:none;}
+nav.toc a:hover{color:var(--accent);}
+@media (max-width:560px){ nav.toc ol{columns:1;} }
+
+.panel{background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:18px 18px 10px; margin:16px 0 28px; overflow-x:auto;}
+.panel .cap{font-size:0.86rem; color:var(--muted); margin:10px 2px 4px; max-width:none;}
+.panel svg{display:block; margin:0 auto; min-width:560px;}
+.panel.wide svg{min-width:720px;}
+.panel.final{border-color:var(--accent); border-width:1.6px;}
+
+.legend{display:flex; flex-wrap:wrap; gap:14px; margin:14px 0 6px; font-size:0.82rem; color:var(--muted);}
+.legend span.key{display:inline-flex; align-items:center; gap:6px;}
+.legend .sw{width:22px; height:3px; border-radius:2px; display:inline-block;}
+.legend .sw.dash{background:none; border-top:3px dashed currentColor; height:0;}
+
+table.ref{width:100%; border-collapse:collapse; font-size:0.88rem; margin:10px 0 20px;}
+table.ref th, table.ref td{text-align:left; padding:7px 10px; border-bottom:1px solid var(--line); vertical-align:top;}
+table.ref th{color:var(--muted); font-family:var(--font-display); font-size:0.72rem; text-transform:uppercase; letter-spacing:0.04em;}
+table.ref td code{white-space:nowrap;}
+
+.tree, .code{
+  background:var(--surface-2); border:1px solid var(--line); border-radius:10px;
+  padding:14px 16px; font-family:var(--font-display); font-size:0.8rem;
+  overflow-x:auto; color:var(--fg); margin:10px 0 18px;
+}
+.tree pre, .code pre{margin:0; white-space:pre;}
+.c{color:var(--muted);}
+
+.note{border-left:3px solid var(--accent); background:var(--accent-soft); padding:10px 14px; border-radius:0 8px 8px 0; font-size:0.92rem; margin:14px 0;}
+.note.warn{border-left-color:var(--warn); background:color-mix(in srgb, var(--warn) 12%, var(--surface));}
+.note ul{margin:4px 0 0; padding-left:1.2em;}
+
+footer{margin-top:56px; padding-top:16px; border-top:1px solid var(--line); color:var(--muted); font-size:0.82rem;}
+
+svg text{font-family:var(--font-body); fill:currentColor;}
+svg .mono{font-family:var(--font-display);}
+svg .lbl{font-size:11.5px; fill:var(--muted);}
+svg .lbl-strong{font-size:11.5px; fill:var(--fg); font-weight:600;}
+svg .boxtitle{font-size:12.5px; font-weight:600; fill:var(--fg);}
+svg .boxsub{font-size:10.5px; fill:var(--muted);}
+svg .zone-ttl{font-size:11px; letter-spacing:0.05em; fill:var(--muted); text-transform:uppercase; font-weight:600;}
+svg rect.box{fill:var(--surface); stroke:var(--line); stroke-width:1.3;}
+svg rect.box.hi{stroke:var(--accent); stroke-width:1.6;}
+svg rect.box.data{stroke:var(--data);}
+svg rect.zone{fill:var(--surface-2); stroke:var(--line); stroke-width:1; stroke-dasharray:4 3;}
+svg line.ctrl, svg path.ctrl, svg polyline.ctrl{stroke:var(--accent); fill:none; stroke-width:1.5;}
+svg line.data, svg path.data, svg polyline.data{stroke:var(--data); fill:none; stroke-width:1.5;}
+svg line.spawn, svg path.spawn, svg polyline.spawn{stroke:var(--spawn); fill:none; stroke-width:1.5; stroke-dasharray:5 4;}
+svg .step{fill:var(--surface); stroke:var(--accent); stroke-width:1.3;}
+svg .step-n{font-family:var(--font-display); font-size:10px; fill:var(--accent); font-weight:700;}
+svg .lane-line{stroke:var(--line); stroke-width:1.3;}
+svg .band{opacity:0.5;}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>collector — architecture, sequence diagrams &amp; integration guide</h1>
+  <p class="lede">Part A explains how collector runs end to end — the pipeline a target goes through, which processes talk to which across the host/container boundary, and the full call sequence. Part B is a contract reference for extending it — the data structures and call contracts a new OSINT source, scanner, or output consumer must follow, with one diagram per integration point and a combined flow at the end.</p>
+  <div class="lang-row">
+    <a class="current" href="sequence-diagram-en-us.html">EN</a>
+    <a href="sequence-diagram-pt-br.html">PT-BR</a>
+  </div>
+  <div class="badge-row">
+    <span class="badge">Bash orchestrator</span>
+    <span class="badge">Docker-only runtime</span>
+    <span class="badge">60+ OSINT sources</span>
+    <span class="badge">SQLite results store</span>
+    <span class="badge">Flask + HTMX dashboard</span>
+    <span class="badge">MCP server</span>
+  </div>
+  <div class="top-rule"></div>
+
+  <nav class="toc" aria-label="Table of contents">
+    <div class="ttl">On this page</div>
+    <div class="grp">Part A — Using collector</div>
+    <ol>
+      <li><a href="#s1">1. What it is</a></li>
+      <li><a href="#s2">2. Integration points (system)</a></li>
+      <li><a href="#s3">3. The recon pipeline</a></li>
+      <li><a href="#s4">4. Full run — call sequence</a></li>
+      <li><a href="#s5">5. Post-run reads</a></li>
+      <li><a href="#s6">6. Service lifecycle &amp; shutdown</a></li>
+      <li><a href="#s7">7. Domain-list &amp; URL-only modes</a></li>
+      <li><a href="#s8">8. Output layout</a></li>
+    </ol>
+    <div class="grp">Part B — Integrating a new tool</div>
+    <ol>
+      <li><a href="#s9">9. Extension points overview</a></li>
+      <li><a href="#s10">10. Shared data structures</a></li>
+      <li><a href="#s11">11. New OSINT source</a></li>
+      <li><a href="#s12">12. New scanner</a></li>
+      <li><a href="#s13">13. New artifact exposure</a></li>
+      <li><a href="#s14">14. Config &amp; secrets</a></li>
+      <li><a href="#s15">15. Full combined flow</a></li>
+    </ol>
+  </nav>
+
+  <div class="legend" aria-hidden="true">
+    <span class="key"><span class="sw" style="background:var(--accent)"></span>invokes / calls</span>
+    <span class="key"><span class="sw" style="background:var(--data)"></span>reads or writes data</span>
+    <span class="key"><span class="sw dash" style="color:var(--spawn)"></span>spawns in background (fire-and-forget)</span>
+  </div>
+
+  <div class="part-divider" id="parta">Part A — Using collector</div>
+
+  <h2 id="s1"><span class="num">01</span>What it is</h2>
+  <p><code>collector</code> is a Bash orchestrator, run <strong>exclusively inside Docker</strong>, that automates recon for pentesting/bug bounty: subdomain discovery across 60+ OSINT sources, DNS/infra mapping, web app discovery and enumeration, JS/param extraction, vulnerability scanning (nmap/nuclei/shodan), and email OSINT. Every run's output lands under <code>outputs/&lt;domain&gt;/recon_&lt;date&gt;/</code> and is upserted into a shared SQLite DB (<code>support/database/collector-results</code>). Two read-only services can sit on top of that state afterward — a dashboard and an MCP server — neither one ever triggers a scan or writes to the DB; <code>db_usage()</code> inside the recon flow is the <em>only</em> writer.</p>
+
+  <h2 id="s2"><span class="num">02</span>Integration points (system-level)</h2>
+  <p>From the operator's command to artifacts on disk and a row in SQLite. This is the <em>only</em> path that writes anything.</p>
+  <div class="panel wide">
+    <svg viewBox="0 0 940 460" role="img" aria-label="Write path: collector-docker on the host launches the container entrypoint, which dispatches to the functions orchestrator; the orchestrator invokes OSINT sources and scanners over HTTPS, writes report and log files plus a SQLite upsert back to the host, and fires a notify webhook.">
+      <defs>
+        <marker id="a1c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+        <marker id="a1d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--data)"/></marker>
+      </defs>
+
+      <rect class="zone" x="16" y="16" width="268" height="420" rx="10"/>
+      <text class="zone-ttl" x="28" y="34">Host machine</text>
+      <rect class="zone" x="320" y="16" width="268" height="420" rx="10"/>
+      <text class="zone-ttl" x="332" y="34">Docker container</text>
+      <rect class="zone" x="640" y="16" width="284" height="420" rx="10"/>
+      <text class="zone-ttl" x="652" y="34">External services</text>
+
+      <rect class="box" x="40" y="120" width="220" height="56" rx="8"/>
+      <text class="boxtitle" x="150" y="144" text-anchor="middle">collector-docker</text>
+      <text class="boxsub" x="150" y="160" text-anchor="middle">host wrapper · cron / systemd</text>
+
+      <rect class="box data" x="40" y="260" width="220" height="56" rx="8"/>
+      <text class="boxtitle" x="150" y="284" text-anchor="middle">outputs/&lt;domain&gt;/</text>
+      <text class="boxsub" x="150" y="300" text-anchor="middle">report/ + log/ (bind mount)</text>
+
+      <rect class="box data" x="40" y="360" width="220" height="56" rx="8"/>
+      <text class="boxtitle" x="150" y="384" text-anchor="middle">collector-results</text>
+      <text class="boxsub" x="150" y="400" text-anchor="middle">SQLite · support/database/</text>
+
+      <rect class="box hi" x="344" y="40" width="220" height="56" rx="8"/>
+      <text class="boxtitle" x="454" y="64" text-anchor="middle">collector entrypoint</text>
+      <text class="boxsub" x="454" y="80" text-anchor="middle">PID 1 · sources conf.d/*.conf</text>
+
+      <rect class="box hi" x="344" y="140" width="220" height="56" rx="8"/>
+      <text class="boxtitle" x="454" y="164" text-anchor="middle">functions/*.sh</text>
+      <text class="boxsub" x="454" y="180" text-anchor="middle">orchestrator · domains_recon()</text>
+
+      <rect class="box" x="344" y="240" width="220" height="56" rx="8"/>
+      <text class="boxtitle" x="454" y="264" text-anchor="middle">sources/*.sh</text>
+      <text class="boxsub" x="454" y="280" text-anchor="middle">60+ OSINT integrations</text>
+
+      <rect class="box" x="344" y="340" width="220" height="56" rx="8"/>
+      <text class="boxtitle" x="454" y="364" text-anchor="middle">scans/*.sh</text>
+      <text class="boxsub" x="454" y="380" text-anchor="middle">nmap · nuclei · shodan · acunetix</text>
+
+      <rect class="box" x="664" y="240" width="240" height="56" rx="8"/>
+      <text class="boxtitle" x="784" y="264" text-anchor="middle">OSINT / recon APIs</text>
+      <text class="boxsub" x="784" y="280" text-anchor="middle">crt.sh · shodan · censys · github …</text>
+
+      <rect class="box" x="664" y="340" width="240" height="56" rx="8"/>
+      <text class="boxtitle" x="784" y="364" text-anchor="middle">Scanner feeds</text>
+      <text class="boxsub" x="784" y="380" text-anchor="middle">nuclei templates · acunetix · shodan</text>
+
+      <rect class="box" x="664" y="140" width="240" height="56" rx="8"/>
+      <text class="boxtitle" x="784" y="164" text-anchor="middle">Notify webhooks</text>
+      <text class="boxsub" x="784" y="180" text-anchor="middle">Discord/Slack/Telegram/Teams/Signal</text>
+
+      <path class="ctrl" d="M260,148 L344,68" marker-end="url(#a1c)"/>
+      <text class="lbl" x="268" y="98">docker run — mounts volumes, injects port</text>
+
+      <line class="ctrl" x1="454" y1="96" x2="454" y2="140" marker-end="url(#a1c)"/>
+      <text class="lbl" x="462" y="122">menu() → domains_recon()</text>
+
+      <line class="ctrl" x1="454" y1="196" x2="454" y2="240" marker-end="url(#a1c)"/>
+      <text class="lbl" x="462" y="222">subdomains_recon(): invoke per source</text>
+
+      <line class="ctrl" x1="454" y1="196" x2="454" y2="340" marker-end="url(#a1c)" stroke-dasharray="1 0"/>
+      <text class="lbl" x="468" y="330">nmap_scan() / shodan_scan() / nuclei_scan()</text>
+
+      <line class="ctrl" x1="564" y1="268" x2="664" y2="268" marker-end="url(#a1c)"/>
+      <text class="lbl" x="572" y="258">HTTPS + apis-recon.conf key</text>
+
+      <line class="ctrl" x1="564" y1="368" x2="664" y2="368" marker-end="url(#a1c)"/>
+      <text class="lbl" x="614" y="358">HTTPS</text>
+
+      <line class="ctrl" x1="564" y1="168" x2="664" y2="168" marker-end="url(#a1c)"/>
+      <text class="lbl" x="580" y="158">message(start / finished)</text>
+
+      <path class="data" d="M344,188 C280,220 260,240 260,260" marker-end="url(#a1d)"/>
+      <text class="lbl" x="256" y="225" text-anchor="end">writes report/ + log/</text>
+
+      <path class="data" d="M344,196 C270,260 260,320 260,360" marker-end="url(#a1d)"/>
+      <text class="lbl" x="266" y="340">db_usage(): upsert, idempotent on run_id</text>
+    </svg>
+    <p class="cap">Figure 1 — the recon flow's only writes: artifacts to <code>outputs/</code>, a row to SQLite, and a fire-and-forget notify webhook. API keys come from <code>apis-recon.conf</code>/<code>apis-emails.conf</code>, falling back to blank <code>.example</code> templates when absent.</p>
+  </div>
+
+  <p>Once a run has written to shared state, the dashboard and MCP server each answer queries independently. Neither calls back into the recon flow.</p>
+  <div class="panel wide">
+    <svg viewBox="0 0 920 400" role="img" aria-label="Read path: the dashboard and the MCP server both read outputs/ and SQLite independently, serving a browser and an MCP client respectively; the dashboard optionally exposes itself through a Cloudflare quick tunnel.">
+      <defs>
+        <marker id="a2c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+        <marker id="a2d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--data)"/></marker>
+        <marker id="a2s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--spawn)"/></marker>
+      </defs>
+
+      <rect class="zone" x="16" y="16" width="248" height="340" rx="10"/>
+      <text class="zone-ttl" x="28" y="34">Shared state (host)</text>
+      <rect class="zone" x="300" y="16" width="300" height="340" rx="10"/>
+      <text class="zone-ttl" x="312" y="34">Container services</text>
+      <rect class="zone" x="636" y="16" width="268" height="340" rx="10"/>
+      <text class="zone-ttl" x="648" y="34">Consumers</text>
+
+      <rect class="box data" x="36" y="150" width="216" height="56" rx="8"/>
+      <text class="boxtitle" x="144" y="174" text-anchor="middle">outputs/&lt;domain&gt;/</text>
+      <text class="boxsub" x="144" y="190" text-anchor="middle">whitelisted report artifacts</text>
+
+      <rect class="box data" x="36" y="250" width="216" height="56" rx="8"/>
+      <text class="boxtitle" x="144" y="274" text-anchor="middle">collector-results</text>
+      <text class="boxsub" x="144" y="290" text-anchor="middle">SQLite latest_run view</text>
+
+      <rect class="box hi" x="320" y="60" width="260" height="56" rx="8"/>
+      <text class="boxtitle" x="450" y="84" text-anchor="middle">web-report app.py</text>
+      <text class="boxsub" x="450" y="100" text-anchor="middle">Flask + HTMX under gunicorn</text>
+
+      <rect class="box" x="320" y="150" width="260" height="46" rx="8"/>
+      <text class="boxtitle" x="450" y="172" text-anchor="middle">Cloudflare quick tunnel</text>
+      <text class="boxsub" x="450" y="186" text-anchor="middle" font-size="9.5">opt-in · cloudflare_tunnel=yes</text>
+
+      <rect class="box hi" x="320" y="260" width="260" height="56" rx="8"/>
+      <text class="boxtitle" x="450" y="284" text-anchor="middle">collector-mcp.py</text>
+      <text class="boxsub" x="450" y="300" text-anchor="middle">read-only MCP tools</text>
+
+      <rect class="box" x="656" y="30" width="228" height="56" rx="8"/>
+      <text class="boxtitle" x="770" y="54" text-anchor="middle">Analyst — browser</text>
+      <text class="boxsub" x="770" y="70" text-anchor="middle">http://host:8001</text>
+
+      <rect class="box" x="656" y="150" width="228" height="46" rx="8"/>
+      <text class="boxtitle" x="770" y="172" text-anchor="middle">Internet</text>
+      <text class="boxsub" x="770" y="186" text-anchor="middle" font-size="9.5">https://*.trycloudflare.com</text>
+
+      <rect class="box" x="656" y="260" width="228" height="56" rx="8"/>
+      <text class="boxtitle" x="770" y="284" text-anchor="middle">MCP client</text>
+      <text class="boxsub" x="770" y="300" text-anchor="middle">Claude Desktop / Claude Code</text>
+
+      <path class="data" d="M252,178 C290,160 290,110 320,92" marker-end="url(#a2d)"/>
+      <text class="lbl" x="284" y="140">read artifacts</text>
+
+      <path class="data" d="M252,268 C290,240 290,120 320,100" marker-end="url(#a2d)"/>
+      <text class="lbl" x="268" y="230">SELECT latest_run</text>
+
+      <line class="ctrl" x1="580" y1="80" x2="656" y2="60" marker-end="url(#a2c)"/>
+      <text class="lbl" x="588" y="64">HTMX fragment</text>
+
+      <line class="spawn" x1="580" y1="130" x2="580" y2="150" marker-end="url(#a2s)"/>
+      <text class="lbl" x="588" y="142" font-size="9.5">optional, :8000</text>
+
+      <line class="spawn" x1="580" y1="173" x2="656" y2="173" marker-end="url(#a2s)"/>
+      <text class="lbl" x="588" y="166" font-size="9.5">public URL</text>
+
+      <path class="data" d="M252,185 C292,210 292,280 320,282" marker-end="url(#a2d)"/>
+      <text class="lbl" x="276" y="280">read, path-translated</text>
+
+      <path class="data" d="M252,272 C292,272 292,284 320,286" marker-end="url(#a2d)"/>
+      <text class="lbl" x="264" y="258">SELECT report_dir/run_id</text>
+
+      <line class="ctrl" x1="580" y1="280" x2="656" y2="280" marker-end="url(#a2c)"/>
+      <text class="lbl" x="588" y="274">tool call → JSON result</text>
+      <line class="ctrl" x1="656" y1="292" x2="580" y2="292" marker-end="url(#a2c)"/>
+      <text class="lbl" x="592" y="306" font-size="9.5">stdio / streamable-HTTP :8010</text>
+    </svg>
+    <p class="cap">Figure 2 — <code>collector-mcp.py</code> runs on the host (or backgrounded in-container over streamable-HTTP for <code>--mcp-up</code>); either way it rewrites a container-side <code>report_dir</code> prefix to the host-side <code>OUTPUT_DIR</code> before touching the filesystem — <code>app.py</code> never needs that translation since it runs inside the same container the paths were written from.</p>
+  </div>
+
+  <h2 id="s3"><span class="num">03</span>Target objectives — the recon pipeline</h2>
+  <p>For a single target, this is the pipeline collector drives to completion. Each stage's output seeds the next, and two stages feed discoveries back upstream within the same run.</p>
+  <div class="panel wide">
+    <svg viewBox="0 0 1040 300" role="img" aria-label="Pipeline: domain feeds subdomain enumeration, DNS resolution, infra mapping, webapp discovery and tech fingerprinting, then wraps to enumeration, crawling, vulnerability scan, email OSINT, diff against the previous run, the LLM bundle, persisted history and delivery; webapp discovery feeds new hosts back into DNS resolution.">
+      <defs><marker id="a3c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+      <rect class="box" x="20"  y="40" width="130" height="46" rx="7"/><text class="boxtitle" x="85" y="68" text-anchor="middle" font-size="11.5">Domain</text>
+      <rect class="box" x="170" y="40" width="130" height="46" rx="7"/><text class="boxtitle" x="235" y="63" text-anchor="middle" font-size="11">Subdomain</text><text class="boxtitle" x="235" y="76" text-anchor="middle" font-size="11">enumeration</text>
+      <rect class="box hi" x="320" y="40" width="130" height="46" rx="7"/><text class="boxtitle" x="385" y="63" text-anchor="middle" font-size="11">DNS</text><text class="boxtitle" x="385" y="76" text-anchor="middle" font-size="11">resolution</text>
+      <rect class="box" x="470" y="40" width="130" height="46" rx="7"/><text class="boxtitle" x="535" y="63" text-anchor="middle" font-size="11">Infra</text><text class="boxtitle" x="535" y="76" text-anchor="middle" font-size="11">mapping</text>
+      <rect class="box hi" x="620" y="40" width="130" height="46" rx="7"/><text class="boxtitle" x="685" y="63" text-anchor="middle" font-size="11">Webapp</text><text class="boxtitle" x="685" y="76" text-anchor="middle" font-size="11">discovery</text>
+      <rect class="box" x="770" y="40" width="130" height="46" rx="7"/><text class="boxtitle" x="835" y="63" text-anchor="middle" font-size="11">Tech</text><text class="boxtitle" x="835" y="76" text-anchor="middle" font-size="11">fingerprint</text>
+      <rect class="box" x="920" y="40" width="100" height="46" rx="7"/><text class="boxtitle" x="970" y="68" text-anchor="middle" font-size="11">Enumeration</text>
+      <g class="ctrl">
+      <line x1="150" y1="63" x2="170" y2="63" marker-end="url(#a3c)"/>
+      <line x1="300" y1="63" x2="320" y2="63" marker-end="url(#a3c)"/>
+      <line x1="450" y1="63" x2="470" y2="63" marker-end="url(#a3c)"/>
+      <line x1="600" y1="63" x2="620" y2="63" marker-end="url(#a3c)"/>
+      <line x1="750" y1="63" x2="770" y2="63" marker-end="url(#a3c)"/>
+      <line x1="900" y1="63" x2="920" y2="63" marker-end="url(#a3c)"/>
+      </g>
+      <path class="ctrl" d="M970,86 L970,130 L920,130" marker-end="url(#a3c)"/>
+      <rect class="box" x="790" y="107" width="130" height="46" rx="7"/><text class="boxtitle" x="855" y="135" text-anchor="middle" font-size="11">Crawling</text>
+      <rect class="box" x="640" y="107" width="130" height="46" rx="7"/><text class="boxtitle" x="705" y="130" text-anchor="middle" font-size="11">Vulnerability</text><text class="boxtitle" x="705" y="143" text-anchor="middle" font-size="11">scan</text>
+      <rect class="box" x="490" y="107" width="130" height="46" rx="7"/><text class="boxtitle" x="555" y="130" text-anchor="middle" font-size="11">Email</text><text class="boxtitle" x="555" y="143" text-anchor="middle" font-size="11">OSINT</text>
+      <rect class="box" x="340" y="107" width="130" height="46" rx="7"/><text class="boxtitle" x="405" y="130" text-anchor="middle" font-size="11">Diff vs.</text><text class="boxtitle" x="405" y="143" text-anchor="middle" font-size="11">previous run</text>
+      <rect class="box" x="190" y="107" width="130" height="46" rx="7"/><text class="boxtitle" x="255" y="130" text-anchor="middle" font-size="11">LLM</text><text class="boxtitle" x="255" y="143" text-anchor="middle" font-size="11">bundle</text>
+      <rect class="box" x="20" y="107" width="150" height="46" rx="7"/><text class="boxtitle" x="95" y="135" text-anchor="middle" font-size="11">Persisted history</text>
+      <g class="ctrl">
+      <line x1="790" y1="130" x2="770" y2="130" marker-end="url(#a3c)"/>
+      <line x1="640" y1="130" x2="620" y2="130" marker-end="url(#a3c)"/>
+      <line x1="490" y1="130" x2="470" y2="130" marker-end="url(#a3c)"/>
+      <line x1="340" y1="130" x2="320" y2="130" marker-end="url(#a3c)"/>
+      <line x1="190" y1="130" x2="170" y2="130" marker-end="url(#a3c)"/>
+      </g>
+      <path class="ctrl" d="M95,153 L95,185 L970,185 L970,170" marker-end="url(#a3c)"/>
+      <rect class="box hi" x="880" y="140" width="160" height="56" rx="7"/>
+      <text class="boxtitle" x="960" y="164" text-anchor="middle" font-size="11">Delivery</text>
+      <text class="boxsub" x="960" y="180" text-anchor="middle" font-size="9.5">Dashboard / MCP / Notify</text>
+      <path class="spawn" d="M685,40 C685,-6 385,-6 385,40" marker-end="url(#a3c)" style="stroke:var(--spawn)"/>
+      <text class="lbl" x="535" y="10" text-anchor="middle">new hosts re-resolved — ASN/PTR sweep, confirmed vhost_probe hits</text>
+    </svg>
+    <p class="cap">Figure 3 — not a one-shot script: <code>diff_artifacts()</code>/<code>diff_domains()</code> compare every artifact against the previous <code>recon_*</code> run for that domain, and infra/vhost stages feed newly discovered hosts back into DNS resolution <em>within the same run</em> before the webapp stages continue.</p>
+  </div>
+
+  <h2 id="s4"><span class="num">04</span>Full run — call sequence</h2>
+  <p>One run of <code>collector-docker -d target.com --recon --webapp-discovery --report-up --mcp-up</code>, from the operator's command to both services announced as up.</p>
+  <div class="panel wide">
+    <svg viewBox="0 0 1040 1000" role="img" aria-label="Full sequence diagram across seven lanes — Operator, host wrapper, container orchestrator, OSINT and scan APIs, storage, services, and notify — tracing every call from invocation through discovery, infra mapping, crawling and scanning, persistence, and finally spawning the dashboard and MCP server in the background.">
+      <defs>
+        <marker id="a4c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+        <marker id="a4d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--data)"/></marker>
+        <marker id="a4s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--spawn)"/></marker>
+      </defs>
+      <g class="lane-line">
+        <line x1="60"  y1="70" x2="60"  y2="960"/>
+        <line x1="200" y1="70" x2="200" y2="960"/>
+        <line x1="360" y1="70" x2="360" y2="960"/>
+        <line x1="540" y1="70" x2="540" y2="960"/>
+        <line x1="700" y1="70" x2="700" y2="960"/>
+        <line x1="840" y1="70" x2="840" y2="960"/>
+        <line x1="980" y1="70" x2="980" y2="960"/>
+      </g>
+      <g font-family="var(--font-display)" font-size="11" font-weight="600">
+        <rect class="box" x="18"  y="36" width="84"  height="30" rx="6"/><text x="60"  y="56" text-anchor="middle">Operator</text>
+        <rect class="box" x="156" y="36" width="88"  height="30" rx="6"/><text x="200" y="56" text-anchor="middle">Wrapper</text>
+        <rect class="box" x="304" y="36" width="112" height="30" rx="6"/><text x="360" y="56" text-anchor="middle">Orchestrator</text>
+        <rect class="box" x="478" y="36" width="124" height="30" rx="6"/><text x="540" y="56" text-anchor="middle">OSINT+Scan</text>
+        <rect class="box" x="650" y="36" width="100" height="30" rx="6"/><text x="700" y="56" text-anchor="middle">Storage</text>
+        <rect class="box" x="796" y="36" width="88"  height="30" rx="6"/><text x="840" y="56" text-anchor="middle">Services</text>
+        <rect class="box" x="938" y="36" width="84"  height="30" rx="6"/><text x="980" y="56" text-anchor="middle">Notify</text>
+      </g>
+      <rect class="band" x="40" y="80"  width="970" height="150" fill="var(--accent-soft)"/>
+      <rect class="band" x="40" y="230" width="970" height="190" fill="var(--data-soft)"/>
+      <rect class="band" x="40" y="420" width="970" height="150" fill="var(--accent-soft)"/>
+      <rect class="band" x="40" y="570" width="970" height="130" fill="var(--data-soft)"/>
+      <rect class="band" x="40" y="700" width="970" height="230" fill="var(--spawn-soft)"/>
+      <text class="zone-ttl" x="48" y="96">Phase 1 — start &amp; subdomain discovery</text>
+      <text class="zone-ttl" x="48" y="246">Phase 2 — infra mapping &amp; webapp discovery</text>
+      <text class="zone-ttl" x="48" y="436">Phase 3 — email OSINT, crawling &amp; vuln scan</text>
+      <text class="zone-ttl" x="48" y="586">Phase 4 — diff, LLM bundle &amp; persistence</text>
+      <text class="zone-ttl" x="48" y="716">Phase 5 — service delivery</text>
+
+      <circle class="step" cx="60" cy="120" r="10"/><text class="step-n" x="60" y="123.5" text-anchor="middle">1</text>
+      <line class="ctrl" x1="60" y1="120" x2="200" y2="120" marker-end="url(#a4c)"/>
+      <text class="lbl" x="65" y="112">collector-docker -d target.com --recon --webapp-discovery --report-up --mcp-up</text>
+
+      <circle class="step" cx="200" cy="150" r="10"/><text class="step-n" x="200" y="153.5" text-anchor="middle">2</text>
+      <line class="ctrl" x1="200" y1="150" x2="360" y2="150" marker-end="url(#a4c)"/>
+      <text class="lbl" x="208" y="142">docker run — mounts volumes, resolves config</text>
+
+      <circle class="step" cx="360" cy="180" r="10"/><text class="step-n" x="360" y="183.5" text-anchor="middle">3</text>
+      <path class="ctrl" d="M360,180 C400,180 400,196 360,196" marker-end="url(#a4c)"/>
+      <text class="lbl" x="372" y="178">source conf.d/*.conf, functions/*.sh, scans/*.sh; menu() → domains_recon()</text>
+
+      <circle class="step" cx="360" cy="214" r="10"/><text class="step-n" x="360" y="217.5" text-anchor="middle">4</text>
+      <line class="ctrl" x1="360" y1="214" x2="980" y2="214" marker-end="url(#a4c)"/>
+      <text class="lbl" x="700" y="206" text-anchor="middle">message(start) → webhook</text>
+
+      <circle class="step" cx="360" cy="260" r="10"/><text class="step-n" x="360" y="263.5" text-anchor="middle">5</text>
+      <line class="ctrl" x1="360" y1="260" x2="540" y2="260" marker-end="url(#a4c)"/>
+      <text class="lbl" x="368" y="252">subdomains_recon(): 60+ sources (crt.sh, shodan, censys, github, securitytrails …)</text>
+
+      <circle class="step" cx="540" cy="292" r="10"/><text class="step-n" x="540" y="295.5" text-anchor="middle">6</text>
+      <line class="data" x1="540" y1="292" x2="700" y2="292" marker-end="url(#a4d)"/>
+      <text class="lbl" x="548" y="284">hits appended → domains_found.txt</text>
+
+      <circle class="step" cx="360" cy="324" r="10"/><text class="step-n" x="360" y="327.5" text-anchor="middle">7</text>
+      <line class="data" x1="360" y1="324" x2="700" y2="324" marker-end="url(#a4d)"/>
+      <text class="lbl" x="368" y="316">joining_subdomains, diff_domains, organizing_subdomains, infra_data()</text>
+
+      <circle class="step" cx="360" cy="356" r="10"/><text class="step-n" x="360" y="359.5" text-anchor="middle">8</text>
+      <line class="ctrl" x1="360" y1="356" x2="540" y2="356" marker-end="url(#a4c)"/>
+      <text class="lbl" x="368" y="348">asn-sweep.sh / ptr-sweep.sh over infra_ipv4.txt — new hosts merge back &amp; re-resolve</text>
+
+      <circle class="step" cx="360" cy="398" r="10"/><text class="step-n" x="360" y="401.5" text-anchor="middle">9</text>
+      <line class="ctrl" x1="360" y1="398" x2="540" y2="398" marker-end="url(#a4c)"/>
+      <text class="lbl" x="368" y="390">nmap_scan() / shodan_scan()</text>
+
+      <circle class="step" cx="360" cy="450" r="10"/><text class="step-n" x="360" y="453.5" text-anchor="middle">10</text>
+      <line class="data" x1="360" y1="450" x2="700" y2="450" marker-end="url(#a4d)"/>
+      <text class="lbl" x="368" y="442">webapp_alive(), vhost-check.sh / vhost-probe.sh → webapp_consolidated.txt</text>
+
+      <circle class="step" cx="360" cy="482" r="10"/><text class="step-n" x="360" y="485.5" text-anchor="middle">11</text>
+      <path class="ctrl" d="M360,482 C400,482 400,498 360,498" marker-end="url(#a4c)"/>
+      <text class="lbl" x="372" y="480">webapp_tech(): fingerprint every consolidated URL</text>
+
+      <circle class="step" cx="360" cy="520" r="10"/><text class="step-n" x="360" y="523.5" text-anchor="middle">12</text>
+      <line class="ctrl" x1="360" y1="520" x2="540" y2="520" marker-end="url(#a4c)"/>
+      <text class="lbl" x="368" y="512">emails_recon()</text>
+
+      <circle class="step" cx="360" cy="552" r="10"/><text class="step-n" x="360" y="555.5" text-anchor="middle">13</text>
+      <line class="data" x1="360" y1="552" x2="700" y2="552" marker-end="url(#a4d)"/>
+      <text class="lbl" x="368" y="544">crawler_js / crawler_params / spider.sh → webapp_js_secrets.txt, webapp_js_params.txt</text>
+
+      <circle class="step" cx="360" cy="600" r="10"/><text class="step-n" x="360" y="603.5" text-anchor="middle">14</text>
+      <line class="ctrl" x1="360" y1="600" x2="540" y2="600" marker-end="url(#a4c)"/>
+      <text class="lbl" x="368" y="592">nuclei_scan() — when --webapp-scan</text>
+
+      <circle class="step" cx="540" cy="632" r="10"/><text class="step-n" x="540" y="635.5" text-anchor="middle">15</text>
+      <line class="data" x1="540" y1="632" x2="700" y2="632" marker-end="url(#a4d)"/>
+      <text class="lbl" x="548" y="624">scan/nuclei/nuclei_scan.result</text>
+
+      <circle class="step" cx="360" cy="664" r="10"/><text class="step-n" x="360" y="667.5" text-anchor="middle">16</text>
+      <line class="data" x1="360" y1="664" x2="700" y2="664" marker-end="url(#a4d)"/>
+      <text class="lbl" x="368" y="656">diff_artifacts() vs. previous recon_* run for this domain</text>
+
+      <circle class="step" cx="360" cy="702" r="10"/><text class="step-n" x="360" y="705.5" text-anchor="middle">17</text>
+      <line class="data" x1="360" y1="702" x2="700" y2="702" marker-end="url(#a4d)"/>
+      <text class="lbl" x="368" y="694">build_llm_prompt/json() → llm-prompt.txt · record_history() → &lt;domain&gt;_history.csv</text>
+
+      <circle class="step" cx="360" cy="734" r="10"/><text class="step-n" x="360" y="737.5" text-anchor="middle">18</text>
+      <line class="data" x1="360" y1="734" x2="700" y2="734" marker-end="url(#a4d)"/>
+      <text class="lbl" x="368" y="726">db_usage(): upsert targets/recon_runs — idempotent on run_id</text>
+
+      <circle class="step" cx="360" cy="778" r="10"/><text class="step-n" x="360" y="781.5" text-anchor="middle">19</text>
+      <line class="spawn" x1="360" y1="778" x2="840" y2="778" marker-end="url(#a4s)"/>
+      <text class="lbl" x="368" y="770">start_web_report() — spawns gunicorn, background</text>
+
+      <circle class="step" cx="840" cy="806" r="10"/><text class="step-n" x="840" y="809.5" text-anchor="middle">20</text>
+      <line class="ctrl" x1="840" y1="806" x2="360" y2="806" marker-end="url(#a4c)"/>
+      <text class="lbl" x="372" y="798">pidfile confirmed alive → "dashboard is up" (+ optional Cloudflare tunnel)</text>
+
+      <circle class="step" cx="360" cy="838" r="10"/><text class="step-n" x="360" y="841.5" text-anchor="middle">21</text>
+      <line class="spawn" x1="360" y1="838" x2="840" y2="838" marker-end="url(#a4s)"/>
+      <text class="lbl" x="368" y="830">start_mcp_server() — spawns collector-mcp.py, background</text>
+
+      <circle class="step" cx="840" cy="866" r="10"/><text class="step-n" x="840" y="869.5" text-anchor="middle">22</text>
+      <line class="ctrl" x1="840" y1="866" x2="360" y2="866" marker-end="url(#a4c)"/>
+      <text class="lbl" x="372" y="858">pidfile confirmed alive → "MCP server is up"</text>
+
+      <circle class="step" cx="360" cy="898" r="10"/><text class="step-n" x="360" y="901.5" text-anchor="middle">23</text>
+      <line class="ctrl" x1="360" y1="898" x2="980" y2="898" marker-end="url(#a4c)"/>
+      <text class="lbl" x="700" y="890" text-anchor="middle">message(finished) → webhook</text>
+
+      <circle class="step" cx="360" cy="930" r="10"/><text class="step-n" x="360" y="933.5" text-anchor="middle">24</text>
+      <path class="ctrl" d="M360,930 C420,930 420,946 360,946" marker-end="url(#a4c)"/>
+      <text class="lbl" x="372" y="928">_collector_hold_for_dashboard / _mcp_server — polls pidfiles, keeps PID 1 alive</text>
+    </svg>
+    <p class="cap">Figure 4 — numbered to match <code>functions/domains_recon.sh</code> and <code>functions/message.sh</code> in order. <code>start_web_report()</code> and <code>start_mcp_server()</code> run <em>before</em> <code>message(finished)</code> deliberately: the dashboard/MCP "is up" line is meant to read before the run's own "finished!" verdict, not after a possibly hours-long dashboard hold.</p>
+  </div>
+
+  <h2 id="s5"><span class="num">05</span>Post-run consumption &amp; <span class="num" style="margin-left:4px">06</span>lifecycle</h2>
+  <div class="panel wide">
+    <svg viewBox="0 0 900 300" role="img" aria-label="Lifecycle: either collector --shutdown or docker stop / Ctrl-C sends SIGTERM, both paths converging on stop_web_report and stop_mcp_server with SIGTERM-then-SIGKILL escalation, then cleanup_global signals stray children, settles, flushes the log and exits.">
+      <defs><marker id="a5c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+      <rect class="box" x="30" y="24" width="260" height="52" rx="8"/>
+      <text class="boxtitle" x="160" y="46" text-anchor="middle">collector --shutdown</text>
+      <text class="boxsub" x="160" y="62" text-anchor="middle">operator, from any shell</text>
+      <rect class="box" x="30" y="100" width="260" height="52" rx="8"/>
+      <text class="boxtitle" x="160" y="122" text-anchor="middle">docker stop / Ctrl-C</text>
+      <text class="boxsub" x="160" y="138" text-anchor="middle">SIGTERM / SIGINT to PID 1</text>
+      <rect class="box hi" x="340" y="62" width="260" height="52" rx="8"/>
+      <text class="boxtitle" x="470" y="84" text-anchor="middle">stop_web_report()</text>
+      <text class="boxsub" x="470" y="100" text-anchor="middle">SIGTERM → wait → SIGKILL escalation</text>
+      <rect class="box hi" x="340" y="138" width="260" height="52" rx="8"/>
+      <text class="boxtitle" x="470" y="160" text-anchor="middle">stop_mcp_server()</text>
+      <text class="boxsub" x="470" y="176" text-anchor="middle">SIGTERM → wait → SIGKILL escalation</text>
+      <rect class="box data" x="650" y="100" width="220" height="52" rx="8"/>
+      <text class="boxtitle" x="760" y="122" text-anchor="middle">cleanup_global()</text>
+      <text class="boxsub" x="760" y="138" text-anchor="middle">settle-poll, flush log, release flock</text>
+      <g class="ctrl">
+        <line x1="290" y1="50" x2="340" y2="80" marker-end="url(#a5c)"/>
+        <line x1="290" y1="60" x2="340" y2="150" marker-end="url(#a5c)"/>
+        <line x1="290" y1="126" x2="340" y2="88" marker-end="url(#a5c)"/>
+        <line x1="290" y1="126" x2="340" y2="164" marker-end="url(#a5c)"/>
+        <line x1="600" y1="88" x2="650" y2="118" marker-end="url(#a5c)"/>
+        <line x1="600" y1="164" x2="650" y2="134" marker-end="url(#a5c)"/>
+      </g>
+      <text class="lbl" x="470" y="214" text-anchor="middle">exit 0 — both stopped cleanly, or nothing was running</text>
+      <text class="lbl" x="470" y="232" text-anchor="middle">exit 1 — either service failed to stop a live process</text>
+      <path class="ctrl" d="M760,152 C760,190 470,190 470,206" marker-end="url(#a5c)"/>
+    </svg>
+    <p class="cap">Figure 5 — <code>--shutdown</code> replaces the old separate <code>--report-down</code>/<code>--mcp-down</code> flags. The settle-poll and explicit-pid exclusion inside <code>cleanup_global()</code> exist because of a reproduced bug: inside Docker, collector is the container's PID 1, so the dashboard/MCP processes it just spawned get reparented to it the instant their launching subshell exits — a blind <code>pkill -P $$</code> here would kill a service seconds after confirming it alive. Independently of shutdown, once a run has written to the DB and <code>outputs/</code>, the dashboard and MCP server each answer queries on their own (Figure 2) — neither calls back into the recon flow.</p>
+  </div>
+
+  <h2 id="s7"><span class="num">07</span>Domain-list &amp; URL-only modes</h2>
+  <table class="ref">
+    <tr><th>Flag</th><th>What it skips</th><th>What it still runs</th></tr>
+    <tr>
+      <td><code>-dl &lt;file&gt;</code></td>
+      <td>Nothing — loops the full pipeline once per line</td>
+      <td>Each line acquires/releases its own <code>flock</code> in a subshell; the dashboard/MCP hold is deferred until the whole list finishes</td>
+    </tr>
+    <tr>
+      <td><code>-u &lt;url&gt;</code></td>
+      <td>Subdomain discovery, infra mapping, ASN/PTR sweep</td>
+      <td>A single <code>dig</code> reachability check, then <code>webapp_enum → robots/sitemap → tech/crawl/scan → aquatone</code> directly against that one target, then the same persistence/delivery phases</td>
+    </tr>
+  </table>
+
+  <h2 id="s8"><span class="num">08</span>Output layout</h2>
+  <div class="tree">
+<pre>&lt;domain&gt;/
+└── recon_YYYYMMDD/
+    ├── log/recon_YYYYMMDD.log
+    ├── tmp/                               <span class="c">intermediate files</span>
+    └── report/
+        ├── &lt;domain&gt;_history.csv           <span class="c">per-run trend log</span>
+        ├── domains_found.txt / domains_diff.txt / domains_alive.txt
+        ├── infra_ipv4.txt / infra_as.txt / infra_blocks.txt
+        ├── webapp_consolidated.txt         <span class="c">all live HTTP(S) URLs</span>
+        ├── etc_hosts_file.txt              <span class="c">vhost→IP, injected into /etc/hosts</span>
+        ├── vhost_subdomains_strong.txt / vhost_probe_hits.txt
+        ├── email_recon.txt / email_recon_diff.txt
+        ├── webapp_js_secrets.txt / webapp_js_params.txt
+        ├── llm-prompt.txt                  <span class="c">LLM bundle: all artifacts</span>
+        ├── scan/{nmap,nuclei,shodan}/...
+        └── webapp/{aquatone,enum,javascript,params,tech}/...</pre>
+  </div>
+  <div class="note">Shared, cross-run state lives outside this tree: <code>support/database/collector-results</code> (SQLite, read by the dashboard and MCP server) and <code>support/web-report/run/</code> / <code>support/mcp/run/</code> (pidfiles + logs for the two background services).</div>
+
+  <div class="part-divider" id="partb">Part B — Integrating a new tool</div>
+  <p>This part is a contract reference: what files to touch, what shape your integration's output must have, and what every downstream stage assumes about that shape. Every rule below is enforced by a real call site in the code.</p>
+
+  <h2 id="s9"><span class="num">09</span>Extension points overview</h2>
+  <p>Four independent extension points, each with its own contract and its own registration chain:</p>
+  <div class="panel wide">
+    <svg viewBox="0 0 1040 340" role="img" aria-label="Four independent extension-point chains: an OSINT source flows from its script through the API key config, the source-registration array, and the parser block; a scanner flows from its script through the tool config, the top-level sourcing loop, and the orchestrator call site; an output exposure flows from the LLM bundle through the dashboard whitelist to the mirrored MCP whitelist; a config addition flows from the conf.d file to the binary check.">
+      <defs><marker id="a6c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+
+      <rect class="zone" x="10" y="20" width="240" height="300" rx="10"/>
+      <text class="zone-ttl" x="20" y="38" font-size="10">① OSINT source</text>
+      <rect class="zone" x="270" y="20" width="240" height="300" rx="10"/>
+      <text class="zone-ttl" x="280" y="38" font-size="10">② Scanner</text>
+      <rect class="zone" x="530" y="20" width="240" height="300" rx="10"/>
+      <text class="zone-ttl" x="540" y="38" font-size="10">③ Output exposure</text>
+      <rect class="zone" x="790" y="20" width="240" height="300" rx="10"/>
+      <text class="zone-ttl" x="800" y="38" font-size="10">④ Config / secrets</text>
+
+      <!-- zone 1 -->
+      <rect class="box hi" x="22" y="56" width="216" height="44" rx="7"/><text class="boxtitle" x="130" y="80" text-anchor="middle" font-size="11">sources/&lt;name&gt;.sh</text>
+      <rect class="box" x="22" y="114" width="216" height="44" rx="7"/><text class="boxtitle" x="130" y="138" text-anchor="middle" font-size="11">apis-recon.conf(.example)</text>
+      <rect class="box" x="22" y="172" width="216" height="44" rx="7"/><text class="boxtitle" x="130" y="192" text-anchor="middle" font-size="10">domains_sources.sh</text><text class="boxsub" x="130" y="206" text-anchor="middle" font-size="9">source_files array</text>
+      <rect class="box" x="22" y="230" width="216" height="44" rx="7"/><text class="boxtitle" x="130" y="250" text-anchor="middle" font-size="10">files.sh</text><text class="boxsub" x="130" y="264" text-anchor="middle" font-size="9">joining_subdomains() parser case</text>
+      <g class="ctrl">
+      <line x1="130" y1="100" x2="130" y2="114" marker-end="url(#a6c)"/>
+      <line x1="130" y1="158" x2="130" y2="172" marker-end="url(#a6c)"/>
+      <line x1="130" y1="216" x2="130" y2="230" marker-end="url(#a6c)"/>
+      </g>
+
+      <!-- zone 2 -->
+      <rect class="box hi" x="282" y="56" width="216" height="44" rx="7"/><text class="boxtitle" x="390" y="80" text-anchor="middle" font-size="11">scans/&lt;name&gt;.sh</text>
+      <rect class="box" x="282" y="114" width="216" height="44" rx="7"/><text class="boxtitle" x="390" y="138" text-anchor="middle" font-size="10">functions.conf</text><text class="boxsub" x="390" y="150" text-anchor="middle" font-size="9">options array</text>
+      <rect class="box" x="282" y="172" width="216" height="44" rx="7"/><text class="boxtitle" x="390" y="196" text-anchor="middle" font-size="11">collector (sourcing loop)</text>
+      <rect class="box" x="282" y="230" width="216" height="44" rx="7"/><text class="boxtitle" x="390" y="250" text-anchor="middle" font-size="10">domains_recon.sh /</text><text class="boxsub" x="390" y="264" text-anchor="middle" font-size="9">url_recon.sh call site</text>
+      <g class="ctrl">
+      <line x1="390" y1="100" x2="390" y2="114" marker-end="url(#a6c)"/>
+      <line x1="390" y1="158" x2="390" y2="172" marker-end="url(#a6c)"/>
+      <line x1="390" y1="216" x2="390" y2="230" marker-end="url(#a6c)"/>
+      </g>
+
+      <!-- zone 3 -->
+      <rect class="box" x="542" y="56" width="216" height="44" rx="7"/><text class="boxtitle" x="650" y="76" text-anchor="middle" font-size="10">llm_prompt.sh /</text><text class="boxsub" x="650" y="90" text-anchor="middle" font-size="9">llm_json.sh bundle</text>
+      <rect class="box hi" x="542" y="114" width="216" height="44" rx="7"/><text class="boxtitle" x="650" y="134" text-anchor="middle" font-size="10">app.py</text><text class="boxsub" x="650" y="148" text-anchor="middle" font-size="9">ARTIFACT_KINDS / RAW_FILES</text>
+      <rect class="box hi" x="542" y="172" width="216" height="44" rx="7"/><text class="boxtitle" x="650" y="192" text-anchor="middle" font-size="10">collector-mcp.py</text><text class="boxsub" x="650" y="206" text-anchor="middle" font-size="9">mirrored whitelist, by hand</text>
+      <g class="ctrl">
+      <line x1="650" y1="100" x2="650" y2="114" marker-end="url(#a6c)"/>
+      <line x1="650" y1="158" x2="650" y2="172" marker-end="url(#a6c)"/>
+      </g>
+
+      <!-- zone 4 -->
+      <rect class="box" x="802" y="56" width="216" height="44" rx="7"/><text class="boxtitle" x="910" y="80" text-anchor="middle" font-size="11">conf.d/*.conf(.example)</text>
+      <rect class="box" x="802" y="114" width="216" height="44" rx="7"/><text class="boxtitle" x="910" y="134" text-anchor="middle" font-size="10">check_binaries.sh</text><text class="boxsub" x="910" y="148" text-anchor="middle" font-size="9">only if a new binary is needed</text>
+      <line class="ctrl" x1="910" y1="100" x2="910" y2="114" marker-end="url(#a6c)"/>
+    </svg>
+    <p class="cap">Figure 6 — each chain is independent; nothing auto-discovers a new file. A script dropped into <code>sources/</code> or <code>scans/</code> without its array entry exists on disk and never runs.</p>
+  </div>
+
+  <table class="ref">
+    <tr><th>#</th><th>You're adding...</th><th>Entry file</th><th>Must integrate with</th></tr>
+    <tr><td>①</td><td>A subdomain/host discovery source</td><td><code>sources/&lt;name&gt;.sh</code></td><td><code>domains_sources.sh</code> (sourcing), <code>files.sh::joining_subdomains()</code> (parsing into <code>domains_found.tmp</code>)</td></tr>
+    <tr><td>②</td><td>A scanner (ports, vulns, misconfig)</td><td><code>scans/&lt;name&gt;.sh</code></td><td><code>collector</code> (top-level sourcing loop), <code>domains_recon.sh</code>/<code>url_recon.sh</code> (call site)</td></tr>
+    <tr><td>③</td><td>A new artifact exposed downstream</td><td>—</td><td><code>llm_prompt.sh</code>/<code>llm_json.sh</code> (LLM bundle), <code>app.py</code>/<code>collector-mcp.py</code> (dashboard/MCP whitelist)</td></tr>
+    <tr><td>④</td><td>A config section, API key, or notify provider</td><td><code>conf.d/*.conf(.example)</code></td><td><code>check_binaries.sh</code> if it needs a new binary</td></tr>
+  </table>
+
+  <h2 id="s10"><span class="num">10</span>Shared data structures</h2>
+
+  <h3>10.1 Shell-global variables available to every integration</h3>
+  <p>Every file under <code>sources/</code>, <code>scans/</code>, and <code>functions/</code> is <code>source</code>d into the <strong>same shell</strong>, not executed as a subprocess. Every integration inherits these globals without passing them as arguments:</p>
+  <table class="ref">
+    <tr><th>Variable</th><th>Set by</th><th>Meaning</th></tr>
+    <tr><td><code>domain</code></td><td><code>menu()</code> / recon loop</td><td>Current target FQDN</td></tr>
+    <tr><td><code>report_dir</code></td><td><code>check_structure.sh</code></td><td><code>&lt;recon_dir&gt;/report</code> — final, durable artifacts</td></tr>
+    <tr><td><code>tmp_dir</code></td><td><code>check_structure.sh</code></td><td><code>&lt;recon_dir&gt;/tmp</code> — scratch files, cleaned on exit</td></tr>
+    <tr><td><code>nuclei_dir</code>, <code>webapp_enum_dir</code>, …</td><td><code>check_structure.sh</code></td><td>Per-tool subdirectories under <code>report_dir</code>/<code>scan</code>,<code>webapp</code></td></tr>
+    <tr><td><code>log_execution_file</code></td><td><code>operation.conf</code></td><td>Append-only run log — verbose/debug output goes here, <strong>not</strong> stdout</td></tr>
+    <tr><td><code>curl_options</code>, <code>curl_options_fast</code>, <code>curl_options_slow</code></td><td><code>functions.conf</code></td><td>Pre-built curl flag arrays — reuse, don't hand-roll a new timeout</td></tr>
+    <tr><td><code>notify_options</code>, <code>notify_recon_channel</code></td><td><code>functions.conf</code></td><td>Pre-built <code>notify</code> CLI flags — see §14</td></tr>
+    <tr><td><code>IPv4_regex</code>, <code>IPv6_regex</code></td><td><code>functions.conf</code></td><td>Shared regexes for validating/extracting IPs</td></tr>
+    <tr><td><code>yellow</code>, <code>red</code>, <code>green</code>, <code>reset</code></td><td><code>operation.conf</code></td><td>ANSI color codes for the standard log line (§10.2)</td></tr>
+  </table>
+
+  <h3>10.2 The standard log line</h3>
+  <p>Every integration prints progress with the exact same format, so the live log reads as one voice regardless of which script is running:</p>
+  <div class="code"><pre>echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Executing &lt;tool&gt;... "</pre></div>
+  <p>Anything beyond that one line is appended to <code>${log_execution_file}</code>, never printed directly — a source/scanner that chatters on stdout pollutes the "finished!"/diff summary the operator actually watches for.</p>
+
+  <h3>10.3 Intermediate file contract (<code>sources/*.sh</code> → <code>tmp_dir</code>)</h3>
+  <p>A source's <strong>only</strong> job is to land raw output in <code>${tmp_dir}</code> under a name <code>joining_subdomains()</code> knows how to parse. There is no plugin registry — the parser is a fixed <code>if [ -s ... ]</code> chain, one block per source:</p>
+  <div class="tree"><pre>tmp_dir/
+├── crtsh_output.json          <span class="c">← sources/crt.sh writes this</span>
+├── shodan_output.tmp          <span class="c">← sources/shodan.sh writes this</span>
+├── virustotal_output.json     <span class="c">← sources/virustotal.sh writes this</span>
+├── domains_found.tmp          <span class="c">← joining_subdomains() accumulates every source's</span>
+│                                 <span class="c">parsed hostnames here (plain text, one per line)</span>
+└── ...</pre></div>
+
+  <h3 class="sub">10.4 The subdomain pipeline's shared files</h3>
+  <div class="panel wide">
+    <svg viewBox="0 0 1080 300" role="img" aria-label="Data flow from per-source raw output through joining_subdomains into domains_found.tmp, merged into report/domains_found.txt, resolved by organizing_subdomains into resolution temp files, classified into alive, external IPv4, aliases and third-party files, with alive hosts probed into webapp_consolidated.txt.">
+      <defs><marker id="a7c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--data)"/></marker></defs>
+      <rect class="box" x="20" y="40" width="170" height="50" rx="7"/><text class="boxtitle" x="105" y="60" text-anchor="middle" font-size="10.5">tmp/&lt;source&gt;_output.*</text><text class="boxsub" x="105" y="76" text-anchor="middle" font-size="9">per-source raw format</text>
+      <rect class="box data" x="230" y="40" width="170" height="50" rx="7"/><text class="boxtitle" x="315" y="62" text-anchor="middle" font-size="10.5">tmp/domains_found.tmp</text><text class="boxsub" x="315" y="78" text-anchor="middle" font-size="9">plain hostnames</text>
+      <rect class="box data" x="440" y="40" width="170" height="50" rx="7"/><text class="boxtitle" x="525" y="62" text-anchor="middle" font-size="10.5">report/</text><text class="boxtitle" x="525" y="76" text-anchor="middle" font-size="10.5">domains_found.txt</text>
+      <rect class="box" x="650" y="40" width="170" height="50" rx="7"/><text class="boxtitle" x="735" y="60" text-anchor="middle" font-size="10.5">tmp/resolution_*.tmp</text><text class="boxsub" x="735" y="76" text-anchor="middle" font-size="9">massdns + dig + host</text>
+
+      <g class="data">
+      <line x1="190" y1="65" x2="230" y2="65" marker-end="url(#a7c)"/>
+      <line x1="400" y1="65" x2="440" y2="65" marker-end="url(#a7c)"/>
+      <line x1="610" y1="65" x2="650" y2="65" marker-end="url(#a7c)"/>
+      </g>
+      <text class="lbl" x="210" y="54" text-anchor="middle" font-size="9.5">parses + normalizes</text>
+      <text class="lbl" x="420" y="54" text-anchor="middle" font-size="9.5">merge + sort -u</text>
+      <text class="lbl" x="630" y="54" text-anchor="middle" font-size="9.5">organizing_subdomains()</text>
+
+      <rect class="box data" x="411" y="150" width="150" height="46" rx="7"/><text class="boxtitle" x="486" y="170" text-anchor="middle" font-size="10">domains_alive.txt</text>
+      <rect class="box" x="577" y="150" width="150" height="46" rx="7"/><text class="boxtitle" x="652" y="166" text-anchor="middle" font-size="9.5">domains_external_</text><text class="boxtitle" x="652" y="180" text-anchor="middle" font-size="9.5">ipv4.txt</text>
+      <rect class="box" x="743" y="150" width="150" height="46" rx="7"/><text class="boxtitle" x="818" y="170" text-anchor="middle" font-size="10">domains_aliases.txt</text>
+      <rect class="box" x="909" y="150" width="150" height="46" rx="7"/><text class="boxtitle" x="984" y="170" text-anchor="middle" font-size="10">domains_thirdpart.txt</text>
+
+      <g class="data">
+      <path d="M735,90 L735,130 L486,130 L486,150" marker-end="url(#a7c)"/>
+      <path d="M735,90 L735,130 L652,130 L652,150" marker-end="url(#a7c)"/>
+      <path d="M735,90 L735,130 L818,130 L818,150" marker-end="url(#a7c)"/>
+      <path d="M735,90 L735,130 L984,130 L984,150" marker-end="url(#a7c)"/>
+      </g>
+      <text class="lbl" x="735" y="122" text-anchor="middle" font-size="9.5">classify</text>
+
+      <rect class="box hi" x="360" y="230" width="240" height="50" rx="7"/><text class="boxtitle" x="480" y="250" text-anchor="middle" font-size="10.5">report/</text><text class="boxtitle" x="480" y="264" text-anchor="middle" font-size="10.5">webapp_consolidated.txt</text>
+      <path class="data" d="M486,196 L486,230" marker-end="url(#a7c)"/>
+      <text class="lbl" x="494" y="216" font-size="9.5">webapp_alive() HTTP(S) probe</text>
+    </svg>
+    <p class="cap">Figure 7 — any new source only has to land hostnames in <code>domains_found.tmp</code> via a <code>joining_subdomains()</code> block; resolution, classification and webapp probing happen generically downstream, with zero awareness of which source contributed which hostname.</p>
+  </div>
+
+  <h3>10.5 The results database row</h3>
+  <p><code>db_usage()</code> ingests exactly one CSV row per run into SQLite, column-for-column against the schema:</p>
+  <div class="code"><pre>CREATE TABLE recon_runs (
+    domain, run_id, run_date, started_at, finished_at, mode,
+    subdomains, subdomains_alive, subdomains_added,
+    ips, ips_added,
+    webapp_consolidated, webapp_consolidated_added,
+    vhosts_strong, vhosts_added,
+    emails, emails_added,
+    js_secrets, js_params,
+    findings_info, findings_low, findings_medium, findings_high, findings_critical,
+    report_dir, llm_prompt_path, status,
+    vhosts_weak, vhost_probe_hits,
+    ingested_at,
+    PRIMARY KEY (domain, run_id)
+);</pre></div>
+  <div class="note warn"><strong>A new countable metric</strong> (e.g. a new finding severity) must land in three places kept in lockstep — <code>db_usage()</code> checks the CSV header against a literal string and refuses to ingest on any mismatch:
+    <ul>
+      <li>The CSV header string in <code>record_history()</code> (<code>functions/diff.sh</code>)</li>
+      <li>The <code>expected</code> header string <strong>and</strong> the <code>recon_runs_stage</code> table in <code>db_usage()</code></li>
+      <li>A <code>CREATE TABLE</code>/<code>ALTER TABLE ADD COLUMN</code> in the schema file <strong>and</strong> <code>db_usage()</code>'s own migration loop</li>
+    </ul>
+  </div>
+
+  <h3>10.6 The artifact whitelist contract (dashboard + MCP)</h3>
+  <p>Both read-only consumers gate every file through an explicit map — never a generic file browser — and <strong>duplicate it on purpose</strong> (the MCP server must work standalone, with no Flask app/request context):</p>
+  <div class="code"><pre># support/web-report/app.py            ARTIFACT_KINDS["&lt;slug&gt;"]
+# support/mcp/collector-mcp.py          ARTIFACT_KINDS["&lt;slug&gt;"]  (mirror, kept in sync by hand)
+{
+    "&lt;slug&gt;": {
+        "file": "&lt;relative/path/under/report_dir&gt;",
+        "label": "&lt;human label&gt;",
+        "hint": "host" | "url" | "ip" | "raw" | "comment",
+    }
+}</pre></div>
+
+  <h2 id="s11"><span class="num">11</span>Integrating an OSINT source (sources/*.sh)</h2>
+  <div class="code"><pre>#!/bin/bash
+&lt;name&gt;-src(){
+    if [[ -n "${&lt;name&gt;_api_key}" ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Executing &lt;name&gt;... "
+        unset user_agent
+        user_agent="$(get_user_agent)"
+        curl "${curl_options[@]}" -H "User-agent: ${user_agent}" \
+            -H "X-Apikey: ${&lt;name&gt;_api_key}" \
+            "https://api.&lt;name&gt;.example/v1/subdomains/${domain}" \
+            > "${tmp_dir}/&lt;name&gt;_output.json" 2>> "${log_execution_file}"
+        sleep 1
+    fi
+}
+
+&lt;name&gt;-src</pre></div>
+  <p>The trailing bare call at the bottom is load-bearing: <code>source "sources/&lt;name&gt;.sh"</code> both defines the function and immediately executes it — there is no separate "call every sourced function" step anywhere else.</p>
+
+  <h3>Registration checklist</h3>
+  <table class="ref">
+    <tr><th>#</th><th>Step</th></tr>
+    <tr><td>1</td><td>Write <code>sources/&lt;name&gt;.sh</code>, reusing <code>curl_options*</code> from <code>functions.conf</code></td></tr>
+    <tr><td>2</td><td>If keyed, add <code>&lt;name&gt;_api_key=""</code> to <strong>both</strong> <code>apis-recon.conf.example</code> and your real <code>apis-recon.conf</code></td></tr>
+    <tr><td>3</td><td>Add <code>&lt;name&gt;.sh</code> to the <code>source_files</code> array in <code>domains_sources.sh::subdomains_recon()</code></td></tr>
+    <tr><td>4</td><td>Add a parser block to <code>files.sh::joining_subdomains()</code> that turns raw output into plain hostnames → <code>domains_found.tmp</code></td></tr>
+    <tr><td>5</td><td>Filter to the current domain inside your parser block unless the API is already scoped server-side</td></tr>
+  </table>
+
+  <div class="panel wide">
+    <svg viewBox="0 0 960 380" role="img" aria-label="Sequence: the orchestrator sources the new script, which checks its API key, calls the external API, and writes the raw response to a tmp file; later, joining_subdomains checks for that file, parses it, and appends matching hostnames to domains_found.txt.">
+      <defs>
+        <marker id="a8c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+        <marker id="a8d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--data)"/></marker>
+      </defs>
+      <rect class="box" x="20" y="150" width="200" height="56" rx="8"/><text class="boxtitle" x="120" y="174" text-anchor="middle" font-size="11">domains_sources.sh</text><text class="boxsub" x="120" y="190" text-anchor="middle">subdomains_recon()</text>
+      <rect class="box hi" x="280" y="40" width="220" height="56" rx="8"/><text class="boxtitle" x="390" y="64" text-anchor="middle">sources/&lt;name&gt;.sh</text><text class="boxsub" x="390" y="80" text-anchor="middle">&lt;name&gt;-src()</text>
+      <rect class="box" x="560" y="40" width="200" height="56" rx="8"/><text class="boxtitle" x="660" y="64" text-anchor="middle">api.&lt;name&gt;.example</text><text class="boxsub" x="660" y="80" text-anchor="middle">external OSINT API</text>
+      <rect class="box data" x="280" y="150" width="220" height="56" rx="8"/><text class="boxtitle" x="390" y="174" text-anchor="middle">tmp/&lt;name&gt;_output.json</text>
+      <rect class="box hi" x="280" y="260" width="220" height="56" rx="8"/><text class="boxtitle" x="390" y="284" text-anchor="middle">files.sh</text><text class="boxsub" x="390" y="300" text-anchor="middle">joining_subdomains()</text>
+      <rect class="box data" x="560" y="260" width="220" height="56" rx="8"/><text class="boxtitle" x="670" y="284" text-anchor="middle">report/domains_found.txt</text>
+
+      <path class="ctrl" d="M220,170 L280,68" marker-end="url(#a8c)"/>
+      <text class="lbl" x="226" y="140">source + execute</text>
+      <text class="lbl" x="226" y="152" font-size="10">(array membership)</text>
+
+      <line class="ctrl" x1="500" y1="60" x2="560" y2="60" marker-end="url(#a8c)"/>
+      <text class="lbl" x="505" y="52">curl + X-Apikey</text>
+      <line class="ctrl" x1="560" y1="76" x2="500" y2="76" marker-end="url(#a8c)"/>
+      <text class="lbl" x="505" y="94">raw response</text>
+
+      <line class="data" x1="390" y1="96" x2="390" y2="150" marker-end="url(#a8d)"/>
+      <text class="lbl" x="398" y="126">write raw file</text>
+
+      <path class="ctrl" d="M150,206 L280,288" marker-end="url(#a8c)"/>
+      <text class="lbl" x="156" y="240">later, same run:</text>
+      <text class="lbl" x="156" y="252" font-size="10">joining_subdomains() runs once</text>
+
+      <line class="data" x1="380" y1="260" x2="380" y2="206" marker-end="url(#a8d)"/>
+      <text class="lbl" x="212" y="236" text-anchor="end" font-size="10">[ -s tmp/..json ] → parse</text>
+
+      <line class="data" x1="500" y1="288" x2="560" y2="288" marker-end="url(#a8d)"/>
+      <text class="lbl" x="505" y="280">append, sort -u</text>
+    </svg>
+    <p class="cap">Figure 8 — <code>joining_subdomains()</code> runs once per recon, after <em>every</em> source has finished, so your source's raw file just needs to exist by then; nothing calls it per-source.</p>
+  </div>
+
+  <h2 id="s12"><span class="num">12</span>Integrating a scanner (scans/*.sh)</h2>
+  <div class="code"><pre>#!/bin/bash
+&lt;name&gt;_scan(){
+    local target="$1"
+    local urls_file="$2"
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Executing &lt;name&gt; scan... "
+    if [ "$#" != 2 ] || [ ! -s "${urls_file}" ]; then
+        message "${target}" failed
+        exit 1
+    fi
+    # ... run the tool, write to "${report_dir}/scan/&lt;name&gt;/&lt;name&gt;_scan.result"
+}</pre></div>
+  <p>Unlike a source, a scanner is a <strong>function with explicit parameters</strong> (<code>target</code>, <code>urls_file</code>), called directly at a specific point in the pipeline — not auto-executed on source. A scanner can be invoked multiple times in the same run against different URL files (see <code>url_recon.sh</code>'s loop), where a source runs exactly once per recon.</p>
+
+  <h3>Registration checklist</h3>
+  <table class="ref">
+    <tr><th>#</th><th>Step</th></tr>
+    <tr><td>1</td><td>Write <code>scans/&lt;name&gt;.sh</code>; accept the URL list as <code>$2</code> positionally so it can be reused against <code>robots_urls.txt</code>/<code>sitemap_urls.txt</code></td></tr>
+    <tr><td>2</td><td>Add <code>&lt;name&gt;.sh</code> to the scanner-sourcing loop in <code>collector</code> (<code>for scan in acunetix.sh nmap.sh ...</code>)</td></tr>
+    <tr><td>3</td><td>Call <code>&lt;name&gt;_scan</code> from <code>domains_recon.sh</code>/<code>url_recon.sh</code> wherever its required input already exists</td></tr>
+    <tr><td>4</td><td>If optional/slow, wire a flag in <code>menu.sh</code> — follow <code>-ws|--webapp-scan</code> → <code>webapp_scan_check</code></td></tr>
+    <tr><td>5</td><td>If it needs a new binary, add it to <code>check_binaries.sh</code>'s list</td></tr>
+    <tr><td>6</td><td>Tool parameters (timeouts, threads, CLI arrays) go in <code>functions.conf</code>, never hardcoded</td></tr>
+  </table>
+
+  <div class="panel wide">
+    <svg viewBox="0 0 960 380" role="img" aria-label="Sequence: collector sources the new scanner at the top-level sourcing loop; later, once webapp_consolidated.txt exists, the orchestrator calls the scan function with the target and URL file, which reads its options from functions.conf, invokes the underlying binary throttled to a process limit, and writes its result file.">
+      <defs>
+        <marker id="a9c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+        <marker id="a9d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--data)"/></marker>
+      </defs>
+      <rect class="box hi" x="20" y="40" width="200" height="56" rx="8"/><text class="boxtitle" x="120" y="64" text-anchor="middle">collector</text><text class="boxsub" x="120" y="80" text-anchor="middle">sourcing loop</text>
+      <rect class="box hi" x="280" y="40" width="220" height="56" rx="8"/><text class="boxtitle" x="390" y="64" text-anchor="middle">scans/&lt;name&gt;.sh</text><text class="boxsub" x="390" y="80" text-anchor="middle">&lt;name&gt;_scan()</text>
+      <rect class="box data" x="280" y="150" width="220" height="56" rx="8"/><text class="boxtitle" x="390" y="174" text-anchor="middle">conf.d/functions.conf</text><text class="boxsub" x="390" y="190" text-anchor="middle">&lt;name&gt;_options[]</text>
+      <rect class="box" x="560" y="40" width="200" height="56" rx="8"/><text class="boxtitle" x="660" y="64" text-anchor="middle">&lt;name&gt; binary</text>
+      <rect class="box" x="20" y="260" width="200" height="56" rx="8"/><text class="boxtitle" x="120" y="284" text-anchor="middle">domains_recon.sh</text>
+      <rect class="box data" x="560" y="260" width="220" height="56" rx="8"/><text class="boxtitle" x="670" y="284" text-anchor="middle">report/scan/&lt;name&gt;/</text>
+
+      <line class="ctrl" x1="220" y1="60" x2="280" y2="60" marker-end="url(#a9c)"/>
+      <text class="lbl" x="226" y="52">source (array membership)</text>
+
+      <path class="ctrl" d="M220,280 L280,76" marker-end="url(#a9c)"/>
+      <text class="lbl" x="226" y="200">&lt;name&gt;_scan(domain, urls_file)</text>
+      <text class="lbl" x="226" y="212" font-size="10">after [[ check == yes ]]</text>
+
+      <line class="data" x1="390" y1="96" x2="390" y2="150" marker-end="url(#a9d)"/>
+      <text class="lbl" x="398" y="126">&lt;name&gt;_options[]</text>
+
+      <line class="ctrl" x1="500" y1="56" x2="560" y2="56" marker-end="url(#a9c)"/>
+      <text class="lbl" x="505" y="48">invoke, throttled</text>
+      <line class="ctrl" x1="560" y1="72" x2="500" y2="72" marker-end="url(#a9c)"/>
+      <text class="lbl" x="505" y="90">findings</text>
+
+      <path class="data" d="M500,110 L560,288" marker-end="url(#a9d)"/>
+      <text class="lbl" x="520" y="200">writes &lt;name&gt;_scan.result</text>
+    </svg>
+    <p class="cap">Figure 9 — a scanner's output is just a file on disk until it's wired into §13's exposure paths; nothing here makes it visible on the dashboard automatically.</p>
+  </div>
+
+  <h2 id="s13"><span class="num">13</span>Exposing a new artifact in the dashboard/MCP</h2>
+  <table class="ref">
+    <tr><th>Exposure path</th><th>What it does</th><th>Where to add it</th></tr>
+    <tr><td>LLM bundle (text)</td><td>Concatenates the file verbatim into <code>llm-prompt.txt</code></td><td><code>llm_prompt.sh::build_llm_prompt()</code> — add an <code>llm_emit_artifact</code> call</td></tr>
+    <tr><td>LLM bundle (JSON)</td><td>Automatic — walks <code>report_dir</code> recursively</td><td><code>llm_json.sh::build_llm_json()</code> — usually nothing to do</td></tr>
+    <tr><td>Dashboard / MCP</td><td>Serves the file through a whitelisted route/tool</td><td><code>ARTIFACT_KINDS</code> in <strong>both</strong> <code>app.py</code> and <code>collector-mcp.py</code></td></tr>
+    <tr><td>Diff vs. previous run</td><td>Produces a <code>*_diff.txt</code> + notifies on new lines</td><td><code>diff.sh::diff_artifacts()</code> — add a <code>diff_file</code> call</td></tr>
+  </table>
+
+  <div class="panel wide">
+    <svg viewBox="0 0 880 230" role="img" aria-label="Sequence: you add an ARTIFACT_KINDS entry to app.py and separately mirror the same entry in collector-mcp.py by hand, since the two files share no import; afterward the dashboard serves the artifact to a browser through that whitelist, and the MCP server serves it to an MCP client through its own copy of the same whitelist.">
+      <defs><marker id="a10c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+      <rect class="box" x="20" y="40" width="180" height="50" rx="8"/><text class="boxtitle" x="110" y="65" text-anchor="middle">You</text><text class="boxsub" x="110" y="80" text-anchor="middle">integration author</text>
+      <rect class="box hi" x="280" y="40" width="240" height="50" rx="8"/><text class="boxtitle" x="400" y="62" text-anchor="middle">app.py</text><text class="boxsub" x="400" y="78" text-anchor="middle">ARTIFACT_KINDS["new_slug"]</text>
+      <rect class="box hi" x="280" y="140" width="240" height="50" rx="8"/><text class="boxtitle" x="400" y="162" text-anchor="middle">collector-mcp.py</text><text class="boxsub" x="400" y="178" text-anchor="middle">mirrored entry, by hand</text>
+      <rect class="box" x="620" y="40" width="220" height="50" rx="8"/><text class="boxtitle" x="730" y="62" text-anchor="middle">Analyst</text><text class="boxsub" x="730" y="78" text-anchor="middle">browser</text>
+      <rect class="box" x="620" y="140" width="220" height="50" rx="8"/><text class="boxtitle" x="730" y="162" text-anchor="middle">MCP client</text>
+
+      <line class="ctrl" x1="200" y1="60" x2="280" y2="60" marker-end="url(#a10c)"/>
+      <text class="lbl" x="206" y="52">add ARTIFACT_KINDS entry</text>
+
+      <path class="ctrl" d="M200,80 L280,160" marker-end="url(#a10c)"/>
+      <text class="lbl" x="206" y="112">mirror same entry</text>
+      <text class="lbl" x="206" y="124" font-size="10">(manual — MCP.md)</text>
+
+      <text class="lbl" x="400" y="118" text-anchor="middle" font-size="10">no shared import — duplicated by design</text>
+
+      <line class="ctrl" x1="520" y1="65" x2="620" y2="65" marker-end="url(#a10c)"/>
+      <text class="lbl" x="526" y="57">GET → rendered</text>
+
+      <line class="ctrl" x1="520" y1="165" x2="620" y2="165" marker-end="url(#a10c)"/>
+      <text class="lbl" x="526" y="157">get_artifact() → JSON</text>
+    </svg>
+    <p class="cap">Figure 10 — don't add a generic "serve any file" route (the whitelist is deliberate), and don't assume adding the entry to only one file is enough: there's no shared import between <code>app.py</code> and <code>collector-mcp.py</code>, so the duplication is permanent, not a TODO.</p>
+  </div>
+
+  <h2 id="s14"><span class="num">14</span>Adding a config section or secret</h2>
+  <table class="ref">
+    <tr><th>File</th><th>Carries</th><th>Gitignored?</th></tr>
+    <tr><td><code>conf.d/operation.conf</code></td><td>Runtime plumbing: colors, paths, DB location, ports, tunnel toggle</td><td>No</td></tr>
+    <tr><td><code>conf.d/functions.conf</code></td><td>Per-tool parameters: timeouts, thread counts, CLI option arrays</td><td>No</td></tr>
+    <tr><td><code>conf.d/apis-recon.conf</code> (+ <code>.example</code>)</td><td>Subdomain-discovery API keys</td><td>Yes (real file)</td></tr>
+    <tr><td><code>conf.d/apis-emails.conf</code> (+ <code>.example</code>)</td><td>Email-recon API keys</td><td>Yes (real file)</td></tr>
+  </table>
+  <p><strong>Rule</strong>: a new subdomain-source key goes in <code>apis-recon.conf</code>; a new email-OSINT key goes in <code>apis-emails.conf</code>; everything else (timeouts, thread counts, a new scanner's CLI array) goes in <code>functions.conf</code>. Never put a secret in <code>functions.conf</code> or <code>operation.conf</code>.</p>
+
+  <div class="panel wide">
+    <svg viewBox="0 0 900 300" role="img" aria-label="Sequence: the entrypoint sources operation.conf and functions.conf as hard requirements, exiting if either is missing, then for apis-recon.conf either sources the real file if present or falls back to the blank-key example template and warns, repeating the same present-or-fallback logic for apis-emails.conf.">
+      <defs><marker id="a11c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+      <rect class="box hi" x="20" y="110" width="200" height="56" rx="8"/><text class="boxtitle" x="120" y="134" text-anchor="middle">collector</text><text class="boxsub" x="120" y="150" text-anchor="middle">entrypoint bootstrap</text>
+      <rect class="box" x="280" y="20" width="200" height="44" rx="7"/><text class="boxtitle" x="380" y="46" text-anchor="middle" font-size="11">operation.conf</text>
+      <rect class="box" x="280" y="76" width="200" height="44" rx="7"/><text class="boxtitle" x="380" y="102" text-anchor="middle" font-size="11">functions.conf</text>
+      <rect class="box" x="280" y="132" width="200" height="44" rx="7"/><text class="boxtitle" x="380" y="158" text-anchor="middle" font-size="11">apis-recon.conf</text>
+      <rect class="box" x="560" y="132" width="220" height="44" rx="7"/><text class="boxtitle" x="670" y="158" text-anchor="middle" font-size="10.5">apis-recon.conf.example</text>
+      <rect class="box" x="280" y="188" width="200" height="44" rx="7"/><text class="boxtitle" x="380" y="214" text-anchor="middle" font-size="11">apis-emails.conf</text>
+
+      <line class="ctrl" x1="220" y1="130" x2="280" y2="42" marker-end="url(#a11c)"/>
+      <text class="lbl" x="226" y="78">source (hard requirement)</text>
+      <line class="ctrl" x1="220" y1="140" x2="280" y2="98" marker-end="url(#a11c)"/>
+      <line class="ctrl" x1="220" y1="155" x2="280" y2="154" marker-end="url(#a11c)"/>
+      <text class="lbl" x="226" y="176" font-size="10.5">[ -s file ] → source real keys</text>
+      <line class="ctrl" x1="220" y1="162" x2="560" y2="154" marker-end="url(#a11c)" stroke-dasharray="4 3"/>
+      <text class="lbl" x="420" y="190" font-size="10.5">else: blank template, warn</text>
+      <line class="ctrl" x1="220" y1="168" x2="280" y2="210" marker-end="url(#a11c)"/>
+      <text class="lbl" x="226" y="236" font-size="10.5">same present/fallback logic</text>
+    </svg>
+    <p class="cap">Figure 11 — <code>operation.conf</code>/<code>functions.conf</code> are hard requirements; <code>apis-*.conf</code> fall back to blank <code>.example</code> templates, so recon still runs without any OSINT API configured, just without that source's enrichment.</p>
+  </div>
+
+  <h2 id="s15"><span class="num">15</span>Full combined flow — a new tool from source to dashboard</h2>
+  <p>Putting §11–§13 together: a brand-new OSINT source (<code>sources/newsrc.sh</code>, keyed) <strong>and</strong> a brand-new scanner (<code>scans/newscan.sh</code>, consuming <code>webapp_consolidated.txt</code>) integrated end to end — from registration through a live run to both the dashboard and an MCP client seeing the results.</p>
+  <div class="panel wide final">
+    <svg viewBox="0 0 1180 950" role="img" aria-label="Full combined sequence across seven lanes — Dev, Orchestrator, New components, External APIs, Storage, Services, Consumers — tracing one-time registration of a new source and scanner, then a live run where subdomain discovery picks up the source automatically, webapp discovery feeds the scanner, persistence picks up the new artifact wherever it was wired, and both the dashboard and an MCP client serve the result through the registered whitelist entry.">
+      <defs>
+        <marker id="a12c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+        <marker id="a12d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--data)"/></marker>
+        <marker id="a12s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--spawn)"/></marker>
+      </defs>
+      <g class="lane-line">
+        <line x1="90"   y1="70" x2="90"   y2="940"/>
+        <line x1="250"  y1="70" x2="250"  y2="940"/>
+        <line x1="410"  y1="70" x2="410"  y2="940"/>
+        <line x1="570"  y1="70" x2="570"  y2="940"/>
+        <line x1="730"  y1="70" x2="730"  y2="940"/>
+        <line x1="890"  y1="70" x2="890"  y2="940"/>
+        <line x1="1050" y1="70" x2="1050" y2="940"/>
+      </g>
+      <g font-family="var(--font-display)" font-size="10.5" font-weight="600">
+        <rect class="box" x="30"  y="36" width="120" height="30" rx="6"/><text x="90"   y="56" text-anchor="middle">Dev</text>
+        <rect class="box" x="190" y="36" width="120" height="30" rx="6"/><text x="250"  y="56" text-anchor="middle">Orchestrator</text>
+        <rect class="box" x="340" y="36" width="140" height="30" rx="6"/><text x="410"  y="56" text-anchor="middle" font-size="9.5">New components</text>
+        <rect class="box" x="500" y="36" width="140" height="30" rx="6"/><text x="570"  y="56" text-anchor="middle" font-size="9.5">External APIs</text>
+        <rect class="box" x="660" y="36" width="140" height="30" rx="6"/><text x="730"  y="56" text-anchor="middle" font-size="9.5">Storage (FS+DB)</text>
+        <rect class="box" x="820" y="36" width="140" height="30" rx="6"/><text x="890"  y="56" text-anchor="middle" font-size="9.5">Services</text>
+        <rect class="box" x="985" y="36" width="130" height="30" rx="6"/><text x="1050" y="56" text-anchor="middle" font-size="9.5">Consumers</text>
+      </g>
+
+      <rect class="band" x="50" y="80"  width="1100" height="110" fill="var(--accent-soft)"/>
+      <rect class="band" x="50" y="200" width="1100" height="180" fill="var(--data-soft)"/>
+      <rect class="band" x="50" y="390" width="1100" height="140" fill="var(--accent-soft)"/>
+      <rect class="band" x="50" y="540" width="1100" height="140" fill="var(--data-soft)"/>
+      <rect class="band" x="50" y="690" width="1100" height="190" fill="var(--spawn-soft)"/>
+
+      <text class="zone-ttl" x="60" y="96">Registration — one-time, before any run</text>
+      <text class="zone-ttl" x="60" y="216">Run — subdomain source picked up automatically</text>
+      <text class="zone-ttl" x="60" y="406">Run — webapp discovery feeds the new scanner</text>
+      <text class="zone-ttl" x="60" y="556">Persistence — picked up wherever it was wired</text>
+      <text class="zone-ttl" x="60" y="706">Delivery — both consumers serve it via the registered entry</text>
+
+      <circle class="step" cx="90" cy="124" r="10"/><text class="step-n" x="90" y="127.5" text-anchor="middle">1</text>
+      <line class="ctrl" x1="90" y1="124" x2="410" y2="124" marker-end="url(#a12c)"/>
+      <text class="lbl" x="430" y="117" text-anchor="middle">writes + registers newsrc.sh / newscan.sh</text>
+
+      <circle class="step" cx="90" cy="160" r="10"/><text class="step-n" x="90" y="163.5" text-anchor="middle">2</text>
+      <line class="ctrl" x1="90" y1="160" x2="890" y2="160" marker-end="url(#a12c)"/>
+      <text class="lbl" x="490" y="153" text-anchor="middle">mirrors ARTIFACT_KINDS entry in app.py + collector-mcp.py</text>
+
+      <circle class="step" cx="250" cy="244" r="10"/><text class="step-n" x="250" y="247.5" text-anchor="middle">3</text>
+      <line class="ctrl" x1="250" y1="244" x2="410" y2="244" marker-end="url(#a12c)"/>
+      <text class="lbl" x="330" y="237" text-anchor="middle" font-size="10.5">subdomains_recon() executes newsrc-src</text>
+
+      <circle class="step" cx="410" cy="280" r="10"/><text class="step-n" x="410" y="283.5" text-anchor="middle">4</text>
+      <line class="ctrl" x1="410" y1="280" x2="570" y2="280" marker-end="url(#a12c)"/>
+      <text class="lbl" x="490" y="273" text-anchor="middle" font-size="10.5">curl with newsrc_api_key</text>
+
+      <circle class="step" cx="410" cy="316" r="10"/><text class="step-n" x="410" y="319.5" text-anchor="middle">5</text>
+      <line class="data" x1="410" y1="316" x2="730" y2="316" marker-end="url(#a12d)"/>
+      <text class="lbl" x="570" y="309" text-anchor="middle" font-size="10.5">writes tmp/newsrc_output.json</text>
+
+      <circle class="step" cx="250" cy="352" r="10"/><text class="step-n" x="250" y="355.5" text-anchor="middle">6</text>
+      <line class="data" x1="250" y1="352" x2="730" y2="352" marker-end="url(#a12d)"/>
+      <text class="lbl" x="490" y="345" text-anchor="middle" font-size="10.5">joining_subdomains() + organizing_subdomains() resolve it</text>
+
+      <circle class="step" cx="250" cy="434" r="10"/><text class="step-n" x="250" y="437.5" text-anchor="middle">7</text>
+      <line class="data" x1="250" y1="434" x2="730" y2="434" marker-end="url(#a12d)"/>
+      <text class="lbl" x="490" y="427" text-anchor="middle" font-size="10.5">build_consolidated_urls() → webapp_consolidated.txt</text>
+
+      <circle class="step" cx="250" cy="470" r="10"/><text class="step-n" x="250" y="473.5" text-anchor="middle">8</text>
+      <line class="ctrl" x1="250" y1="470" x2="410" y2="470" marker-end="url(#a12c)"/>
+      <text class="lbl" x="330" y="463" text-anchor="middle" font-size="10.5">newscan_scan(domain, webapp_consolidated.txt)</text>
+
+      <circle class="step" cx="410" cy="506" r="10"/><text class="step-n" x="410" y="509.5" text-anchor="middle">9</text>
+      <line class="data" x1="410" y1="506" x2="730" y2="506" marker-end="url(#a12d)"/>
+      <text class="lbl" x="570" y="499" text-anchor="middle" font-size="10.5">writes newscan_scan.result</text>
+
+      <circle class="step" cx="250" cy="584" r="10"/><text class="step-n" x="250" y="587.5" text-anchor="middle">10</text>
+      <line class="data" x1="250" y1="584" x2="730" y2="584" marker-end="url(#a12d)"/>
+      <text class="lbl" x="490" y="577" text-anchor="middle" font-size="10.5">diff_artifacts() — if registered in diff.sh's list</text>
+
+      <circle class="step" cx="250" cy="620" r="10"/><text class="step-n" x="250" y="623.5" text-anchor="middle">11</text>
+      <line class="data" x1="250" y1="620" x2="730" y2="620" marker-end="url(#a12d)"/>
+      <text class="lbl" x="490" y="613" text-anchor="middle" font-size="10.5">llm bundle includes it automatically</text>
+
+      <circle class="step" cx="250" cy="656" r="10"/><text class="step-n" x="250" y="659.5" text-anchor="middle">12</text>
+      <line class="data" x1="250" y1="656" x2="730" y2="656" marker-end="url(#a12d)"/>
+      <text class="lbl" x="490" y="649" text-anchor="middle" font-size="10.5">db_usage() — only if schema was extended (§10.5)</text>
+
+      <circle class="step" cx="250" cy="740" r="10"/><text class="step-n" x="250" y="743.5" text-anchor="middle">13</text>
+      <line class="spawn" x1="250" y1="740" x2="890" y2="740" marker-end="url(#a12s)"/>
+      <text class="lbl" x="570" y="733" text-anchor="middle" font-size="10.5">start_web_report() + start_mcp_server()</text>
+
+      <circle class="step" cx="1050" cy="776" r="10"/><text class="step-n" x="1050" y="779.5" text-anchor="middle">14</text>
+      <line class="ctrl" x1="1050" y1="776" x2="890" y2="776" marker-end="url(#a12c)"/>
+      <text class="lbl" x="970" y="769" text-anchor="middle" font-size="10.5">GET .../artifact/new_findings</text>
+
+      <circle class="step" cx="890" cy="808" r="10"/><text class="step-n" x="890" y="811.5" text-anchor="middle">15</text>
+      <line class="ctrl" x1="890" y1="808" x2="1050" y2="808" marker-end="url(#a12c)"/>
+      <text class="lbl" x="970" y="801" text-anchor="middle" font-size="10.5">rendered findings (ARTIFACT_KINDS lookup)</text>
+
+      <circle class="step" cx="1050" cy="840" r="10"/><text class="step-n" x="1050" y="843.5" text-anchor="middle">16</text>
+      <line class="ctrl" x1="1050" y1="840" x2="890" y2="840" marker-end="url(#a12c)"/>
+      <text class="lbl" x="970" y="833" text-anchor="middle" font-size="10.5">get_artifact(domain, run_id, "new_findings")</text>
+
+      <circle class="step" cx="890" cy="872" r="10"/><text class="step-n" x="890" y="875.5" text-anchor="middle">17</text>
+      <line class="ctrl" x1="890" y1="872" x2="1050" y2="872" marker-end="url(#a12c)"/>
+      <text class="lbl" x="970" y="865" text-anchor="middle" font-size="10.5">JSON findings (mirrored lookup)</text>
+    </svg>
+    <p class="cap">Figure 12 — the complete loop. Nothing here is implicit or auto-discovered: every arrow corresponds to one of the registration steps in §11–§14, and skipping any single one (the array membership, the parser block, the whitelist mirror) leaves that piece of the chain visibly broken — the API call runs but nothing downstream sees it, or the scanner runs but no dashboard route serves its output — rather than failing loudly.</p>
+  </div>
+
+  <footer>
+    Generated from <code>collector</code>, <code>functions/*.sh</code>, <code>sources/*.sh</code>, <code>scans/*.sh</code>, <code>conf.d/*.conf</code>, <code>support/web-report/app.py</code> and <code>support/mcp/collector-mcp.py</code>. See <code>SEQUENCE-DIAGRAM-en-us.md</code> for the Mermaid-source version of these same diagrams, and <code>sequence-diagram-pt-br.html</code> / <code>SEQUENCE-DIAGRAM-pt-br.md</code> for the Portuguese mirror.
+  </footer>
+</div>
+</body>
+</html>

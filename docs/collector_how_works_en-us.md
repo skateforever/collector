@@ -6,14 +6,14 @@
 
 The offensive focus is to chain into a single pipeline the steps an attacker would normally execute manually at the start of an external-perimeter test:
 
-- passive and active subdomain enumeration across ~30 OSINT sources (crt.sh, securitytrails, shodan, virustotal, alienvault, commoncrawl, dnsdumpster, rapiddns, hackertarget, whoisxmlapi, and others);
+- passive and active subdomain enumeration across ~60 OSINT sources (crt.sh, securitytrails, shodan, virustotal, alienvault, commoncrawl, dnsdumpster, rapiddns, hackertarget, whoisxmlapi, and others);
 - target-infrastructure enrichment (ASN, IPv4/IPv6 blocks, DNS records, zone transfer);
 - port scanning with nmap and Shodan;
 - live HTTP(S) service discovery with `httpx` and vhost discovery (arbitrary `Host` header), two independent flags: `-vc|--vhost-check` (`vhost_check`, STRONG/WEAK confidence via curl+httpx) and `-vp|--vhost-probe` (`vhost_probe`, generic wordlist with reproducibility confirmation, requires `-vpw|--vhost-probe-wordlist`) — use either or both; confirmed hits from either auto-inject into the container's `/etc/hosts`;
 - directory and file brute-force with `gobuster` + `dirsearch`, `robots.txt` and `sitemap.xml` capture, screenshots with `aquatone`;
 - JS crawling with `katana` + `waybackurls`, de-obfuscation and pretty-printing of every downloaded bundle, parameter mining, sink classification (SQLi/XSS/SSRF/XXE/CMD), hardcoded-secret hunting (API keys, JWTs, tokens) and static reconstruction of the app's API surface into an OpenAPI 3.0 spec + Postman collection;
 - target email harvesting via Hunter.io, IntelX, Lampyre, Snov.io and a crawl of the consolidated URL list;
-- subdomain-takeover detection (`subjack`, `subzy` + custom fingerprints);
+- subdomain-takeover detection (`scans/takeover.sh`: CNAME-chain matching against known-provider fingerprints, confidence-tiered STRONG/MEDIUM/WEAK) — present in the codebase but **not yet wired into any pipeline branch** (not sourced by `collector`, never called from `domains_recon.sh`/`url_recon.sh`);
 - web vulnerability scanning with `nuclei`;
 - per-artifact diff between runs (only deltas are pushed to the notification channel);
 - packaging of all artifacts into a single `llm-prompt.txt` ready for LLM follow-up analysis;
@@ -31,7 +31,19 @@ collector/
 ├── docker-compose.yaml                  ready-to-use service: volumes pre-configured,
 │                                        -p needs -P|--service-ports with `run` (never automatic)
 ├── README.md                           full documentation
-├── TODO.md                             internal roadmap
+│
+├── docs/                               extended documentation (everything but README.md)
+│   ├── TODO.md                         internal roadmap
+│   ├── TODO-improviment.md             AutoAR-inspired improvement backlog
+│   ├── IMPLEMENTATION-NOTES.md         per-item implementation notes for TODO-improviment.md
+│   ├── autoar-vs-collector.md          feature comparison against AutoAR
+│   ├── autoar-gaps-not-planned.md      AutoAR features intentionally out of scope
+│   ├── collector_how_works_en-us.md    this file
+│   ├── collector_how_works_pt-br.md    Portuguese mirror of this file
+│   ├── SEQUENCE-DIAGRAM-en-us.md       architecture, sequence diagrams & integration guide (Mermaid)
+│   ├── SEQUENCE-DIAGRAM-pt-br.md       Portuguese mirror
+│   ├── sequence-diagram-en-us.html     browser version of the guide above (inline SVG)
+│   └── sequence-diagram-pt-br.html     Portuguese mirror
 │
 ├── collector                           main Bash script (container entrypoint)
 ├── collector-docker                    host wrapper: injects -v always, -p only with --report-up,
@@ -67,14 +79,15 @@ collector/
 │   ├── mcp_server.sh                   collector-mcp.py lifecycle (on-demand via --mcp-up/--shutdown, same background/foreground shape as web_report.sh)
 │   ├── cloudflare_tunnel.sh            cloudflared quick-tunnel for the dashboard (opt-in)
 │   ├── db_usage.sh                     idempotent SQLite ingestion of the per-run history CSV
-│   └── llm_prompt.sh                   build_llm_prompt + llm_emit_artifact (LLM bundle builder)
+│   ├── llm_prompt.sh                   build_llm_prompt + llm_emit_artifact (LLM bundle builder)
+│   └── llm_json.sh                     build_llm_json (collector-report-<target>.json for LLM/API consumption)
 │
 ├── scans/                              scanners invoked by the recon pipelines
 │   ├── nmap.sh                         port scan
 │   ├── shodan.sh                       Shodan API enrichment
 │   ├── nuclei.sh                       web vulnerability scan
-│   ├── acunetix.sh                     optional Acunetix integration
-│   ├── takeover.sh                     subjack + subzy + custom fingerprints
+│   ├── acunetix.sh                     optional Acunetix integration (placeholder, not wired in)
+│   ├── takeover.sh                     subjack + subzy + custom fingerprints (on disk, not wired into any pipeline yet)
 │   └── js_scans.sh                     beautify_js_files + deobfuscate_js_files + scan_js_api + scan_js_secrets + scan_js_params
 │
 ├── sources/                            ~60 OSINT modules — one file per source/technique
@@ -113,6 +126,8 @@ collector/
 │   └── templates/                      drop-ins for automation
 │       ├── cron/collector              daily/weekly cron
 │       ├── systemd/collector@          systemd timer template
+│       ├── githooks/post-merge         auto-rebuild hook for `git config core.hooksPath` (§5.0)
+│       ├── gcp-terraform/main.tf       Terraform module for a GCP VM running collector
 │       └── alerts-notify/              alert provider templates (Discord, Slack, Teams, Telegram, Signal)
 │           ├── discord-provider.yaml
 │           ├── slack-provider.yaml
@@ -155,10 +170,13 @@ The container entrypoint is the `collector` script. The flow is, in short:
    15. `webapp_enum` — gobuster + dirsearch against the consolidated list, `robots.txt`, `sitemap.xml`; `aquatone_screenshot` for each batch; `git_rebuild` (git-dumper) if exposed `.git/` directories are found;
    16. `diff_artifacts` — generates `*_diff.txt` for each relevant artifact;
    17. `build_llm_prompt` — concatenates every artifact into `llm-prompt.txt` with an instruction header;
-   18. `record_history` — appends a row to `<domain>_history.csv` (trend log);
-   19. `db_usage` — idempotent upsert of the run into `collector-results` (SQLite, WAL, FKs);
-   20. `start_web_report` — starts (or reuses) gunicorn on port 8000; optionally brings up a Cloudflare tunnel if `cloudflare_tunnel="yes"`;
-   21. `message "${domain}" finished` — sends a final notification via `notify` (Slack/Discord/Telegram/etc., per `provider-config.yaml`).
+   18. `build_llm_json` — walks `report_dir` recursively and packs every file into `collector-report-<target>.json` (structured, machine-parseable sibling to `llm-prompt.txt` — same run, raw output, JSON shape for an API call instead of a pasted text file);
+   19. `record_history` — appends a row to `<domain>_history.csv` (trend log);
+   20. `db_usage` — idempotent upsert of the run into `collector-results` (SQLite, WAL, FKs);
+   21. `run_summary` — prints a human-readable tally (subdomains found/alive, unique IPs, web apps, nuclei findings, duration) and pushes the same summary to the notify channel;
+   22. `start_web_report` — starts (or reuses) gunicorn on port 8000 (container-internal; published on 8001 by default via `-ru|--report-up`, see §5.5); optionally brings up a Cloudflare tunnel if `cloudflare_tunnel="yes"`;
+   23. `start_mcp_server` — starts (or reuses) `collector-mcp.py` over `streamable-http` on port 8010, when `-mu|--mcp-up` was passed (see §5.6);
+   24. `message "${domain}" finished` — sends a final notification via `notify` (Slack/Discord/Telegram/etc., per the `<provider>-provider.yaml` pointed at by `notify_config` in `conf.d/functions.conf`).
 
 For `-u <url>`, the pipeline is reduced to webapp_enum + robots + sitemap + crawler + nuclei + aquatone — no subdomain recon, no infrastructure, no nmap/Shodan.
 
@@ -259,7 +277,7 @@ collector-docker -d example.com --recon --webapp-discovery --webapp-short-detect
 
 This executes every pre-flight check (CLI parsing, domain validation, directory creation, lock acquisition) and prints a summary of resolved parameters. It exits 0 on success without generating any traffic.
 
-The examples below use the `collector-docker` wrapper exclusively, which automatically injects the volumes (`outputs`, `wordlists`, `conf.d/`) — and `-p 127.0.0.1:8000:8000`, but **only** when `-ru|--report-up` is present (the dashboard never starts otherwise, see §5.5). Running collector via a bare `docker run`/`docker compose` instead is possible — `collector` is, underneath, just a container entrypoint — but means hand-managing every volume, the dashboard port, and container naming/lifecycle yourself, which is exactly the bookkeeping `collector-docker` exists to remove; this guide no longer shows that path, since mismatched hand-assembled flags were the most common source of dashboard confusion reported.
+The examples below use the `collector-docker` wrapper exclusively, which automatically injects the volumes (`outputs`, `wordlists`, `conf.d/`) — and `-p 0.0.0.0:8001:8000` (host-port:container-port, per `conf.d/operation.conf`'s defaults), but **only** when `-ru|--report-up` is present (the dashboard never starts otherwise, see §5.5). Running collector via a bare `docker run`/`docker compose` instead is possible — `collector` is, underneath, just a container entrypoint — but means hand-managing every volume, the dashboard port, and container naming/lifecycle yourself, which is exactly the bookkeeping `collector-docker` exists to remove; this guide no longer shows that path, since mismatched hand-assembled flags were the most common source of dashboard confusion reported.
 
 ### 5.2. Basic reconnaissance commands
 
@@ -336,6 +354,8 @@ collector-docker -u https://app.example.com \
 
 What you get: the full webapp pipeline (enum + robots + sitemap + crawler + nuclei + aquatone) limited to the given URL. Ideal for scopes restricted to a single application.
 
+Two more flags narrow or redirect traffic rather than adding a pipeline stage: `-l|--limit-urls <n>` caps how many URLs `webapp_enum` actually tests (`functions/webapp_enum.sh`'s loop breaks once `urls_tested` reaches `limit_urls`) — useful to sanity-check a wordlist against a handful of URLs before committing to the full `webapp_consolidated.txt`. `-p|--proxy <ip:port>` routes every curl/httpx/gobuster/ffuf/git-dumper request made during the run (`webapp_discovery.sh`, `webapp_enum.sh`, `git.sh`) through that proxy — useful for inspecting collector's own traffic in Burp/mitmproxy or for staying on a controlled egress path.
+
 ### 5.4. Full collector command
 
 End-to-end pipeline — recon + web discovery + vhost + enumeration + crawler + vulnerability scan — in a single shot:
@@ -358,7 +378,7 @@ The dashboard never starts on its own. `collector` runs as the container's PID 1
 
 ```bash
 # Dashboard alone, reading an earlier scan's results (no new recon):
-collector-docker --report-up          # detached, http://127.0.0.1:8000, persists until stopped
+collector-docker --report-up          # detached, http://0.0.0.0:8001, persists until stopped
 collector-docker --shutdown           # stop from another shell
 
 # Or combined with a fresh recon, same container:
@@ -372,7 +392,7 @@ collector-docker --shutdown           # stop when done
 
 Without `--report-up`, nothing changes from a plain recon invocation: the container runs attached, uses `--rm`, and the dashboard port is never published — there's no dashboard to reach either way, so publishing the port would be pointless. When `--report-up` *is* passed and the host port is already bound, `collector-docker` now fails fast with a clear message instead of silently dropping the `-p` flag — a persistent, `--rm`-less container that never actually published its port would otherwise sit there uselessly.
 
-Every setting that affects dashboard exposure lives in `conf.d/operation.conf` — `collector-docker` reads it rather than hardcoding its own values, falling back to a hardcoded `127.0.0.1`/`8000` only as a last resort, if that file can't be found or read at all. The port itself is configured once, via `web_report_container_port` (default `8000`) — `collector-docker` reads that same file to build the `-p` mapping it publishes, so changing `web_report_container_port` is enough on its own: gunicorn inside the container and the published port always agree. The published address is a separate setting, `web_report_host_address` (default `127.0.0.1`, i.e. not reachable from other machines) — this is the one setting that controls whether another machine can reach the dashboard; set it to the machine's LAN/public IP, or `0.0.0.0` for every interface, to reach the dashboard from elsewhere — the printed URL always uses this same value, so it stays reachable from where you're opening it automatically. `web_report_container_address` in the same file is a different, container-internal setting (gunicorn's own bind address inside the container's network namespace) and does not need to change for this. `WEB_REPORT_HOST_ADDRESS`/`WEB_REPORT_HOST_PORT` environment variables exist only to override these for a single `collector-docker` invocation, taking priority over `conf.d/operation.conf` when set. `docker-compose.yaml` can't execute shell logic to read `conf.d/operation.conf`, so its `ports:` line carries the same `127.0.0.1`/`8000` fallback baked directly into the YAML (`${WEB_REPORT_HOST_ADDRESS:-127.0.0.1}:${WEB_REPORT_CONTAINER_PORT:-8000}`) — kept in sync with `operation.conf` by hand via `.env`, not read from it.
+Every setting that affects dashboard exposure lives in `conf.d/operation.conf` — `collector-docker` reads it rather than hardcoding its own values; a hardcoded `127.0.0.1`/`8000` only kicks in as a last resort if that file can't be found or read at all (a much rarer case than the normal operating default below). The port is split in two independent settings: `web_report_container_port` (default `8000`) is what gunicorn binds to *inside* the container, and `web_report_host_port` (default `8001`) is what gets published on the host side of `-p` — `collector-docker` reads both from the same file to build the `-p` mapping, and `web_report_host_port` falls back to `web_report_container_port` if left unset, so changing just one keeps the other in sync. The published address, `web_report_host_address`, **defaults to `0.0.0.0`** (published on every interface) — this is the one setting that controls whether another machine can reach the dashboard; set it to `127.0.0.1` to restrict it to the machine running collector instead, or to that machine's LAN/public IP to publish on one interface specifically — the printed URL always uses this same value, so it stays reachable from where you're opening it automatically. `web_report_container_address` in the same file is a different, container-internal setting (gunicorn's own bind address inside the container's network namespace) and does not need to change for this. `WEB_REPORT_HOST_ADDRESS`/`WEB_REPORT_HOST_PORT` environment variables exist only to override these for a single `collector-docker` invocation, taking priority over `conf.d/operation.conf` when set. `docker-compose.yaml` can't execute shell logic to read `conf.d/operation.conf`, so its `ports:` line carries its own `127.0.0.1`/`8000` fallback baked directly into the YAML (`${WEB_REPORT_HOST_ADDRESS:-127.0.0.1}:${WEB_REPORT_CONTAINER_PORT:-8000}`) — kept in sync with `operation.conf` by hand via `.env`, not read from it.
 
 Note that `--report-up` names a single fixed container (`COLLECTOR_CONTAINER_NAME`, default `collector-reconnaissance`) and publishes a single fixed port — it's meant to run once, not multiple times in parallel. Running several recons at once against different domains is fine without `--report-up` (per-target lock + anonymous containers + a WAL-mode results DB make that safe); bring up one shared dashboard afterward to see all of them together.
 
@@ -384,7 +404,7 @@ Note that `--report-up` names a single fixed container (`COLLECTOR_CONTAINER_NAM
 
 ```bash
 # MCP server alone:
-collector-docker --mcp-up             # detached, http://127.0.0.1:8010, persists until stopped
+collector-docker --mcp-up             # detached, http://0.0.0.0:8010, persists until stopped
 collector-docker --shutdown           # stop from another shell
 
 # Or combined with a fresh recon, same container, after --report-up's own dashboard if both are passed:
@@ -394,6 +414,8 @@ collector-docker --shutdown           # stops the whole container (both services
 
 One hard requirement unique to `--mcp-up`: `collector_mcp_transport` in `conf.d/operation.conf` must already be `"streamable-http"`, not the default `"stdio"` — stdio is a per-client subprocess with no network port, nothing for a background/foreground service to bind. `--mcp-up` refuses to start with a clear message naming the fix, checked both by `collector-docker` on the host (before touching Docker) and by `collector` itself inside the container (functions/mcp_server.sh's `run_mcp_server()`).
 
+Ports follow the same container-vs-host split as the dashboard above: `collector_mcp_container_port` (default `8010`) is the port `collector-mcp.py` binds to *inside* the container; `collector_mcp_host_address`/`collector_mcp_host_port` (defaulting to `0.0.0.0`/`collector_mcp_container_port`) are what gets published and printed in the "MCP server is up" message. `MCP_HOST_ADDRESS`/`MCP_HOST_PORT` environment variables override the latter pair for a single invocation, same pattern as `WEB_REPORT_HOST_ADDRESS`/`WEB_REPORT_HOST_PORT`.
+
 `--mcp-up` and `--report-up` share the SAME persistent container and name (`COLLECTOR_CONTAINER_NAME`) when both are passed — one container publishing both ports, not two containers. `--shutdown` always stops the whole container, both services included, whichever of the two (or both) happen to be running there — there is no narrower "stop just one service" mode (an earlier design had `--mcp-down` reach into the container surgically via `docker exec` while leaving web-report running; that asymmetry was removed in favor of one single "stop everything" flag, matching what `docker stop` already does). `collector`'s own SIGTERM trap calls `stop_web_report` and `stop_mcp_server` first, so this is graceful, not a kernel SIGKILL.
 
 When combined with a recon target, ordering matters: `start_web_report` always runs before `start_mcp_server` at the tail of `domains_recon`/`url_recon` (see `functions/domains_recon.sh`/`functions/url_recon.sh`), so the dashboard's "is up" line reads before the MCP server's, regardless of which flag was typed first on the command line.
@@ -402,16 +424,17 @@ When combined with a recon target, ordering matters: `start_web_report` always r
 
 ### 5.7. Vhost-specific configuration (conf.d/functions.conf)
 
-Vhost discovery has its own tuning section in `conf.d/functions.conf`. `vhost_baseline_samples`/`vhost_connect_timeout`/`vhost_max_time`/`vhost_prefilter_timeout` are shared by both tools; `vhost_check_*` only matters with `-vc|--vhost-check`, `vhost_probe_*`/`vhost_use_ffuf` only with `-vp|--vhost-probe`:
+Vhost discovery has its own tuning section in `conf.d/functions.conf`. `vhost_baseline_samples`/`vhost_connect_timeout`/`vhost_max_time`/`vhost_prefilter_timeout`/`vhost_fingerprint_cluster_min` are shared by both tools; `vhost_check_*` only matters with `-vc|--vhost-check`, `vhost_probe_*`/`vhost_use_ffuf` only with `-vp|--vhost-probe`:
 
 ```bash
 # vhost - performance tuning
 vhost_baseline_samples=3           # independent samples (random host each) making up the "no such vhost" baseline
+vhost_fingerprint_cluster_min=3    # candidates sharing a fingerprint before it's treated as a shared catch-all, not N vhosts
 vhost_check_processes=16           # parallel workers for vhost_check (each worker runs one batch of names)
 vhost_check_batch_size=20          # names per vhost_check worker (curl+httpx per name, hence smaller than the probe's)
 vhost_probe_processes=50           # parallel workers for vhost_probe (lightweight single curl each)
 vhost_probe_batch_size=50          # words per worker in vhost_probe (reduces fork overhead)
-vhost_connect_timeout=5            # curl connect timeout for vhost (seconds)
+vhost_connect_timeout=3            # curl connect timeout for vhost (seconds)
 vhost_max_time=5                   # curl max-time for vhost (seconds)
 vhost_prefilter_timeout=3          # TCP pre-filter timeout (seconds) — skips ports that don't respond
 vhost_use_ffuf="no"                # use ffuf for vhost_probe instead of bash loop (yes/no)
@@ -425,10 +448,11 @@ Key behaviors controlled by these variables:
 - **TCP pre-filter:** before brute-forcing a port, a fast TCP connect test (`vhost_prefilter_timeout`) discards ports that are closed — avoids thousands of wasted timeouts on the long port list.
 - **Early-exit on dead baselines:** if every baseline sample (random host) returns status `000` (connection refused), that (IP, port) pair is skipped entirely.
 - **Multi-sample baseline:** a single sample can't tell a stable default response apart from one draw of a page that varies per request (CSRF token, timestamp, request id) — in the latter case every candidate would look "different" from that one snapshot, flooding the output with false positives. `vhost_baseline_samples` samples (random host each) form a set instead; a candidate only counts as different if it matches **none** of the samples in that set, and is still re-probed once more (same question, same host) before being reported — a genuine vhost reproduces the same answer; noise usually doesn't.
+- **Fingerprint-cluster dedup:** a target's "no such vhost" handler sometimes returns the exact same byte-identical page for every plausible-looking `Host` header — stable, so it clears the baseline+reproducibility bar for *every* candidate, but it's one generic page, not dozens of real applications. `vhost_dedupe_fingerprint_clusters()` (`functions/utils.sh`) drops every hit sharing an (IP, port, fingerprint) tuple hit by `vhost_fingerprint_cluster_min` or more distinct candidate hostnames — two or three real vhosts legitimately serving identical content (aliases of the same app) happens by chance; dozens of unrelated wordlist entries landing on the exact same bytes doesn't.
 - **ffuf mode:** setting `vhost_use_ffuf=yes` replaces the Bash-loop probe with a single `ffuf` invocation per (IP, port) pair — orders of magnitude faster for large wordlists. `-fs` gets the comma-separated size list from every baseline sample, and each candidate that clears ffuf's filter is still re-verified (size + hash + reproducibility) before making it into the result. Falls back to the Bash loop if `ffuf` is not in PATH.
 
 ## 6. Further details
 
-For the full reference of every flag, the wrapper's environment variables (`COLLECTOR_IMAGE`, `OUTPUTS_DIR`, `WORDLISTS_DIR`, `DATABASE_DIR`, `CONF_D_DIR`, `WEB_REPORT_HOST_ADDRESS`, `WEB_REPORT_HOST_PORT`, `NOTIFY_CONFIG`), the `conf.d/*.conf` parameters (timeouts, threads, port lists, API keys, Cloudflare quick-tunnel options), the cron/systemd templates, the `projectdiscovery/notify` integration, the SQLite schema and ready-made queries, **see the `README.md` in the collector repository**.
+For the full reference of every flag, the wrapper's environment variables (`COLLECTOR_IMAGE`, `OUTPUTS_DIR`, `WORDLISTS_DIR`, `DATABASE_DIR`, `CONF_D_DIR`, `WEB_REPORT_HOST_ADDRESS`, `WEB_REPORT_HOST_PORT`, `MCP_HOST_ADDRESS`, `MCP_HOST_PORT`, `NOTIFY_CONFIG`), the `conf.d/*.conf` parameters (timeouts, threads, port lists, API keys, Cloudflare quick-tunnel options), the cron/systemd templates, the `projectdiscovery/notify` integration, the SQLite schema and ready-made queries, **see the `README.md` in the collector repository**.
 
 > **Warning:** collector generates a significant amount of traffic. Use only against targets you have explicit authorization to test.

@@ -72,18 +72,18 @@ Override defaults via environment variables (`<root>` is the checkout directory 
 | `MCP_HOST_PORT` | overrides `collector_mcp_host_port` from `conf.d/operation.conf` for this invocation — only takes effect with `-mu\|--mcp-up` |
 | `COLLECTOR_CONTAINER_NAME` | `collector-reconnaissance` (shared by `--report-up` and `--mcp-up` alike) |
 
-**Every setting that changes how the dashboard is exposed lives in `conf.d/operation.conf`** — `collector-docker` reads it rather than hardcoding its own values; `127.0.0.1`/`8000` only kick in as a last-resort fallback if that file is missing or unreadable (see the precedence note below the list):
+**Every setting that changes how the dashboard is exposed lives in `conf.d/operation.conf`** — `collector-docker` reads it rather than hardcoding its own values; `127.0.0.1`/`8000` only kick in as a last-resort fallback if that file is missing or unreadable (a much rarer case than the normal operating default below — see the precedence note below the list):
 
 - `web_report_container_port` (default `8000`) — the port gunicorn binds to *inside* the container. `collector-docker` reads this same file to build the `-p` mapping it publishes, so changing `web_report_container_port` alone is enough: the container-internal port and the published port always agree.
-- `web_report_host_address` (default `127.0.0.1`) — the address `collector-docker` publishes the dashboard on, i.e. the host-side half of `-p`, and what the "dashboard is up" message prints. **This is the one setting that controls whether another machine can reach the dashboard.** Leaving it at `127.0.0.1` means only the machine running collector can reach it. Set it to that machine's LAN/public IP, or `0.0.0.0` to publish on every interface:
+- `web_report_host_address` (default `0.0.0.0`) — the address `collector-docker` publishes the dashboard on, i.e. the host-side half of `-p`, and what the "dashboard is up" message prints. **This is the one setting that controls whether another machine can reach the dashboard.** It **defaults to `0.0.0.0`, published on every interface** — set it to `127.0.0.1` to restrict it to the machine running collector instead:
 
   ```bash
   # conf.d/operation.conf
-  web_report_host_address="0.0.0.0"
+  web_report_host_address="127.0.0.1"
   ```
 
   The printed dashboard URL always uses this same value, so it stays accurate automatically — no second variable to keep in sync. Note that `web_report_container_address` in the same file is a different, container-internal setting (gunicorn's own bind address inside the container's network namespace) and does not need to change for this.
-- `web_report_host_port` (default `8000`, matching `web_report_container_port`) — set only if the externally-published port needs to differ from the container's internal `web_report_container_port`.
+- `web_report_host_port` (default `8001`) — the port published on the host side of `-p`; falls back to `web_report_container_port` if left unset, so changing just one keeps both in sync. Set it only if the externally-published port needs to differ from the container's internal `web_report_container_port`.
 
 `WEB_REPORT_HOST_ADDRESS`/`WEB_REPORT_HOST_PORT` environment variables exist only to override the above for a single `collector-docker` invocation without editing the config file — they always win over `conf.d/operation.conf` when set, but `conf.d/operation.conf` is where the real default lives.
 
@@ -324,7 +324,7 @@ Both use `collector-docker` — each run fires an ephemeral container. Results p
 - JS scraping and parameter mining with sink classification (SQLi/XSS/SSRF/XXE/CMD/...)
 - Single LLM prompt bundle per run: `llm-prompt.txt` — all artifacts included, ready to paste into any LLM for follow-up analysis
 - SQLite ingestion: each run upserted into `collector-results` (idempotent, WAL, FK-protected)
-- Flask + HTMX read-only web UI at `http://127.0.0.1:8000`, on-demand via `-ru|--report-up` (never automatic — see [Dashboard control](#dashboard-control))
+- Flask + HTMX read-only web UI at `http://0.0.0.0:8001` by default, on-demand via `-ru|--report-up` (never automatic — see [Dashboard control](#dashboard-control))
 - Cloudflare quick-tunnel (opt-in via `cloudflare_tunnel="yes"` in `conf.d/operation.conf`) for remote dashboard access, only meaningful when `--report-up` is combined with a recon
 - Per-target flock so concurrent runs for the same domain abort instead of corrupting state
 
@@ -394,7 +394,7 @@ sqlite3 /opt/collector/support/database/collector-results \
 
 ## Web UI
 
-Flask + HTMX read-only dashboard at `http://127.0.0.1:8000` — **on-demand only**, via `-ru|--report-up` (see [Dashboard control](#dashboard-control) for the full flag reference). It never starts automatically: a plain recon doesn't publish the port or touch the dashboard at all. Add `--report-up` to any recon invocation to bring it up afterward, in the same container — `collector-docker` figures out the port mapping for you (derived from `conf.d/operation.conf`, see below):
+Flask + HTMX read-only dashboard at `http://0.0.0.0:8001` by default — **on-demand only**, via `-ru|--report-up` (see [Dashboard control](#dashboard-control) for the full flag reference). It never starts automatically: a plain recon doesn't publish the port or touch the dashboard at all. Add `--report-up` to any recon invocation to bring it up afterward, in the same container — `collector-docker` figures out the port mapping for you (derived from `conf.d/operation.conf`, see below):
 
 ```bash
 collector-docker -d example.com --recon --webapp-discovery --webapp-short-detection --report-up
