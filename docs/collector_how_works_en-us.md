@@ -13,7 +13,7 @@ The offensive focus is to chain into a single pipeline the steps an attacker wou
 - directory and file brute-force with `gobuster` + `dirsearch`, `robots.txt` and `sitemap.xml` capture, screenshots with `aquatone`;
 - JS crawling with `katana` + `waybackurls`, de-obfuscation and pretty-printing of every downloaded bundle, parameter mining, sink classification (SQLi/XSS/SSRF/XXE/CMD), hardcoded-secret hunting (API keys, JWTs, tokens) and static reconstruction of the app's API surface into an OpenAPI 3.0 spec + Postman collection;
 - target email harvesting via Hunter.io, IntelX, Lampyre, Snov.io and a crawl of the consolidated URL list;
-- subdomain-takeover detection (`scans/takeover.sh`: CNAME-chain matching against known-provider fingerprints, confidence-tiered STRONG/MEDIUM/WEAK) — present in the codebase but **not yet wired into any pipeline branch** (not sourced by `collector`, never called from `domains_recon.sh`/`url_recon.sh`);
+- subdomain-takeover detection (`scans/takeover.sh`'s `takeover_scan`: runs for every `--recon`, right after `infra_data`; CNAME-chain matching against known-provider fingerprints via `subjack`/`subzy`/nuclei's takeover templates, confidence-tiered STRONG/MEDIUM/WEAK, active confirmation for S3/HTTP);
 - web vulnerability scanning with `nuclei`;
 - per-artifact diff between runs (only deltas are pushed to the notification channel);
 - packaging of all artifacts into a single `llm-prompt.txt` ready for LLM follow-up analysis;
@@ -87,7 +87,7 @@ collector/
 │   ├── shodan.sh                       Shodan API enrichment
 │   ├── nuclei.sh                       web vulnerability scan
 │   ├── acunetix.sh                     optional Acunetix integration (placeholder, not wired in)
-│   ├── takeover.sh                     subjack + subzy + custom fingerprints (on disk, not wired into any pipeline yet)
+│   ├── takeover.sh                     subjack + subzy + custom fingerprints, called for every --recon
 │   └── js_scans.sh                     beautify_js_files + deobfuscate_js_files + scan_js_api + scan_js_secrets + scan_js_params
 │
 ├── sources/                            ~60 OSINT modules — one file per source/technique
@@ -158,25 +158,26 @@ The container entrypoint is the `collector` script. The flow is, in short:
    3. `diff_domains` — produces `domains_diff.txt` (delta vs. previous run);
    4. `organizing_subdomains` — splits into `domains_alive.txt` (DNS-resolving) vs. `domains_without_resolution.txt` (vhost candidates), builds `domains_aliases.txt`, `domains_thirdpart.txt`, `domains_excluded.txt`;
    5. `infra_data` — collects ASN, IP blocks, IPv4/IPv6 (internal vs. external), attempts a zone transfer;
-   6. `asn_sweep` + `ptr_sweep` — sweep the ASN/netblock and reverse `/24` (PTR) of **every** infrastructure IP in `infra_ipv4.txt` (not just the root domain's own IP, like before); dedup by ASN/block plus a safety cap (`asn_max_targets`/`ptr_max_blocks`) keep this from ballooning the run time. Since `joining_subdomains` already ran (step 2), fresh hits get merged straight into `domains_found.txt` and re-resolved right here, the same pattern `spider_src` uses;
-   7. `nmap_scan` + `shodan_scan` — port scan on the external IP set;
-   8. `webapp_alive` — `httpx` against `domains_alive.txt` across the port list (`webapp_http_ports` with `-wsd`; the full `webapp_http_ports`+`webapp_tls_ports`+`webapp_multiple_ports` union with `-wld`; or just the `webapp_http_ports`+`webapp_tls_ports` union with `-wcp`);
-   9. `vhost_check` **(only when `-vc|--vhost-check` is passed)** + `vhost_probe` **(only when `-vp|--vhost-probe` is passed, requires `-vpw|--vhost-probe-wordlist`)** — two independent gates, use either or both, to discover vhosts served by external IPs. `vhost_check` tests candidates with prior evidence (curl+httpx, classifies STRONG/WEAK); `vhost_probe` tests a generic wordlist with no prior evidence (single-tool, confirms via reproducibility). Confirmed hits from either — STRONG from `vhost_check`, or any confirmed `vhost_probe` hit — write into `etc_hosts_file.txt` and get injected into the container's `/etc/hosts` so every downstream tool resolves them transparently, with or without public DNS. `vhost_check` WEAK stays in `vhost_subdomains_weak.txt` only, for manual review. When `vhost_use_ffuf=yes` in `conf.d/functions.conf`, `vhost_probe` delegates to `ffuf` for significantly faster wordlist-based discovery;
-   10. `build_consolidated_urls` — produces `webapp_consolidated.txt` (every live HTTP(S) URL, DNS + STRONG vhosts);
-   11. `webapp_tech` — captures response headers for fingerprinting (in `report/webapp/tech/`);
-   12. `emails_recon` — Hunter.io + IntelX (phonebook target=2) + Lampyre + Snov.io + page/JS crawl of the consolidated list;
-   13. `crawler_js` + `crawler_params` — katana + waybackurls extract JS and parameters and recursively expand `sitemap.xml`. `crawler_js` then runs every downloaded `.js` through a post-process chain: `beautify_js_files` pretty-prints it and moves it to `<name>.beautify.js` (kept as a permanent audit copy, still obfuscated); `deobfuscate_js_files` reverses hex/unicode escapes, base64, the Dean Edwards packer and javascript-obfuscator's string-array encoding, creating the final `<name>.js` from that copy; `scan_js_api` reconstructs the app's API calls (method/url/body) into a text report, an OpenAPI 3.0 YAML and a Postman Collection v2.1; `scan_js_secrets` searches the de-obfuscated JS for hardcoded secrets. `crawler_params` then classifies discovered parameters by sink (`scan_js_params`);
-   14. `nuclei_scan` — vulnerability scan against the consolidated list;
-   15. `webapp_enum` — gobuster + dirsearch against the consolidated list, `robots.txt`, `sitemap.xml`; `aquatone_screenshot` for each batch; `git_rebuild` (git-dumper) if exposed `.git/` directories are found;
-   16. `diff_artifacts` — generates `*_diff.txt` for each relevant artifact;
-   17. `build_llm_prompt` — concatenates every artifact into `llm-prompt.txt` with an instruction header;
-   18. `build_llm_json` — walks `report_dir` recursively and packs every file into `collector-report-<target>.json` (structured, machine-parseable sibling to `llm-prompt.txt` — same run, raw output, JSON shape for an API call instead of a pasted text file);
-   19. `record_history` — appends a row to `<domain>_history.csv` (trend log);
-   20. `db_usage` — idempotent upsert of the run into `collector-results` (SQLite, WAL, FKs);
-   21. `run_summary` — prints a human-readable tally (subdomains found/alive, unique IPs, web apps, nuclei findings, duration) and pushes the same summary to the notify channel;
-   22. `start_web_report` — starts (or reuses) gunicorn on port 8000 (container-internal; published on 8001 by default via `-ru|--report-up`, see §5.5); optionally brings up a Cloudflare tunnel if `cloudflare_tunnel="yes"`;
-   23. `start_mcp_server` — starts (or reuses) `collector-mcp.py` over `streamable-http` on port 8010, when `-mu|--mcp-up` was passed (see §5.6);
-   24. `message "${domain}" finished` — sends a final notification via `notify` (Slack/Discord/Telegram/etc., per the `<provider>-provider.yaml` pointed at by `notify_config` in `conf.d/functions.conf`).
+   6. `takeover_scan` — subdomain-takeover check against `domains_without_resolution.txt`: CNAME-chain resolution + known-provider fingerprint matching, `subjack`/`subzy`, and nuclei's takeover templates, with active S3/HTTP confirmation where possible; writes `domains_takeover.txt` (STRONG/MEDIUM/WEAK) and notifies the `critical`/`high` channels directly. Runs here, before `vhost_check` below, since `vhost_check` prunes confirmed vhosts out of `domains_without_resolution.txt`;
+   7. `asn_sweep` + `ptr_sweep` — sweep the ASN/netblock and reverse `/24` (PTR) of **every** infrastructure IP in `infra_ipv4.txt` (not just the root domain's own IP, like before); dedup by ASN/block plus a safety cap (`asn_max_targets`/`ptr_max_blocks`) keep this from ballooning the run time. Since `joining_subdomains` already ran (step 2), fresh hits get merged straight into `domains_found.txt` and re-resolved right here, the same pattern `spider_src` uses;
+   8. `nmap_scan` + `shodan_scan` — port scan on the external IP set;
+   9. `webapp_alive` — `httpx` against `domains_alive.txt` across the port list (`webapp_http_ports` with `-wsd`; the full `webapp_http_ports`+`webapp_tls_ports`+`webapp_multiple_ports` union with `-wld`; or just the `webapp_http_ports`+`webapp_tls_ports` union with `-wcp`);
+   10. `vhost_check` **(only when `-vc|--vhost-check` is passed)** + `vhost_probe` **(only when `-vp|--vhost-probe` is passed, requires `-vpw|--vhost-probe-wordlist`)** — two independent gates, use either or both, to discover vhosts served by external IPs. `vhost_check` tests candidates with prior evidence (curl+httpx, classifies STRONG/WEAK); `vhost_probe` tests a generic wordlist with no prior evidence (single-tool, confirms via reproducibility). Confirmed hits from either — STRONG from `vhost_check`, or any confirmed `vhost_probe` hit — write into `etc_hosts_file.txt` and get injected into the container's `/etc/hosts` so every downstream tool resolves them transparently, with or without public DNS. `vhost_check` WEAK stays in `vhost_subdomains_weak.txt` only, for manual review. When `vhost_use_ffuf=yes` in `conf.d/functions.conf`, `vhost_probe` delegates to `ffuf` for significantly faster wordlist-based discovery;
+   11. `build_consolidated_urls` — produces `webapp_consolidated.txt` (every live HTTP(S) URL, DNS + STRONG vhosts);
+   12. `webapp_tech` — captures response headers for fingerprinting (in `report/webapp/tech/`);
+   13. `emails_recon` — Hunter.io + IntelX (phonebook target=2) + Lampyre + Snov.io + page/JS crawl of the consolidated list;
+   14. `crawler_js` + `crawler_params` — katana + waybackurls extract JS and parameters and recursively expand `sitemap.xml`. `crawler_js` then runs every downloaded `.js` through a post-process chain: `beautify_js_files` pretty-prints it and moves it to `<name>.beautify.js` (kept as a permanent audit copy, still obfuscated); `deobfuscate_js_files` reverses hex/unicode escapes, base64, the Dean Edwards packer and javascript-obfuscator's string-array encoding, creating the final `<name>.js` from that copy; `scan_js_api` reconstructs the app's API calls (method/url/body) into a text report, an OpenAPI 3.0 YAML and a Postman Collection v2.1; `scan_js_secrets` searches the de-obfuscated JS for hardcoded secrets. `crawler_params` then classifies discovered parameters by sink (`scan_js_params`);
+   15. `nuclei_scan` — vulnerability scan against the consolidated list;
+   16. `webapp_enum` — gobuster + dirsearch against the consolidated list, `robots.txt`, `sitemap.xml`; `aquatone_screenshot` for each batch; `git_rebuild` (git-dumper) if exposed `.git/` directories are found;
+   17. `diff_artifacts` — generates `*_diff.txt` for each relevant artifact;
+   18. `build_llm_prompt` — concatenates every artifact into `llm-prompt.txt` with an instruction header;
+   19. `build_llm_json` — walks `report_dir` recursively and packs every file into `collector-report-<target>.json` (structured, machine-parseable sibling to `llm-prompt.txt` — same run, raw output, JSON shape for an API call instead of a pasted text file);
+   20. `record_history` — appends a row to `<domain>_history.csv` (trend log);
+   21. `db_usage` — idempotent upsert of the run into `collector-results` (SQLite, WAL, FKs);
+   22. `run_summary` — prints a human-readable tally (subdomains found/alive, unique IPs, web apps, nuclei findings, duration) and pushes the same summary to the notify channel;
+   23. `start_web_report` — starts (or reuses) gunicorn on port 8000 (container-internal; published on 8001 by default via `-ru|--report-up`, see §5.5); optionally brings up a Cloudflare tunnel if `cloudflare_tunnel="yes"`;
+   24. `start_mcp_server` — starts (or reuses) `collector-mcp.py` over `streamable-http` on port 8010, when `-mu|--mcp-up` was passed (see §5.6);
+   25. `message "${domain}" finished` — sends a final notification via `notify` (Slack/Discord/Telegram/etc., per the `<provider>-provider.yaml` pointed at by `notify_config` in `conf.d/functions.conf`).
 
 For `-u <url>`, the pipeline is reduced to webapp_enum + robots + sitemap + crawler + nuclei + aquatone — no subdomain recon, no infrastructure, no nmap/Shodan.
 
@@ -192,8 +193,9 @@ Every final artifact lives under `outputs/<domain>/recon_YYYYMMDD/`:
 `report/domains_found.txt` — every subdomain discovered, deduplicated and filtered to the root domain.
 `report/domains_diff.txt` — only the delta vs. the previous run (feeds the notification).
 `report/domains_alive.txt` — subdomains that resolve in DNS; the basis for `webapp_alive`.
-`report/domains_without_resolution.txt` — vhost candidates (do not resolve but show up in sources).
+`report/domains_without_resolution.txt` — vhost candidates (do not resolve but show up in sources); also `takeover_scan`'s input.
 `report/domains_excluded.txt` — items filtered out via `-ed`/`-el`.
+`report/domains_takeover.txt` — subdomain-takeover candidates from `domains_without_resolution.txt` (TAB-separated: `vhost cname_chain provider confidence fpr`), confidence STRONG/MEDIUM/WEAK; STRONG notifies the `critical` channel, MEDIUM/WEAK notify `high`.
 `report/domains_aliases.txt` — detected CNAMEs (useful for takeover).
 `report/domains_thirdpart.txt` — hosts pointing at third-party infra (CDN, SaaS).
 `report/zone_transfer.txt` — AXFR result (empty if the server refuses, which is the expected outcome).

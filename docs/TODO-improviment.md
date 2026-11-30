@@ -14,28 +14,9 @@ implementar e validar uma por vez (não é pra fazer tudo de uma vez).
 
 ## Etapa 0 — findings já existentes, mal aproveitados
 
-### 0.1. Ligar o `scans/takeover.sh` que já existe mas nunca é chamado
-`scans/takeover.sh` implementa `takeover_scan()` (detecção de subdomain takeover por
-CNAME/provider conhecido + confirmação ativa, com níveis STRONG/MEDIUM/WEAK) — mas o
-arquivo não está na lista de scanners carregados em `collector` (`for scan in
-acunetix.sh nmap.sh nuclei.sh shodan.sh js_scans.sh`) e `takeover_scan` não é chamado
-em nenhum lugar de `functions/domains_recon.sh`. É uma feature inteira, já escrita,
-que está morta.
-- Adicionar `takeover.sh` à lista de scanners sourced em `collector`.
-- Chamar `takeover_scan` em `domains_recon.sh` depois que
-  `domains_without_resolution.txt` existe (é o input dela), nos branches de recon
-  completo e de recon-only.
-- Decidir se entra como append simples em `domains_takeover.txt` (como já é) ou se
-  ganha coluna própria em `recon_runs` (ver Etapa 2.1).
-- **Esforço: baixo.** É ligar fiação existente, não escrever scanner novo.
+### 0.1. ~~Ligar o `scans/takeover.sh` que já existe mas nunca é chamado~~ **done — `takeover.sh` adicionado à lista de scanners sourced em `collector`; `takeover_scan` chamado em `domains_recon.sh` logo depois de `infra_data`, dentro do bloco `recon_check=yes` (roda em todo `--recon`, sem flag própria). Exposto em `ARTIFACT_KINDS` (app.py + collector-mcp.py, mirror) e no bundle LLM (`llm_prompt.sh`).**
 
-### 0.2. Severidade do CNAME takeover não aparece nos findings da dashboard
-Hoje `/targets/<domain>/<run_id>/findings` só faz parse de `nuclei_scan.result` +
-`nuclei_web_fuzzing.result`. Depois de 0.1 estar ligado, `domains_takeover.txt` (STRONG
-= praticamente certo, equivalente a "high"/"critical") não aparece em lugar nenhum da
-dashboard a não ser num artifact kind cru. Adicionar como uma terceira fonte na rota
-`findings()` do `app.py`, mapeando STRONG→high, MEDIUM→medium, WEAK→info.
-- **Esforço: baixo.** Mesma rota já existe, é só mais um parser + merge na lista.
+### 0.2. ~~Severidade do CNAME takeover não aparece nos findings da dashboard~~ **done — `domains_takeover.txt` (STRONG→high, MEDIUM→medium, WEAK→info) é uma terceira fonte mesclada na rota `findings()` do `app.py` (`parse_takeover()`, mesmo shape de `parse_nuclei()`), espelhada em `get_findings()` do `collector-mcp.py`. Mesma rota, zero mudança de template.**
 
 ---
 

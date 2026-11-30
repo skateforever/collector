@@ -223,6 +223,16 @@ domains_recon(){
         fi
         infra_data
 
+        # Subdomain takeover check — runs unconditionally for every --recon,
+        # same as infra_data/nmap_scan/shodan_scan above (no dedicated flag,
+        # same reasoning: it's cheap, read-only against domains_without_resolution.txt,
+        # and relevant to any perimeter mapping regardless of whether
+        # --webapp-discovery/--vhost-check also ran this time). Must run
+        # here, before vhost_check below: vhost_check prunes confirmed
+        # vhosts OUT of domains_without_resolution.txt, which would hide
+        # them from takeover_scan if it ran after.
+        takeover_scan "${domain}"
+
         # ASN/PTR sweep — moved here (instead of the early domains_sources.sh
         # loop) so it sweeps the ASN/netblock behind every infra IP infra_data
         # just aggregated into infra_ipv4.txt, not only the root domain's own

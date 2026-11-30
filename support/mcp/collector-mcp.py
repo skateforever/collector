@@ -285,6 +285,7 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "subdomains_thirdpart":          {"file": "domains_thirdpart.txt",        "label": "Third-party delegations"},
     "subdomains_without_resolution": {"file": "domains_without_resolution.txt", "label": "Subdomains w/o resolution"},
     "subdomains_excluded":           {"file": "domains_excluded.txt",         "label": "Excluded subdomains"},
+    "subdomains_takeover":           {"file": "domains_takeover.txt",         "label": "Subdomain takeover candidates"},
     "subdomains_infrastructure":     {"file": "domains_infrastructure.txt",   "label": "Infrastructure (A/AAAA/MX/NS)"},
     "subdomains_internal_ipv4":      {"file": "domains_internal_ipv4.txt",    "label": "Internal IPv4 (RFC1918)"},
     "subdomains_external_ipv4":      {"file": "domains_external_ipv4.txt",    "label": "External IPv4"},
@@ -340,6 +341,37 @@ def parse_nuclei(path: Path) -> list[dict]:
                 "severity": m.group("severity").lower(),
                 "url": url,
                 "extras": extras.strip(),
+                "raw": line,
+            })
+    return out
+
+
+# Same whitelist/parser duplication rationale as parse_nuclei above — see
+# app.py's own parse_takeover for the full comment. domains_takeover.txt
+# (scans/takeover.sh) is TAB-separated: vhost cname_chain provider confidence fpr.
+_TAKEOVER_SEVERITY = {"STRONG": "high", "MEDIUM": "medium", "WEAK": "info"}
+
+
+def parse_takeover(path: Path) -> list[dict]:
+    out: list[dict] = []
+    if not path.is_file():
+        return out
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 5:
+                out.append({"template": "takeover-unknown", "proto": "dns", "severity": "unknown", "url": line, "extras": "", "raw": line})
+                continue
+            vhost, cname_chain, provider, confidence, fpr = parts
+            out.append({
+                "template": f"takeover-{provider}",
+                "proto": "dns",
+                "severity": _TAKEOVER_SEVERITY.get(confidence, "info"),
+                "url": vhost,
+                "extras": cname_chain,
                 "raw": line,
             })
     return out
@@ -612,7 +644,8 @@ def get_findings(
     per_page: int = 100,
 ) -> dict:
     """Get nuclei findings for a run (merges nuclei_scan.result and
-    nuclei_web_fuzzing.result), sorted critical-first. `severity` filters
+    nuclei_web_fuzzing.result) plus subdomain-takeover candidates from
+    domains_takeover.txt, sorted critical-first. `severity` filters
     to a subset (e.g. ["critical", "high"]); `q` does a case-insensitive
     substring match against the template id and URL. Omit run_id for
     the domain's latest run. Returns {run_id, findings, counts (per
@@ -625,6 +658,11 @@ def get_findings(
         for f in parse_nuclei(fpath):
             f["source"] = fname
             findings_all.append(f)
+
+    takeover_path = safe_report_path(run["report_dir"], "domains_takeover.txt")
+    for f in parse_takeover(takeover_path):
+        f["source"] = "domains_takeover.txt"
+        findings_all.append(f)
 
     sev_filter = {s.lower() for s in (severity or []) if s}
     if sev_filter:

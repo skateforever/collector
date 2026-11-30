@@ -710,7 +710,7 @@ runs exactly once per recon.
    instead can't be reused against `robots_urls.txt`/`sitemap_urls.txt` the
    way `nuclei_scan`/`aquatone_screenshot`/`crawler_js` all are.
 2. **Add `<name>.sh` to the scanner-sourcing loop in `collector`** (the
-   `for scan in acunetix.sh nmap.sh nuclei.sh shodan.sh js_scans.sh; do`
+   `for scan in acunetix.sh nmap.sh nuclei.sh shodan.sh js_scans.sh takeover.sh; do`
    block, near the top-level script). This is the only place `scans/*.sh`
    files get sourced — like sources, omission here means the file exists
    but is never loaded.

@@ -728,7 +728,7 @@ exatamente uma vez por recon.
    `nuclei_scan`/`aquatone_screenshot`/`crawler_js` todos são.
 2. **Adicione `<nome>.sh` ao loop de sourcing de scanners em `collector`**
    (o bloco `for scan in acunetix.sh nmap.sh nuclei.sh shodan.sh
-   js_scans.sh; do`, próximo ao topo do script principal). Este é o único
+   js_scans.sh takeover.sh; do`, próximo ao topo do script principal). Este é o único
    lugar onde arquivos `scans/*.sh` são carregados — assim como as fontes,
    a omissão aqui significa que o arquivo existe mas nunca é carregado.
 3. **Chame `<nome>_scan` de `functions/domains_recon.sh` e/ou
