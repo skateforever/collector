@@ -149,23 +149,28 @@ def to_host_path(container_report_dir: str) -> str:
 # conf.d/operation.conf to instead serve plain HTTP, e.g. for a client
 # on another machine on the same network. host/port only matter for
 # the HTTP transport; stdio ignores them. See the big security warning
-# in support/mcp/MCP.md before setting collector_mcp_host to anything
-# other than 127.0.0.1 — this server ships NO AUTHENTICATION over
-# HTTP, by design, for now (early-stage, same-network testing only).
+# in support/mcp/MCP.md before publishing collector_mcp_host_address
+# beyond 127.0.0.1 (its default is 0.0.0.0, published on every
+# interface, same as web_report_host_address) — this server ships NO
+# AUTHENTICATION over HTTP, by design, for now (early-stage,
+# same-network testing only).
 TRANSPORT = _config("COLLECTOR_MCP_TRANSPORT", "collector_mcp_transport", "stdio")
-# Same split as app.py's WEB_REPORT_CONTAINER_ADDRESS vs.
-# web_report_host_address: BIND_HOST is what uvicorn actually binds to
-# INSIDE this process's own network namespace (0.0.0.0 when launched
-# via -mu|--mcp-up in a container — see conf.d/operation.conf's own
-# comment on collector_mcp_container_address for why 127.0.0.1 there
-# is unreachable through `docker run -p`). collector_mcp_host is a
-# DIFFERENT setting — the operator-facing address collector-docker
-# publishes on and prints in "is up" messages — and is deliberately
-# NOT read here; binding to it directly was the bug that made -mu
-# unreachable from outside the container when collector_mcp_host was
-# left at its own default of 127.0.0.1.
+# Same split as app.py's WEB_REPORT_CONTAINER_ADDRESS/WEB_REPORT_CONTAINER_PORT
+# vs. web_report_host_address/web_report_host_port: BIND_HOST/HTTP_PORT are
+# what uvicorn actually binds to INSIDE this process's own network
+# namespace (0.0.0.0 when launched via -mu|--mcp-up in a container —
+# see conf.d/operation.conf's own comment on
+# collector_mcp_container_address for why 127.0.0.1 there is
+# unreachable through `docker run -p`). collector_mcp_host_address/
+# collector_mcp_host_port are a DIFFERENT pair — the operator-facing
+# address+port collector-docker publishes on and prints in "is up"
+# messages — and are deliberately NOT read here; binding to the host
+# address directly was the bug that made -mu unreachable from outside
+# the container when that setting was left at 127.0.0.1 (its OLD
+# default, when it was still a single collector_mcp_host variable —
+# see conf.d/operation.conf).
 BIND_HOST = _config("COLLECTOR_MCP_CONTAINER_ADDRESS", "collector_mcp_container_address", "127.0.0.1")
-HTTP_PORT = int(_config("COLLECTOR_MCP_PORT", "collector_mcp_port", "8010"))
+HTTP_PORT = int(_config("COLLECTOR_MCP_CONTAINER_PORT", "collector_mcp_container_port", "8010"))
 
 # Refuse to start over HTTP on the same port as the web-report
 # dashboard — they're two unrelated services that can both be running
@@ -183,8 +188,8 @@ if TRANSPORT != "stdio":
             f"collector-mcp: port {HTTP_PORT} collides with the web-report dashboard "
             f"(web_report_container_port={_web_report_container_port}, "
             f"web_report_host_port={_web_report_host_port} in conf.d/operation.conf). "
-            "Set a different collector_mcp_port there, or COLLECTOR_MCP_PORT in the "
-            "environment, before using the HTTP transport."
+            "Set a different collector_mcp_container_port there, or COLLECTOR_MCP_CONTAINER_PORT "
+            "in the environment, before using the HTTP transport."
         )
 
 mcp = FastMCP("collector-mcp", host=BIND_HOST, port=HTTP_PORT)

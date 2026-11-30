@@ -97,20 +97,21 @@
 #                           port to differ from the container's internal
 #                           web_report_container_port. Only takes
 #                           effect with -ru|--report-up.
-#   MCP_HOST_ADDRESS      — overrides collector_mcp_host from
+#   MCP_HOST_ADDRESS      — overrides collector_mcp_host_address from
 #                           conf.d/operation.conf for this invocation only
 #                           — same override pattern as WEB_REPORT_HOST_ADDRESS
 #                           above. Set to the machine's LAN/public IP, or
 #                           0.0.0.0 for every interface, to reach the MCP
 #                           server from another machine. Only takes effect
 #                           with -mu|--mcp-up.
-#   MCP_HOST_PORT         — overrides collector_mcp_port from
+#   MCP_HOST_PORT         — overrides collector_mcp_host_port from
 #                           conf.d/operation.conf for this invocation only.
-#                           Unlike WEB_REPORT_HOST_PORT there is no separate
-#                           container-internal port to keep in sync — this
-#                           is the one port collector-mcp.py binds to AND
-#                           the one this wrapper publishes. Only takes
-#                           effect with -mu|--mcp-up.
+#                           Set only if you need the externally-published
+#                           port to differ from the container's internal
+#                           collector_mcp_container_port. Same
+#                           container-vs-host-port split as
+#                           WEB_REPORT_HOST_PORT above. Only takes effect
+#                           with -mu|--mcp-up.
 #   MCP_RUN_DIR           — collector-mcp.py runtime directory (default:
 #                           <root>/support/mcp/run, mounted onto itself) —
 #                           persists support/mcp/run/collector-mcp.{pid,log}
@@ -441,19 +442,23 @@ WEB_REPORT_HOST_PORT="${WEB_REPORT_HOST_PORT:-$(_read_operation_conf_var web_rep
 WEB_REPORT_HOST_PORT="${WEB_REPORT_HOST_PORT:-${WEB_REPORT_CONTAINER_PORT}}"
 WEB_REPORT_PORT_MAPPING="${WEB_REPORT_HOST_ADDRESS}:${WEB_REPORT_HOST_PORT}:${WEB_REPORT_CONTAINER_PORT}"
 
-# Address/port collector-mcp.py binds to AND is published on — unlike
-# web-report there's no separate container-internal vs. published-port
-# pair here (see functions/mcp_server.sh: COLLECTOR_MCP_HOST is exported
-# as-is, no forced 0.0.0.0 rewrite), so one pair of variables covers
-# both sides of the `-p` mapping. conf.d/operation.conf's
-# collector_mcp_host/collector_mcp_port are the source of truth; the
-# MCP_HOST_ADDRESS/MCP_HOST_PORT environment variables override them for
-# a single invocation only, same precedence pattern as
-# WEB_REPORT_HOST_ADDRESS/WEB_REPORT_HOST_PORT above.
-MCP_CONTAINER_PORT="$(_read_operation_conf_var collector_mcp_port)"
+# Address/port collector-mcp.py binds to, and the address/port this
+# wrapper publishes on — same container-vs-host-port split as
+# WEB_REPORT_CONTAINER_PORT/WEB_REPORT_HOST_PORT above, now that
+# conf.d/operation.conf carries collector_mcp_container_port and
+# collector_mcp_host_port as two independent variables (previously a
+# single collector_mcp_port covered both sides of the `-p` mapping).
+# conf.d/operation.conf's collector_mcp_container_port/
+# collector_mcp_host_address/collector_mcp_host_port are the source of
+# truth; the MCP_HOST_ADDRESS/MCP_HOST_PORT environment variables
+# override the host-side pair for a single invocation only, same
+# precedence pattern as WEB_REPORT_HOST_ADDRESS/WEB_REPORT_HOST_PORT
+# above.
+MCP_CONTAINER_PORT="$(_read_operation_conf_var collector_mcp_container_port)"
 MCP_CONTAINER_PORT="${MCP_CONTAINER_PORT:-8010}"
-MCP_HOST_ADDRESS="${MCP_HOST_ADDRESS:-$(_read_operation_conf_var collector_mcp_host)}"
+MCP_HOST_ADDRESS="${MCP_HOST_ADDRESS:-$(_read_operation_conf_var collector_mcp_host_address)}"
 MCP_HOST_ADDRESS="${MCP_HOST_ADDRESS:-127.0.0.1}"
+MCP_HOST_PORT="${MCP_HOST_PORT:-$(_read_operation_conf_var collector_mcp_host_port)}"
 MCP_HOST_PORT="${MCP_HOST_PORT:-${MCP_CONTAINER_PORT}}"
 MCP_PORT_MAPPING="${MCP_HOST_ADDRESS}:${MCP_HOST_PORT}:${MCP_CONTAINER_PORT}"
 
@@ -666,7 +671,7 @@ if [[ "${want_mcp_up}" == "yes" ]]; then
         fi
         if [[ "${port_busy}" == "yes" ]]; then
             echo "collector-docker: port ${publish_port} is already in use — the MCP server needs it published." >&2
-            echo "  free the port, change collector_mcp_port in conf.d/operation.conf, or override just this run:" >&2
+            echo "  free the port, change collector_mcp_host_port in conf.d/operation.conf, or override just this run:" >&2
             echo "  MCP_HOST_PORT=<free-port> collector-docker ..." >&2
             exit 1
         fi

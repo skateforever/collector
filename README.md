@@ -2,6 +2,17 @@
 
 collector is a Bash script that automates reconnaissance and information gathering during penetration tests and bug bounty hunting. It runs **exclusively inside a Docker container**.
 
+This README covers day-to-day usage. Everything else — the full usage manual, the architecture/integration guide with sequence diagrams, and internal roadmap/notes — lives under [`docs/`](docs/):
+
+| Doc | What it covers |
+|---|---|
+| [`docs/collector_how_works_en-us.md`](docs/collector_how_works_en-us.md) / [`pt-br`](docs/collector_how_works_pt-br.md) | Full usage manual: repo tree, execution flow, every variable |
+| [`docs/SEQUENCE-DIAGRAM-en-us.md`](docs/SEQUENCE-DIAGRAM-en-us.md) / [`pt-br`](docs/SEQUENCE-DIAGRAM-pt-br.md) | Architecture, sequence diagrams, and a guide for integrating new tools |
+| [`docs/sequence-diagram-en-us.html`](docs/sequence-diagram-en-us.html) / [`pt-br`](docs/sequence-diagram-pt-br.html) | Browser version of the guide above, with inline diagrams |
+| [`docs/TODO.md`](docs/TODO.md) / [`docs/TODO-improviment.md`](docs/TODO-improviment.md) | Roadmap and improvement backlog |
+| [`docs/IMPLEMENTATION-NOTES.md`](docs/IMPLEMENTATION-NOTES.md) | Implementation notes behind each `TODO-improviment.md` item |
+| [`docs/autoar-vs-collector.md`](docs/autoar-vs-collector.md) / [`docs/autoar-gaps-not-planned.md`](docs/autoar-gaps-not-planned.md) | Feature comparison against AutoAR and what's deliberately out of scope |
+
 ## Quick start
 
 Build the image once (or use `collector-docker --image` for automated builds):
@@ -57,8 +68,8 @@ Override defaults via environment variables (`<root>` is the checkout directory 
 | `ALERT_PROVIDER_FILE` | `<root>/{type}-provider.yaml` (optional; if missing, uses template from image) |
 | `WEB_REPORT_HOST_ADDRESS` | overrides `web_report_host_address` from `conf.d/operation.conf` for this invocation (see below) |
 | `WEB_REPORT_HOST_PORT` | overrides `web_report_host_port` from `conf.d/operation.conf` for this invocation (see below) |
-| `MCP_HOST_ADDRESS` | overrides `collector_mcp_host` from `conf.d/operation.conf` for this invocation — only takes effect with `-mu\|--mcp-up` |
-| `MCP_HOST_PORT` | overrides `collector_mcp_port` from `conf.d/operation.conf` for this invocation — only takes effect with `-mu\|--mcp-up` |
+| `MCP_HOST_ADDRESS` | overrides `collector_mcp_host_address` from `conf.d/operation.conf` for this invocation — only takes effect with `-mu\|--mcp-up` |
+| `MCP_HOST_PORT` | overrides `collector_mcp_host_port` from `conf.d/operation.conf` for this invocation — only takes effect with `-mu\|--mcp-up` |
 | `COLLECTOR_CONTAINER_NAME` | `collector-reconnaissance` (shared by `--report-up` and `--mcp-up` alike) |
 
 **Every setting that changes how the dashboard is exposed lives in `conf.d/operation.conf`** — `collector-docker` reads it rather than hardcoding its own values; `127.0.0.1`/`8000` only kick in as a last-resort fallback if that file is missing or unreadable (see the precedence note below the list):
@@ -178,10 +189,10 @@ The web-report dashboard **never starts unless you explicitly ask for it** with 
 | Flag | Description |
 |------|-------------|
 | `-ru \| --report-up` | Requests the dashboard. **Alone** (no target flag): opens it read-only against the existing `outputs/` directory and exits when stopped — skips recon entirely; requires `collector-results` (in `support/database/`) from a previous run, and fails with a clear message if that file doesn't exist yet. **Combined** with a target flag and `--recon` (e.g. `-d target.com --recon --report-up`): runs the recon first, then brings the dashboard up and keeps the container running afterward. Either way, Ctrl-C or `--shutdown` (from another shell) stops it. |
-| `-mu \| --mcp-up` | Requests the [MCP server](support/mcp/MCP.md) (`collector-mcp.py`) as a long-lived `streamable-http` service, managed the same way as the dashboard above. **Alone** (no target flag): starts it and keeps the process alive until stopped. **Combined** with a target flag and `--recon`: runs the recon first, then starts the server (after `--report-up`'s own dashboard, if both are passed) and keeps the container running afterward. Requires `collector_mcp_transport="streamable-http"` in `conf.d/operation.conf` — fails with a clear message otherwise (the default `stdio` transport has no network port for a background/foreground service to bind). |
+| `-mu \| --mcp-up` | Requests the [MCP server](support/mcp/MCP.md) (`collector-mcp.py`) as a long-lived `streamable-http` service, managed the same way as the dashboard above. **Alone** (no target flag): starts it and keeps the process alive until stopped. **Combined** with a target flag and `--recon`: runs the recon first, then starts the server (after `--report-up`'s own dashboard, if both are passed) and keeps the container running afterward. Requires `collector_mcp_transport="streamable-http"` in `conf.d/operation.conf` — fails with a clear message otherwise (the default `stdio` transport has no network port for a background/foreground service to bind). Ports follow the same container-vs-host split as the dashboard: `collector_mcp_container_port` (default `8010`) is the port `collector-mcp.py` binds to *inside* the container; `collector_mcp_host_address`/`collector_mcp_host_port` are what gets published and printed in the "MCP server is up" message — `collector_mcp_host_port` defaults to `collector_mcp_container_port`, so changing one alone keeps both in sync. |
 | `-sd \| --shutdown` | Stop **everything** running in the container — the dashboard and/or the MCP server, whichever (if either) were started, however they were started (alone or combined with a recon). **Must be used alone**: passing any other flag alongside it is rejected with a usage error (checked both by `collector-docker` and by `collector` itself). Sends SIGTERM to each running service, waits 5 s, then SIGKILLs if needed; no-op for a service that wasn't running. Via `collector-docker` it does the equivalent `docker stop collector-reconnaissance` on the host — the whole container, not a per-service stop. |
 
-Via `collector-docker`, `--report-up`/`--mcp-up` also change how the container itself runs: it's started detached (`docker run -d`, not attached) and **without** `--rm` (so it persists until stopped), with whichever port(s) were requested published (`web_report_host_address:web_report_host_port` and/or `collector_mcp_host:collector_mcp_port`). Both flags share the same persistent container (named `collector-reconnaissance`, like a plain `--report-up`) when passed together — one container, both ports. Without either flag, nothing changes from a plain recon: attached, `--rm`, no port published. Recon progress isn't streamed to your terminal in the detached case since the container runs detached — follow it with `docker logs -f collector-reconnaissance` or the run's own log file under `outputs/`.
+Via `collector-docker`, `--report-up`/`--mcp-up` also change how the container itself runs: it's started detached (`docker run -d`, not attached) and **without** `--rm` (so it persists until stopped), with whichever port(s) were requested published (`web_report_host_address:web_report_host_port` and/or `collector_mcp_host_address:collector_mcp_host_port`). Both flags share the same persistent container (named `collector-reconnaissance`, like a plain `--report-up`) when passed together — one container, both ports. Without either flag, nothing changes from a plain recon: attached, `--rm`, no port published. Recon progress isn't streamed to your terminal in the detached case since the container runs detached — follow it with `docker logs -f collector-reconnaissance` or the run's own log file under `outputs/`.
 
 > **On stopping recon runs:** collector runs in a one-shot container, so the right way to abort an in-flight recon is `docker stop <container>` on the host. To wipe artifacts, `rm -rf` the target's directory under `outputs/`. Per-target `flock` already prevents concurrent runs against the same domain.
 

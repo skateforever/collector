@@ -48,7 +48,7 @@
 # defensively; also tracked in git via a .gitkeep (same pattern as
 # support/database) so a fresh checkout/image already has it.
 web_report_run_dir(){
-    local app_dir="${web_report_dir:-support/web-report}"
+    local app_dir="${web_report_dir}"
     [[ "${app_dir}" != /* ]] && app_dir="${collector_path:-.}/${app_dir}"
     echo "${app_dir}/run"
 }
@@ -56,11 +56,15 @@ web_report_run_dir(){
 # web_report_pidfile / web_report_logfile — path resolvers shared by every
 # start/stop path (background AND foreground alike, per the file header).
 # Kept as helpers so nothing drifts out of sync between them.
+# web_report_pidfile_path/web_report_logfile_path have no conf.d
+# default (there's no matching variable in operation.conf) — they're a
+# full-path override escape hatch, left unset normally so the resolver
+# below falls through to web_report_run_dir() + the *_name variables.
 web_report_pidfile(){
-    echo "${web_report_pidfile_path:-$(web_report_run_dir)/${web_report_pidfile_name:-web-report.pid}}"
+    echo "${web_report_pidfile_path:-$(web_report_run_dir)/${web_report_pidfile_name}}"
 }
 web_report_logfile(){
-    echo "${web_report_logfile_path:-$(web_report_run_dir)/${web_report_logfile_name:-web-report.log}}"
+    echo "${web_report_logfile_path:-$(web_report_run_dir)/${web_report_logfile_name}}"
 }
 
 # _web_report_pid_is_live — is this PID actually OUR dashboard process,
@@ -135,16 +139,16 @@ run_web_report(){
         return 0
     fi
 
-    local app_dir="${web_report_dir:-support/web-report}"
+    local app_dir="${web_report_dir}"
     [[ "${app_dir}" != /* ]] && app_dir="${collector_path:-.}/${app_dir}"
-    local bind_address="${web_report_container_address:-127.0.0.1}"
-    local port="${web_report_container_port:-8000}"
+    local bind_address="${web_report_container_address}"
+    local port="${web_report_container_port}"
     # host_address/host_port are what the OPERATOR types into a browser —
     # never the same thing as ${bind_address} above when it's 0.0.0.0 (a
     # bind address, meaningless to open in a browser). See the comments
     # on web_report_host_address/web_report_host_port in
     # conf.d/operation.conf.
-    local host_address="${web_report_host_address:-127.0.0.1}"
+    local host_address="${web_report_host_address}"
     local host_port="${web_report_host_port:-${port}}"
     local db="${collector_db}"
     mkdir -p "$(web_report_run_dir)" 2>/dev/null
@@ -159,7 +163,7 @@ run_web_report(){
     # DB preflight was missing in the old background path; adding it here
     # so both modes fail cleanly instead of letting Flask return 503 later.
     if [[ ! -f "${db}" ]]; then
-        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} ${tag}: ${collector_db_name:-collector-results} not found at ${db}."
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} ${tag}: ${collector_db_name} not found at ${db}."
         if [[ "${mode}" == "foreground" ]]; then
             echo -e "  no scan has completed on this outputs dir, so there is nothing to render."
             return 1
@@ -278,7 +282,7 @@ run_web_report(){
     # an ephemeral https://*.trycloudflare.com URL so the dashboard is
     # reachable without exposing the VPS IP/port. Opt-in via conf.d/operation.conf.
     # Only meaningful for the background path (foreground is one-shot).
-    if [[ "${cloudflare_tunnel:-no}" == "yes" ]]; then
+    if [[ "${cloudflare_tunnel}" == "yes" ]]; then
         start_cloudflare_tunnel "${port}"
     fi
 }

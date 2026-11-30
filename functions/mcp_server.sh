@@ -47,12 +47,14 @@ mcp_server_run_dir(){
 
 # mcp_server_pidfile / mcp_server_logfile — path resolvers shared by every
 # start/stop path (background AND foreground alike), same reasoning as
-# web_report_pidfile/web_report_logfile.
+# web_report_pidfile/web_report_logfile. mcp_server_pidfile_path/
+# mcp_server_logfile_path have no conf.d default, same full-path
+# override escape hatch as their web_report_* counterparts.
 mcp_server_pidfile(){
-    echo "${mcp_server_pidfile_path:-$(mcp_server_run_dir)/${mcp_server_pidfile_name:-collector-mcp.pid}}"
+    echo "${mcp_server_pidfile_path:-$(mcp_server_run_dir)/${mcp_server_pidfile_name}}"
 }
 mcp_server_logfile(){
-    echo "${mcp_server_logfile_path:-$(mcp_server_run_dir)/${mcp_server_logfile_name:-collector-mcp.log}}"
+    echo "${mcp_server_logfile_path:-$(mcp_server_run_dir)/${mcp_server_logfile_name}}"
 }
 
 # _mcp_server_pid_is_live — is this PID actually OUR collector-mcp.py
@@ -109,25 +111,31 @@ run_mcp_server(){
     # to stop. Reject clearly up front rather than let collector-mcp.py
     # start on stdio, immediately block reading an empty stdin, and look
     # like a hang with no explanation.
-    if [[ "${collector_mcp_transport:-stdio}" != "streamable-http" ]]; then
-        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} ${tag}: collector_mcp_transport is '${collector_mcp_transport:-stdio}', not 'streamable-http'."
+    if [[ "${collector_mcp_transport}" != "streamable-http" ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} ${tag}: collector_mcp_transport is '${collector_mcp_transport}', not 'streamable-http'."
         echo -e "  Set ${yellow}collector_mcp_transport=\"streamable-http\"${reset} in conf.d/operation.conf before using -mu|--mcp-up — stdio has no network port for a background/foreground service to bind."
         [[ "${mode}" == "foreground" ]] && return 1 || return 0
     fi
 
     local mcp_script="${collector_path:-.}/support/mcp/collector-mcp.py"
-    # Same bind-vs-announce split as run_web_report's bind_address/
-    # host_address: bind_address is the CONTAINER-internal address
-    # collector-mcp.py's own FastMCP(host=...) actually binds to (must be
+    # Same bind-vs-announce split as run_web_report's bind_address/port
+    # vs. host_address/host_port: bind_address/port are the
+    # CONTAINER-internal address+port collector-mcp.py's own
+    # FastMCP(host=..., port=...) actually binds to (bind_address must be
     # 0.0.0.0 for -mu|--mcp-up's published port to reach it — a 127.0.0.1
     # bind here is unreachable through `docker run -p` no matter how
     # correctly the port is published, same confirmed failure mode as
-    # web_report_container_address's own comment). host/port are what the
-    # OPERATOR types into their client — never bound directly, only
-    # printed and handed to collector-docker's -p mapping.
-    local bind_address="${collector_mcp_container_address:-127.0.0.1}"
-    local port="${collector_mcp_port:-8010}"
-    local host="${collector_mcp_host:-127.0.0.1}"
+    # web_report_container_address's own comment). host_address/host_port
+    # are what the OPERATOR types into their client — never bound
+    # directly, only printed and handed to collector-docker's -p mapping.
+    # host_port falls back to the container port (same default-to-same-
+    # value pattern as web_report_host_port), so changing only
+    # collector_mcp_container_port still keeps the two in sync unless the
+    # operator deliberately sets collector_mcp_host_port to something else.
+    local bind_address="${collector_mcp_container_address}"
+    local port="${collector_mcp_container_port}"
+    local host_address="${collector_mcp_host_address}"
+    local host_port="${collector_mcp_host_port:-${port}}"
     mkdir -p "$(mcp_server_run_dir)" 2>/dev/null
     local pidfile logfile
     pidfile="$(mcp_server_pidfile)"
@@ -150,7 +158,7 @@ run_mcp_server(){
             # see _mcp_server_pid_is_live) — clean and move on.
             rm -f "${pidfile}"
         else
-            echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} ${tag}: already running (pid ${check_pid}) — access it at http://${host}:${port}"
+            echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} ${tag}: already running (pid ${check_pid}) — access it at http://${host_address}:${host_port}"
             if [[ "${mode}" == "foreground" ]]; then
                 echo -e "  stop it with ${yellow}collector --shutdown${reset} (or ${yellow}collector-docker --shutdown${reset}) before starting a new one."
                 return 1
@@ -166,7 +174,7 @@ run_mcp_server(){
         if ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$"; then
             echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} ${tag}: port ${port} is already bound by another process."
             if [[ "${mode}" == "foreground" ]]; then
-                echo -e "  free the port or set ${yellow}collector_mcp_port${reset} in conf.d/operation.conf to a different value."
+                echo -e "  free the port or set ${yellow}collector_mcp_container_port${reset} in conf.d/operation.conf to a different value."
                 return 1
             fi
             return 0
@@ -179,18 +187,20 @@ run_mcp_server(){
     fi
 
     export COLLECTOR_MCP_TRANSPORT="streamable-http"
-    # COLLECTOR_MCP_CONTAINER_ADDRESS, not COLLECTOR_MCP_HOST — the bind
-    # address collector-mcp.py's own FastMCP(host=...) actually binds to
-    # has to be bind_address (the CONTAINER-internal one, see its own
-    # local above), never the operator-facing `host`. Exporting `host`
-    # here instead was the exact bug that made -mu|--mcp-up unreachable
-    # through collector-docker's -p mapping (uvicorn only ever bound
-    # 127.0.0.1 inside the container, confirmed via `docker exec ...
-    # curl` succeeding while curl from outside got "Empty reply from
-    # server" — same failure mode web_report_container_address's own
-    # comment documents).
+    # COLLECTOR_MCP_CONTAINER_ADDRESS/COLLECTOR_MCP_CONTAINER_PORT, not
+    # the host_address/host_port locals above — the bind address+port
+    # collector-mcp.py's own FastMCP(host=..., port=...) actually binds
+    # to have to be bind_address/port (the CONTAINER-internal ones, see
+    # their own locals above), never the operator-facing host_address.
+    # Exporting host_address as the bind address here instead was the
+    # exact bug that made -mu|--mcp-up unreachable through
+    # collector-docker's -p mapping (uvicorn only ever bound 127.0.0.1
+    # inside the container, confirmed via `docker exec ... curl`
+    # succeeding while curl from outside got "Empty reply from server"
+    # — same failure mode web_report_container_address's own comment
+    # documents).
     export COLLECTOR_MCP_CONTAINER_ADDRESS="${bind_address}"
-    export COLLECTOR_MCP_PORT="${port}"
+    export COLLECTOR_MCP_CONTAINER_PORT="${port}"
     # Not strictly required — collector-mcp.py already resolves both from
     # conf.d/operation.conf on its own when it can read that file — but
     # exported anyway for the same belt-and-suspenders reason run_web_report
@@ -203,7 +213,7 @@ run_mcp_server(){
         # see its own comment for why this has to happen before the
         # "is up" announcement and why it survives the exec below.
         exec > >(tee -a "${logfile}") 2>&1
-        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} The collector MCP server is up — access it at http://${host}:${port} (Ctrl-C or --shutdown to stop)"
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} The collector MCP server is up — access it at http://${host_address}:${host_port} (Ctrl-C or --shutdown to stop)"
         echo "$$" > "${pidfile}.tmp" && mv "${pidfile}.tmp" "${pidfile}"
         exec python3 "${mcp_script}"
         # exec should have replaced us. If we reach here, exec itself failed.
@@ -219,7 +229,7 @@ run_mcp_server(){
 
     sleep 1
     if [[ -s "${pidfile}" ]] && _mcp_server_pid_is_live "$(cat "${pidfile}")"; then
-        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} The collector MCP server is up — access it at http://${host}:${port}"
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} The collector MCP server is up — access it at http://${host_address}:${host_port}"
     else
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} ${tag}: failed to start (see ${logfile})"
         rm -f "${pidfile}"
