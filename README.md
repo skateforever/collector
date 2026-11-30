@@ -9,8 +9,7 @@ This README covers day-to-day usage. Everything else — the full usage manual, 
 | [`docs/collector_how_works_en-us.md`](docs/collector_how_works_en-us.md) / [`pt-br`](docs/collector_how_works_pt-br.md) | Full usage manual: repo tree, execution flow, every variable |
 | [`docs/SEQUENCE-DIAGRAM-en-us.md`](docs/SEQUENCE-DIAGRAM-en-us.md) / [`pt-br`](docs/SEQUENCE-DIAGRAM-pt-br.md) | Architecture, sequence diagrams, and a guide for integrating new tools |
 | [`docs/sequence-diagram-en-us.html`](docs/sequence-diagram-en-us.html) / [`pt-br`](docs/sequence-diagram-pt-br.html) | Browser version of the guide above, with inline diagrams |
-| [`docs/TODO.md`](docs/TODO.md) / [`docs/TODO-improviment.md`](docs/TODO-improviment.md) | Roadmap and improvement backlog |
-| [`docs/IMPLEMENTATION-NOTES.md`](docs/IMPLEMENTATION-NOTES.md) | Implementation notes behind each `TODO-improviment.md` item |
+| [`docs/TODO.md`](docs/TODO.md) | Roadmap and improvement backlog, with implementation notes per item |
 | [`docs/autoar-vs-collector.md`](docs/autoar-vs-collector.md) / [`docs/autoar-gaps-not-planned.md`](docs/autoar-gaps-not-planned.md) | Feature comparison against AutoAR and what's deliberately out of scope |
 
 ## Quick start

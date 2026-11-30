@@ -33,9 +33,7 @@ collector/
 ├── README.md                           full documentation
 │
 ├── docs/                               extended documentation (everything but README.md)
-│   ├── TODO.md                         internal roadmap
-│   ├── TODO-improviment.md             AutoAR-inspired improvement backlog
-│   ├── IMPLEMENTATION-NOTES.md         per-item implementation notes for TODO-improviment.md
+│   ├── TODO.md                         roadmap and improvement backlog, with implementation notes per item
 │   ├── autoar-vs-collector.md          feature comparison against AutoAR
 │   ├── autoar-gaps-not-planned.md      AutoAR features intentionally out of scope
 │   ├── collector_how_works_en-us.md    this file
