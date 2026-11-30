@@ -128,9 +128,9 @@ svg rect.box{fill:var(--surface); stroke:var(--line); stroke-width:1.3;}
 svg rect.box.hi{stroke:var(--accent); stroke-width:1.6;}
 svg rect.box.data{stroke:var(--data);}
 svg rect.zone{fill:var(--surface-2); stroke:var(--line); stroke-width:1; stroke-dasharray:4 3;}
-svg line.ctrl, svg path.ctrl, svg polyline.ctrl{stroke:var(--accent); fill:none; stroke-width:1.5;}
-svg line.data, svg path.data, svg polyline.data{stroke:var(--data); fill:none; stroke-width:1.5;}
-svg line.spawn, svg path.spawn, svg polyline.spawn{stroke:var(--spawn); fill:none; stroke-width:1.5; stroke-dasharray:5 4;}
+svg line.ctrl, svg path.ctrl, svg polyline.ctrl, svg g.ctrl line, svg g.ctrl path, svg g.ctrl polyline{stroke:var(--accent); fill:none; stroke-width:1.5;}
+svg line.data, svg path.data, svg polyline.data, svg g.data line, svg g.data path, svg g.data polyline{stroke:var(--data); fill:none; stroke-width:1.5;}
+svg line.spawn, svg path.spawn, svg polyline.spawn, svg g.spawn line, svg g.spawn path, svg g.spawn polyline{stroke:var(--spawn); fill:none; stroke-width:1.5; stroke-dasharray:5 4;}
 svg .step{fill:var(--surface); stroke:var(--accent); stroke-width:1.3;}
 svg .step-n{font-family:var(--font-display); font-size:10px; fill:var(--accent); font-weight:700;}
 svg .lane-line{stroke:var(--line); stroke-width:1.3;}
@@ -599,16 +599,24 @@ svg .band{opacity:0.5;}
     ├── tmp/                               <span class="c">arquivos intermediários</span>
     └── report/
         ├── &lt;domain&gt;_history.csv           <span class="c">log de tendência por execução</span>
+        ├── collector-report-&lt;domain&gt;.json <span class="c">todo arquivo de report/ empacotado em um JSON</span>
         ├── domains_found.txt / domains_diff.txt / domains_alive.txt
+        ├── domains_without_resolution.txt <span class="c">candidatos a vhost — também input do takeover_scan</span>
+        ├── domains_excluded.txt / domains_aliases.txt / domains_thirdpart.txt
         ├── domains_takeover.txt            <span class="c">candidatos a subdomain takeover, STRONG/MEDIUM/WEAK</span>
-        ├── infra_ipv4.txt / infra_as.txt / infra_blocks.txt
-        ├── webapp_consolidated.txt         <span class="c">todas as URLs HTTP(S) vivas</span>
+        ├── domains_infrastructure.txt / domains_internal_ipv4.txt
+        ├── domains_external_ipv4.txt / domains_external_ipv6.txt / zone_transfer.txt
+        ├── infra_ipv4.txt / infra_ipv4_diff.txt / infra_as.txt / infra_ipv6.txt / infra_blocks.txt
+        ├── webapp_consolidated.txt / webapp_consolidated_diff.txt <span class="c">todas as URLs HTTP(S) vivas</span>
         ├── etc_hosts_file.txt              <span class="c">vhost→IP, injetado em /etc/hosts</span>
-        ├── vhost_subdomains_strong.txt / vhost_probe_hits.txt
+        ├── vhost_subdomains_strong.txt / vhost_subdomains_weak.txt / vhost_subdomains_diff.txt
+        ├── vhost_probe_hits.txt
+        ├── robots_urls.txt / sitemap_urls.txt
         ├── email_recon.txt / email_recon_diff.txt
         ├── webapp_js_secrets.txt / webapp_js_params.txt
+        ├── webapp_js_api.txt               <span class="c">+ siblings _openapi.yaml + _postman_collection.json</span>
         ├── llm-prompt.txt                  <span class="c">pacote LLM: todos os artefatos</span>
-        ├── scan/{nmap,nuclei,shodan}/...
+        ├── scan/{nmap,nuclei,shodan}/...   <span class="c">nuclei/ também tem nuclei_takeover.txt</span>
         └── webapp/{aquatone,enum,javascript,params,tech}/...</pre>
   </div>
   <div class="note">Estado compartilhado entre execuções vive fora desta árvore: <code>support/database/collector-results</code> (SQLite, lido pelo dashboard e pelo servidor MCP) e <code>support/web-report/run/</code> / <code>support/mcp/run/</code> (pidfiles + logs dos dois serviços em background).</div>

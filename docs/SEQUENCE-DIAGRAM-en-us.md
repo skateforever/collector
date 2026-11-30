@@ -340,6 +340,7 @@ Two narrower entry points reuse the same per-target machinery:
     ├── tmp/                                       intermediate files
     └── report/
         ├── <domain>_history.csv                   per-run trend log
+        ├── collector-report-<domain>.json         every report/ file packed into one JSON doc, for LLM/API consumption
         ├── domains_found.txt                      all discovered subdomains
         ├── domains_diff.txt                        delta vs. previous run
         ├── domains_alive.txt                       subdomains that resolve
@@ -368,12 +369,16 @@ Two narrower entry points reuse the same per-target machinery:
         ├── sitemap_urls.txt                       URLs harvested from sitemap.xml (recursive sitemapindex)
         ├── webapp_js_secrets.txt                  hardcoded keys/tokens/JWTs in JS
         ├── webapp_js_params.txt                   param names + DOM sinks (SQLi/XSS/SSRF/...)
+        ├── webapp_js_api.txt                      API calls reconstructed from JS (method/url/body), raw text
+        ├── webapp_js_api_openapi.yaml             same calls as an OpenAPI 3.0 doc (x-source: file:line)
+        ├── webapp_js_api_postman_collection.json  same calls as a Postman Collection v2.1 ({{baseUrl}} var)
         ├── llm-prompt.txt                         LLM bundle: all artifacts
         ├── scan/
         │   ├── nmap/nmap_scan.txt
         │   ├── nuclei/nuclei_scan.result
         │   ├── nuclei/nuclei_scan_diff.txt
         │   ├── nuclei/nuclei_web_fuzzing.result
+        │   ├── nuclei/nuclei_takeover.txt         takeover_scan()'s own nuclei http/takeovers/ run (feeds domains_takeover.txt)
         │   └── shodan/shodan_scan.txt
         └── webapp/
             ├── aquatone/                          screenshots

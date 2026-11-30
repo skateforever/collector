@@ -350,6 +350,7 @@ alvo:
     ├── tmp/                                       arquivos intermediários
     └── report/
         ├── <domínio>_history.csv                  log de tendência por execução
+        ├── collector-report-<domínio>.json        todo arquivo de report/ empacotado em um JSON, para consumo por LLM/API
         ├── domains_found.txt                      todos os subdomínios descobertos
         ├── domains_diff.txt                        delta vs. execução anterior
         ├── domains_alive.txt                       subdomínios que resolvem
@@ -378,12 +379,16 @@ alvo:
         ├── sitemap_urls.txt                       URLs colhidas de sitemap.xml (sitemapindex recursivo)
         ├── webapp_js_secrets.txt                  chaves/tokens/JWTs hardcoded em JS
         ├── webapp_js_params.txt                   nomes de parâmetro + DOM sinks (SQLi/XSS/SSRF/...)
+        ├── webapp_js_api.txt                      chamadas de API reconstruídas do JS (method/url/body), texto bruto
+        ├── webapp_js_api_openapi.yaml             mesmas chamadas como doc OpenAPI 3.0 (x-source: file:line)
+        ├── webapp_js_api_postman_collection.json  mesmas chamadas como Postman Collection v2.1 (var {{baseUrl}})
         ├── llm-prompt.txt                          pacote LLM: todos os artefatos
         ├── scan/
         │   ├── nmap/nmap_scan.txt
         │   ├── nuclei/nuclei_scan.result
         │   ├── nuclei/nuclei_scan_diff.txt
         │   ├── nuclei/nuclei_web_fuzzing.result
+        │   ├── nuclei/nuclei_takeover.txt         execução própria do nuclei http/takeovers/ do takeover_scan() (alimenta domains_takeover.txt)
         │   └── shodan/shodan_scan.txt
         └── webapp/
             ├── aquatone/                          screenshots
