@@ -60,11 +60,11 @@ HOST                                      CONTAINER
 ├── conf.d/                            → conf.d/ (live from host)
 ├── outputs/ (rw)                      → outputs/ (writable for results)
 ├── wordlists/ (rw)                    → wordlists/ (writable for data)
-├── support/web-report/db/ (rw)         → support/web-report/db/ (writable, SQLite results DB)
+├── support/database/ (rw)              → support/database/ (writable, SQLite results DB)
 └── support/web-report/run/ (rw)       → support/web-report/run/ (writable, dashboard pidfile/logfile)
 ```
 
-`support/web-report/db` and `support/web-report/run` mount onto the SAME path on both sides — unlike `outputs`/`wordlists`, there's no separate host-side directory name to alias. Both already exist in the repo (tracked as empty dirs via `.gitkeep`; their actual contents are gitignored), since the dashboard is a tool-level, long-lived process, not per-run recon output.
+`support/database` and `support/web-report/run` mount onto the SAME path on both sides — unlike `outputs`/`wordlists`, there's no separate host-side directory name to alias. Both already exist in the repo (tracked as empty dirs via `.gitkeep`; their actual contents are gitignored), since the DB and the dashboard's runtime state are tool-level, long-lived, not per-run recon output. `support/database` is shared by the web-report dashboard AND collector-mcp.py — a sibling of both under support/, owned by neither.
 
 ## Practical Impact
 
@@ -148,12 +148,12 @@ $ /usr/local/bin/collector-docker -d example.com --recon
 # Custom root directory
 $ OUTPUTS_DIR=/data/outputs \
   WORDLISTS_DIR=/data/wordlists \
-  WEB_REPORT_DB_DIR=/data/web-report/db \
+  DATABASE_DIR=/data/database \
   WEB_REPORT_RUN_DIR=/data/web-report/run \
   collector-docker -d example.com --recon
-# Uses: /data/outputs, /data/wordlists, /data/web-report/db and /data/web-report/run
+# Uses: /data/outputs, /data/wordlists, /data/database and /data/web-report/run
 # (these point wherever you want on the host — the repo-relative default is
-# support/web-report/db and support/web-report/run, see above)
+# support/database and support/web-report/run, see above)
 ```
 
 ## File Synchronization During Execution
@@ -216,7 +216,7 @@ git commit -m "fix: ..."
 sudo install -m 0755 collector-docker /usr/local/bin/collector-docker
 
 # 2. Setup directories
-sudo mkdir -p /opt/collector/{outputs,wordlists,support/web-report/db,support/web-report/run}
+sudo mkdir -p /opt/collector/{outputs,wordlists,support/database,support/web-report/run}
 sudo cp -r conf.d /opt/collector/conf.d
 
 # 3. Update code from git
@@ -292,7 +292,7 @@ cd /opt/collector && git pull
 | System packages | Image layer | At container startup | ✅ Yes (Dockerfile change) |
 | Alert templates | Host volumes | Every execution | ❌ No |
 | Results (outputs/) | Host volumes | Persistent | — |
-| Results DB (support/web-report/db/) | Host volumes (mounted onto itself) | Persistent | — |
+| Results DB (support/database/) | Host volumes (mounted onto itself) | Persistent | — |
 | Dashboard pidfile/log (support/web-report/run/) | Host volumes (mounted onto itself) | Persistent | — |
 
 **TL;DR:** Code changes are immediate; only Dockerfile changes require rebuild.

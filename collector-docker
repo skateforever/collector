@@ -61,17 +61,19 @@
 #                           interactive TTY UI back)
 #   OUTPUTS_DIR           — outputs directory (default: <root>/outputs)
 #   WORDLISTS_DIR         — wordlists directory (default: <root>/wordlists)
-#   WEB_REPORT_DB_DIR     — web-report results DB directory (default: <root>/support/web-report/db,
+#   DATABASE_DIR          — results DB directory (default: <root>/support/database,
 #                           i.e. mounted onto itself — same path host and container side) —
-#                           persists support/web-report/db/collector-results across
+#                           persists support/database/collector-results across
 #                           `docker run --rm` invocations; separate from OUTPUTS_DIR
 #                           since the DB isn't per-run recon output (see collector_db
-#                           in conf.d/operation.conf).
+#                           in conf.d/operation.conf). Shared by the web-report
+#                           dashboard AND collector-mcp.py — a sibling of both
+#                           under support/, not nested inside either.
 #   WEB_REPORT_RUN_DIR    — web-report runtime directory (default: <root>/support/web-report/run,
-#                           mounted onto itself, same as WEB_REPORT_DB_DIR above) —
+#                           mounted onto itself) —
 #                           persists support/web-report/run/web-report.{pid,log} across
 #                           `docker run --rm` invocations, same reasoning as
-#                           WEB_REPORT_DB_DIR (see functions/web_report.sh).
+#                           DATABASE_DIR (see functions/web_report.sh).
 #   CONF_D_DIR            — path to the conf.d/ directory (default: <root>/conf.d),
 #                           mounted whole so operation.conf, functions.conf,
 #                           and whichever of apis-recon.conf/apis-emails.conf
@@ -95,20 +97,21 @@
 #                           port to differ from the container's internal
 #                           web_report_container_port. Only takes
 #                           effect with -ru|--report-up.
-#   MCP_HOST_ADDRESS      — overrides collector_mcp_host from
+#   MCP_HOST_ADDRESS      — overrides collector_mcp_host_address from
 #                           conf.d/operation.conf for this invocation only
 #                           — same override pattern as WEB_REPORT_HOST_ADDRESS
 #                           above. Set to the machine's LAN/public IP, or
 #                           0.0.0.0 for every interface, to reach the MCP
 #                           server from another machine. Only takes effect
 #                           with -mu|--mcp-up.
-#   MCP_HOST_PORT         — overrides collector_mcp_port from
+#   MCP_HOST_PORT         — overrides collector_mcp_host_port from
 #                           conf.d/operation.conf for this invocation only.
-#                           Unlike WEB_REPORT_HOST_PORT there is no separate
-#                           container-internal port to keep in sync — this
-#                           is the one port collector-mcp.py binds to AND
-#                           the one this wrapper publishes. Only takes
-#                           effect with -mu|--mcp-up.
+#                           Set only if you need the externally-published
+#                           port to differ from the container's internal
+#                           collector_mcp_container_port. Same
+#                           container-vs-host-port split as
+#                           WEB_REPORT_HOST_PORT above. Only takes effect
+#                           with -mu|--mcp-up.
 #   MCP_RUN_DIR           — collector-mcp.py runtime directory (default:
 #                           <root>/support/mcp/run, mounted onto itself) —
 #                           persists support/mcp/run/collector-mcp.{pid,log}
@@ -370,7 +373,7 @@ fi
 COLLECTOR_IMAGE="${COLLECTOR_IMAGE:-collector:latest}"
 OUTPUTS_DIR="${OUTPUTS_DIR:-${DEFAULT_ROOT}/outputs}"
 WORDLISTS_DIR="${WORDLISTS_DIR:-${DEFAULT_ROOT}/wordlists}"
-WEB_REPORT_DB_DIR="${WEB_REPORT_DB_DIR:-${DEFAULT_ROOT}/support/web-report/db}"
+DATABASE_DIR="${DATABASE_DIR:-${DEFAULT_ROOT}/support/database}"
 WEB_REPORT_RUN_DIR="${WEB_REPORT_RUN_DIR:-${DEFAULT_ROOT}/support/web-report/run}"
 MCP_RUN_DIR="${MCP_RUN_DIR:-${DEFAULT_ROOT}/support/mcp/run}"
 CONF_D_DIR="${CONF_D_DIR:-${DEFAULT_ROOT}/conf.d}"
@@ -439,26 +442,30 @@ WEB_REPORT_HOST_PORT="${WEB_REPORT_HOST_PORT:-$(_read_operation_conf_var web_rep
 WEB_REPORT_HOST_PORT="${WEB_REPORT_HOST_PORT:-${WEB_REPORT_CONTAINER_PORT}}"
 WEB_REPORT_PORT_MAPPING="${WEB_REPORT_HOST_ADDRESS}:${WEB_REPORT_HOST_PORT}:${WEB_REPORT_CONTAINER_PORT}"
 
-# Address/port collector-mcp.py binds to AND is published on — unlike
-# web-report there's no separate container-internal vs. published-port
-# pair here (see functions/mcp_server.sh: COLLECTOR_MCP_HOST is exported
-# as-is, no forced 0.0.0.0 rewrite), so one pair of variables covers
-# both sides of the `-p` mapping. conf.d/operation.conf's
-# collector_mcp_host/collector_mcp_port are the source of truth; the
-# MCP_HOST_ADDRESS/MCP_HOST_PORT environment variables override them for
-# a single invocation only, same precedence pattern as
-# WEB_REPORT_HOST_ADDRESS/WEB_REPORT_HOST_PORT above.
-MCP_CONTAINER_PORT="$(_read_operation_conf_var collector_mcp_port)"
+# Address/port collector-mcp.py binds to, and the address/port this
+# wrapper publishes on — same container-vs-host-port split as
+# WEB_REPORT_CONTAINER_PORT/WEB_REPORT_HOST_PORT above, now that
+# conf.d/operation.conf carries collector_mcp_container_port and
+# collector_mcp_host_port as two independent variables (previously a
+# single collector_mcp_port covered both sides of the `-p` mapping).
+# conf.d/operation.conf's collector_mcp_container_port/
+# collector_mcp_host_address/collector_mcp_host_port are the source of
+# truth; the MCP_HOST_ADDRESS/MCP_HOST_PORT environment variables
+# override the host-side pair for a single invocation only, same
+# precedence pattern as WEB_REPORT_HOST_ADDRESS/WEB_REPORT_HOST_PORT
+# above.
+MCP_CONTAINER_PORT="$(_read_operation_conf_var collector_mcp_container_port)"
 MCP_CONTAINER_PORT="${MCP_CONTAINER_PORT:-8010}"
-MCP_HOST_ADDRESS="${MCP_HOST_ADDRESS:-$(_read_operation_conf_var collector_mcp_host)}"
+MCP_HOST_ADDRESS="${MCP_HOST_ADDRESS:-$(_read_operation_conf_var collector_mcp_host_address)}"
 MCP_HOST_ADDRESS="${MCP_HOST_ADDRESS:-127.0.0.1}"
+MCP_HOST_PORT="${MCP_HOST_PORT:-$(_read_operation_conf_var collector_mcp_host_port)}"
 MCP_HOST_PORT="${MCP_HOST_PORT:-${MCP_CONTAINER_PORT}}"
 MCP_PORT_MAPPING="${MCP_HOST_ADDRESS}:${MCP_HOST_PORT}:${MCP_CONTAINER_PORT}"
 
 # Pre-create the host directories that Docker would otherwise auto-create
 # as root when mounting them as volumes (which then breaks ownership of
 # the outputs produced inside the container).
-mkdir -p "${OUTPUTS_DIR}" "${WORDLISTS_DIR}" "${WEB_REPORT_DB_DIR}" "${WEB_REPORT_RUN_DIR}" "${MCP_RUN_DIR}" 2>/dev/null || true
+mkdir -p "${OUTPUTS_DIR}" "${WORDLISTS_DIR}" "${DATABASE_DIR}" "${WEB_REPORT_RUN_DIR}" "${MCP_RUN_DIR}" 2>/dev/null || true
 
 # Sanity check: if CONF_D_DIR (or its two required files) doesn't exist,
 # abort with a clear message — otherwise Docker would create an empty
@@ -583,8 +590,8 @@ fi
 # sit there anyway. Combined with a target flag, the recon about to run
 # will create the DB, so this check doesn't apply.
 if [[ "${want_report_up}" == "yes" && "${has_target_flag}" == "no" ]]; then
-    if [[ ! -s "${WEB_REPORT_DB_DIR}/collector-results" ]]; then
-        echo "collector-docker: no collector-results DB found at ${WEB_REPORT_DB_DIR}/collector-results" >&2
+    if [[ ! -s "${DATABASE_DIR}/collector-results" ]]; then
+        echo "collector-docker: no collector-results DB found at ${DATABASE_DIR}/collector-results" >&2
         echo "  run at least one recon first, e.g.: collector-docker -d <target> --recon" >&2
         exit 1
     fi
@@ -664,7 +671,7 @@ if [[ "${want_mcp_up}" == "yes" ]]; then
         fi
         if [[ "${port_busy}" == "yes" ]]; then
             echo "collector-docker: port ${publish_port} is already in use — the MCP server needs it published." >&2
-            echo "  free the port, change collector_mcp_port in conf.d/operation.conf, or override just this run:" >&2
+            echo "  free the port, change collector_mcp_host_port in conf.d/operation.conf, or override just this run:" >&2
             echo "  MCP_HOST_PORT=<free-port> collector-docker ..." >&2
             exit 1
         fi
@@ -740,19 +747,21 @@ docker_common_args=(
     "${tz_args[@]}"
     -v "${OUTPUTS_DIR}:/opt/collector/outputs"
     -v "${WORDLISTS_DIR}:/opt/collector/wordlists"
-    -v "${WEB_REPORT_DB_DIR}:/opt/collector/support/web-report/db"
+    -v "${DATABASE_DIR}:/opt/collector/support/database"
     -v "${WEB_REPORT_RUN_DIR}:/opt/collector/support/web-report/run"
     -v "${CONF_D_DIR}:/opt/collector/conf.d:ro"
     "${script_mount_args[@]}"
     # MCP_RUN_DIR mounts AFTER script_mount_args, specifically after the
     # whole-support/ read-only mount it injects above — support/mcp/run is
-    # a SUBDIRECTORY of that same support/ mount, so this has to come
-    # later in the mount list to layer on top of (not get hidden by) the
-    # parent read-only mount. Unlike WEB_REPORT_DB_DIR/WEB_REPORT_RUN_DIR
-    # above (an unrelated top-level path, order-independent), this one
-    # genuinely nests inside support/ — same reasoning collector-mcp.py's
-    # own location under support/mcp/ already established (see
-    # functions/mcp_server.sh), just with a mount-order consequence here.
+    # a SUBDIRECTORY of that same support/ mount. Confirmed this is
+    # order-independent in practice (Docker resolves nested bind mounts
+    # at container-start time regardless of flag order, as long as the
+    # mountpoint directory already exists under the parent mount's
+    # source on the host — support/mcp/run/.gitkeep and
+    # support/database/.gitkeep both guarantee that) — DATABASE_DIR
+    # above and WEB_REPORT_RUN_DIR nest the same way and work the same
+    # way, listed earlier here only to stay grouped with
+    # OUTPUTS_DIR/WORDLISTS_DIR above for readability.
     -v "${MCP_RUN_DIR}:/opt/collector/support/mcp/run"
     "${alert_mount_args[@]}"
 )

@@ -33,16 +33,17 @@ from flask import Flask, abort, g, render_template, request
 # the caller happened to `cd` before running `python3 app.py` (e.g. the
 # repo root instead of support/web-report/), silently creating/reading a
 # stray DB at <repo>/collector-results instead of the real
-# support/web-report/db/collector-results. start_web_report() always
-# exports both env vars correctly; these defaults only matter when
-# app.py is run by hand without them, and should still point at the
-# real locations. APP_DIR is support/web-report/ — two levels below the
-# repo root (same depth as collector-mcp.py's own REPO_ROOT, see that
-# file's comment on why that equivalence matters), so OUTPUT_DIR's
-# fallback needs .parent.parent, not .parent, to land back at the repo
-# root's outputs/.
+# support/database/collector-results. start_web_report() always exports
+# both env vars correctly; these defaults only matter when app.py is
+# run by hand without them, and should still point at the real
+# locations. APP_DIR is support/web-report/, so APP_DIR.parent is
+# support/ itself — DB_PATH's fallback just needs "database" under
+# that, a sibling of web-report/ and mcp/. OUTPUT_DIR's fallback needs
+# one more .parent (APP_DIR.parent.parent) to land back at the repo
+# root's outputs/ — same depth as collector-mcp.py's own REPO_ROOT, see
+# that file's comment on why that equivalence matters.
 APP_DIR = Path(__file__).resolve().parent
-DB_PATH = Path(os.environ.get("COLLECTOR_DB") or (APP_DIR / "db" / "collector-results")).resolve()
+DB_PATH = Path(os.environ.get("COLLECTOR_DB") or (APP_DIR.parent / "database" / "collector-results")).resolve()
 OUTPUT_DIR = Path(os.environ.get("COLLECTOR_OUTPUT_DIR") or (APP_DIR.parent.parent / "outputs")).resolve()
 
 app = Flask(__name__)
@@ -164,6 +165,7 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "subdomains_thirdpart":        {"file": "domains_thirdpart.txt",            "label": "Third-party delegations",   "hint": "host"},
     "subdomains_without_resolution": {"file": "domains_without_resolution.txt", "label": "Subdomains w/o resolution", "hint": "host"},
     "subdomains_excluded":         {"file": "domains_excluded.txt",             "label": "Excluded subdomains",       "hint": "host"},
+    "subdomains_takeover":         {"file": "domains_takeover.txt",             "label": "Subdomain takeover candidates", "hint": "host"},
     "subdomains_infrastructure":   {"file": "domains_infrastructure.txt",       "label": "Infrastructure (A/AAAA/MX/NS)", "hint": "raw"},
     "subdomains_internal_ipv4":    {"file": "domains_internal_ipv4.txt",        "label": "Internal IPv4 (RFC1918)",   "hint": "raw"},
     "subdomains_external_ipv4":    {"file": "domains_external_ipv4.txt",        "label": "External IPv4",             "hint": "raw"},
@@ -237,6 +239,42 @@ def parse_nuclei(path: Path) -> list[dict]:
                 "severity": m.group("severity").lower(),
                 "url": url,
                 "extras": extras.strip(),
+                "raw": line,
+            })
+    return out
+
+
+# domains_takeover.txt (scans/takeover.sh) is TAB-separated:
+#   vhost  cname_chain  provider  confidence  fpr
+# confidence is STRONG/MEDIUM/WEAK — mapped to the same severity vocabulary
+# parse_nuclei() uses so both sources merge into one findings list with no
+# per-source branch in the template.
+_TAKEOVER_SEVERITY = {"STRONG": "high", "MEDIUM": "medium", "WEAK": "info"}
+
+
+def parse_takeover(path: Path) -> list[dict]:
+    """Parse a domains_takeover.txt file into the same finding-dict shape
+    parse_nuclei() produces (template/proto/severity/url/extras/raw), so it
+    can be merged into the same findings list with zero template changes."""
+    out: list[dict] = []
+    if not path.is_file():
+        return out
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 5:
+                out.append({"template": "takeover-unknown", "proto": "dns", "severity": "unknown", "url": line, "extras": "", "raw": line})
+                continue
+            vhost, cname_chain, provider, confidence, fpr = parts
+            out.append({
+                "template": f"takeover-{provider}",
+                "proto": "dns",
+                "severity": _TAKEOVER_SEVERITY.get(confidence, "info"),
+                "url": vhost,
+                "extras": cname_chain,
                 "raw": line,
             })
     return out
@@ -458,8 +496,9 @@ def artifact(domain: str, run_id: str, kind: str):
 
 @app.route("/targets/<domain>/<run_id>/findings")
 def findings(domain: str, run_id: str):
-    """Nuclei findings — both nuclei_scan.result and nuclei_web_fuzzing.result
-    parsed and merged. Supports filtering by severity (multi-select) and
+    """Nuclei findings (nuclei_scan.result + nuclei_web_fuzzing.result) plus
+    subdomain-takeover candidates (domains_takeover.txt), parsed and merged
+    into one list. Supports filtering by severity (multi-select) and
     free-text search across template/url."""
     run = _get_run_or_404(domain, run_id)
     base = safe_report_path(run["report_dir"])
@@ -471,6 +510,11 @@ def findings(domain: str, run_id: str):
         for f in parse_nuclei(fpath):
             f["source"] = fname
             findings_all.append(f)
+
+    takeover_path = safe_report_path(run["report_dir"], "domains_takeover.txt")
+    for f in parse_takeover(takeover_path):
+        f["source"] = "domains_takeover.txt"
+        findings_all.append(f)
 
     # Severity filter — accept ?severity=critical&severity=high...
     sev_filter = set(s.lower() for s in request.args.getlist("severity") if s)

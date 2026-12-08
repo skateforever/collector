@@ -30,7 +30,7 @@ environment variables remain for a one-off override without editing
 that file (e.g. a quick debugging session).
 
 This file lives under support/mcp/ (two levels below the repo root,
-not sibling to support/web-report/db/ or outputs/) — see REPO_ROOT
+not sibling to support/database/ or outputs/) — see REPO_ROOT
 below for how its path fallbacks account for that.
 
 COLLECTOR_CONTAINER_OUTPUT_DIR / collector_mcp_output_dir exist only
@@ -104,18 +104,17 @@ def _config(env_name: str, conf_name: str, default: str) -> str:
 # should still point at the real locations rather than wherever the
 # caller happened to `cd` from.
 #
-# collector_db in operation.conf is itself "${collector_path}/${web_report_dir}/db/${collector_db_name}"
+# collector_db in operation.conf is itself "${collector_path}/support/database/${collector_db_name}"
 # — an expression _read_operation_conf_var() can't resolve (no
-# ${collector_path} in this Python process). web_report_dir and
-# collector_db_name are plain literals though, so COLLECTOR_DB is
-# rebuilt from those two instead of trying to read collector_db
-# itself. COLLECTOR_OUTPUT_DIR has no such equivalent in
-# operation.conf (output_dir there is always the CONTAINER path, see
+# ${collector_path} in this Python process). collector_db_name is a
+# plain literal though, so COLLECTOR_DB is rebuilt from REPO_ROOT +
+# that literal instead of trying to read collector_db itself.
+# COLLECTOR_OUTPUT_DIR has no such equivalent in operation.conf
+# (output_dir there is always the CONTAINER path, see
 # CONTAINER_OUTPUT_DIR below) — collector_mcp_output_dir is this file's
 # own, HOST-side counterpart.
-_web_report_dir = _config("", "web_report_dir", "support/web-report")
 _collector_db_name = _config("", "collector_db_name", "collector-results")
-DB_PATH = Path(os.environ.get("COLLECTOR_DB") or (REPO_ROOT / _web_report_dir / "db" / _collector_db_name)).resolve()
+DB_PATH = Path(os.environ.get("COLLECTOR_DB") or (REPO_ROOT / "support" / "database" / _collector_db_name)).resolve()
 OUTPUT_DIR = Path(_config("COLLECTOR_OUTPUT_DIR", "collector_mcp_output_dir", "") or (REPO_ROOT / "outputs")).resolve()
 
 # report_dir, as stored in recon_runs, is ALWAYS the CONTAINER-side path
@@ -150,23 +149,28 @@ def to_host_path(container_report_dir: str) -> str:
 # conf.d/operation.conf to instead serve plain HTTP, e.g. for a client
 # on another machine on the same network. host/port only matter for
 # the HTTP transport; stdio ignores them. See the big security warning
-# in support/mcp/MCP.md before setting collector_mcp_host to anything
-# other than 127.0.0.1 — this server ships NO AUTHENTICATION over
-# HTTP, by design, for now (early-stage, same-network testing only).
+# in support/mcp/MCP.md before publishing collector_mcp_host_address
+# beyond 127.0.0.1 (its default is 0.0.0.0, published on every
+# interface, same as web_report_host_address) — this server ships NO
+# AUTHENTICATION over HTTP, by design, for now (early-stage,
+# same-network testing only).
 TRANSPORT = _config("COLLECTOR_MCP_TRANSPORT", "collector_mcp_transport", "stdio")
-# Same split as app.py's WEB_REPORT_CONTAINER_ADDRESS vs.
-# web_report_host_address: BIND_HOST is what uvicorn actually binds to
-# INSIDE this process's own network namespace (0.0.0.0 when launched
-# via -mu|--mcp-up in a container — see conf.d/operation.conf's own
-# comment on collector_mcp_container_address for why 127.0.0.1 there
-# is unreachable through `docker run -p`). collector_mcp_host is a
-# DIFFERENT setting — the operator-facing address collector-docker
-# publishes on and prints in "is up" messages — and is deliberately
-# NOT read here; binding to it directly was the bug that made -mu
-# unreachable from outside the container when collector_mcp_host was
-# left at its own default of 127.0.0.1.
+# Same split as app.py's WEB_REPORT_CONTAINER_ADDRESS/WEB_REPORT_CONTAINER_PORT
+# vs. web_report_host_address/web_report_host_port: BIND_HOST/HTTP_PORT are
+# what uvicorn actually binds to INSIDE this process's own network
+# namespace (0.0.0.0 when launched via -mu|--mcp-up in a container —
+# see conf.d/operation.conf's own comment on
+# collector_mcp_container_address for why 127.0.0.1 there is
+# unreachable through `docker run -p`). collector_mcp_host_address/
+# collector_mcp_host_port are a DIFFERENT pair — the operator-facing
+# address+port collector-docker publishes on and prints in "is up"
+# messages — and are deliberately NOT read here; binding to the host
+# address directly was the bug that made -mu unreachable from outside
+# the container when that setting was left at 127.0.0.1 (its OLD
+# default, when it was still a single collector_mcp_host variable —
+# see conf.d/operation.conf).
 BIND_HOST = _config("COLLECTOR_MCP_CONTAINER_ADDRESS", "collector_mcp_container_address", "127.0.0.1")
-HTTP_PORT = int(_config("COLLECTOR_MCP_PORT", "collector_mcp_port", "8010"))
+HTTP_PORT = int(_config("COLLECTOR_MCP_CONTAINER_PORT", "collector_mcp_container_port", "8010"))
 
 # Refuse to start over HTTP on the same port as the web-report
 # dashboard — they're two unrelated services that can both be running
@@ -184,8 +188,8 @@ if TRANSPORT != "stdio":
             f"collector-mcp: port {HTTP_PORT} collides with the web-report dashboard "
             f"(web_report_container_port={_web_report_container_port}, "
             f"web_report_host_port={_web_report_host_port} in conf.d/operation.conf). "
-            "Set a different collector_mcp_port there, or COLLECTOR_MCP_PORT in the "
-            "environment, before using the HTTP transport."
+            "Set a different collector_mcp_container_port there, or COLLECTOR_MCP_CONTAINER_PORT "
+            "in the environment, before using the HTTP transport."
         )
 
 mcp = FastMCP("collector-mcp", host=BIND_HOST, port=HTTP_PORT)
@@ -281,6 +285,7 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "subdomains_thirdpart":          {"file": "domains_thirdpart.txt",        "label": "Third-party delegations"},
     "subdomains_without_resolution": {"file": "domains_without_resolution.txt", "label": "Subdomains w/o resolution"},
     "subdomains_excluded":           {"file": "domains_excluded.txt",         "label": "Excluded subdomains"},
+    "subdomains_takeover":           {"file": "domains_takeover.txt",         "label": "Subdomain takeover candidates"},
     "subdomains_infrastructure":     {"file": "domains_infrastructure.txt",   "label": "Infrastructure (A/AAAA/MX/NS)"},
     "subdomains_internal_ipv4":      {"file": "domains_internal_ipv4.txt",    "label": "Internal IPv4 (RFC1918)"},
     "subdomains_external_ipv4":      {"file": "domains_external_ipv4.txt",    "label": "External IPv4"},
@@ -336,6 +341,37 @@ def parse_nuclei(path: Path) -> list[dict]:
                 "severity": m.group("severity").lower(),
                 "url": url,
                 "extras": extras.strip(),
+                "raw": line,
+            })
+    return out
+
+
+# Same whitelist/parser duplication rationale as parse_nuclei above — see
+# app.py's own parse_takeover for the full comment. domains_takeover.txt
+# (scans/takeover.sh) is TAB-separated: vhost cname_chain provider confidence fpr.
+_TAKEOVER_SEVERITY = {"STRONG": "high", "MEDIUM": "medium", "WEAK": "info"}
+
+
+def parse_takeover(path: Path) -> list[dict]:
+    out: list[dict] = []
+    if not path.is_file():
+        return out
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 5:
+                out.append({"template": "takeover-unknown", "proto": "dns", "severity": "unknown", "url": line, "extras": "", "raw": line})
+                continue
+            vhost, cname_chain, provider, confidence, fpr = parts
+            out.append({
+                "template": f"takeover-{provider}",
+                "proto": "dns",
+                "severity": _TAKEOVER_SEVERITY.get(confidence, "info"),
+                "url": vhost,
+                "extras": cname_chain,
                 "raw": line,
             })
     return out
@@ -608,7 +644,8 @@ def get_findings(
     per_page: int = 100,
 ) -> dict:
     """Get nuclei findings for a run (merges nuclei_scan.result and
-    nuclei_web_fuzzing.result), sorted critical-first. `severity` filters
+    nuclei_web_fuzzing.result) plus subdomain-takeover candidates from
+    domains_takeover.txt, sorted critical-first. `severity` filters
     to a subset (e.g. ["critical", "high"]); `q` does a case-insensitive
     substring match against the template id and URL. Omit run_id for
     the domain's latest run. Returns {run_id, findings, counts (per
@@ -621,6 +658,11 @@ def get_findings(
         for f in parse_nuclei(fpath):
             f["source"] = fname
             findings_all.append(f)
+
+    takeover_path = safe_report_path(run["report_dir"], "domains_takeover.txt")
+    for f in parse_takeover(takeover_path):
+        f["source"] = "domains_takeover.txt"
+        findings_all.append(f)
 
     sev_filter = {s.lower() for s in (severity or []) if s}
     if sev_filter:

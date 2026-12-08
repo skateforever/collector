@@ -14,14 +14,16 @@
 #                  Ctrl-C reaches gunicorn cleanly.         #
 #                                                           #
 # Both are the SAME service identity, though — one shared    #
-# pidfile/logfile under support/web-report/run/, sibling to  #
-# support/web-report/db/ (the cross-run, cross-domain SQLite #
-# results DB). web-report isn't a per-scan artifact; it's a  #
-# tool-level long-lived process, so its own runtime state    #
-# lives with the tool, not scattered into whichever           #
-# outputs/${domain}/recon_${date}/ happened to spawn it.       #
-# One shared identity also means --shutdown can stop EITHER    #
-# launch mode, not just a foreground one.                       #
+# pidfile/logfile under support/web-report/run/. (The cross-  #
+# run, cross-domain SQLite results DB used to be a sibling    #
+# of that, support/web-report/db/, but now lives on its own   #
+# at support/database/ — shared with collector-mcp.py, not    #
+# owned by the dashboard.) web-report isn't a per-scan         #
+# artifact; it's a tool-level long-lived process, so its own    #
+# runtime state lives with the tool, not scattered into           #
+# whichever outputs/${domain}/recon_${date}/ happened to spawn it. #
+# One shared identity also means --shutdown can stop EITHER         #
+# launch mode, not just a foreground one.                            #
 #                                                           #
 # One implementation (run_web_report) handles both; the     #
 # public wrappers below are the historical entry points.    #
@@ -40,13 +42,13 @@
 #                                                           #
 #############################################################
 
-# web_report_run_dir — support/web-report/run, sibling to
-# support/web-report/db. Same tool-level lifecycle as the DB, not scoped
-# to any one scan — see file header. mkdir -p defensively; also tracked
-# in git via a .gitkeep (same pattern as support/web-report/db) so a
-# fresh checkout/image already has it.
+# web_report_run_dir — support/web-report/run. Same tool-level
+# lifecycle as the DB (now at support/database/, no longer a sibling
+# directory), not scoped to any one scan — see file header. mkdir -p
+# defensively; also tracked in git via a .gitkeep (same pattern as
+# support/database) so a fresh checkout/image already has it.
 web_report_run_dir(){
-    local app_dir="${web_report_dir:-support/web-report}"
+    local app_dir="${web_report_dir}"
     [[ "${app_dir}" != /* ]] && app_dir="${collector_path:-.}/${app_dir}"
     echo "${app_dir}/run"
 }
@@ -54,11 +56,15 @@ web_report_run_dir(){
 # web_report_pidfile / web_report_logfile — path resolvers shared by every
 # start/stop path (background AND foreground alike, per the file header).
 # Kept as helpers so nothing drifts out of sync between them.
+# web_report_pidfile_path/web_report_logfile_path have no conf.d
+# default (there's no matching variable in operation.conf) — they're a
+# full-path override escape hatch, left unset normally so the resolver
+# below falls through to web_report_run_dir() + the *_name variables.
 web_report_pidfile(){
-    echo "${web_report_pidfile_path:-$(web_report_run_dir)/${web_report_pidfile_name:-web-report.pid}}"
+    echo "${web_report_pidfile_path:-$(web_report_run_dir)/${web_report_pidfile_name}}"
 }
 web_report_logfile(){
-    echo "${web_report_logfile_path:-$(web_report_run_dir)/${web_report_logfile_name:-web-report.log}}"
+    echo "${web_report_logfile_path:-$(web_report_run_dir)/${web_report_logfile_name}}"
 }
 
 # _web_report_pid_is_live — is this PID actually OUR dashboard process,
@@ -133,18 +139,18 @@ run_web_report(){
         return 0
     fi
 
-    local app_dir="${web_report_dir:-support/web-report}"
+    local app_dir="${web_report_dir}"
     [[ "${app_dir}" != /* ]] && app_dir="${collector_path:-.}/${app_dir}"
-    local bind_address="${web_report_container_address:-127.0.0.1}"
-    local port="${web_report_container_port:-8000}"
+    local bind_address="${web_report_container_address}"
+    local port="${web_report_container_port}"
     # host_address/host_port are what the OPERATOR types into a browser —
     # never the same thing as ${bind_address} above when it's 0.0.0.0 (a
     # bind address, meaningless to open in a browser). See the comments
     # on web_report_host_address/web_report_host_port in
     # conf.d/operation.conf.
-    local host_address="${web_report_host_address:-127.0.0.1}"
+    local host_address="${web_report_host_address}"
     local host_port="${web_report_host_port:-${port}}"
-    local db="${collector_db:-${collector_path}/${web_report_dir:-support/web-report}/db/${collector_db_name:-collector-results}}"
+    local db="${collector_db}"
     mkdir -p "$(web_report_run_dir)" 2>/dev/null
     local pidfile logfile
     pidfile="$(web_report_pidfile)"
@@ -157,7 +163,7 @@ run_web_report(){
     # DB preflight was missing in the old background path; adding it here
     # so both modes fail cleanly instead of letting Flask return 503 later.
     if [[ ! -f "${db}" ]]; then
-        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} ${tag}: ${collector_db_name:-collector-results} not found at ${db}."
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} ${tag}: ${collector_db_name} not found at ${db}."
         if [[ "${mode}" == "foreground" ]]; then
             echo -e "  no scan has completed on this outputs dir, so there is nothing to render."
             return 1
@@ -276,7 +282,7 @@ run_web_report(){
     # an ephemeral https://*.trycloudflare.com URL so the dashboard is
     # reachable without exposing the VPS IP/port. Opt-in via conf.d/operation.conf.
     # Only meaningful for the background path (foreground is one-shot).
-    if [[ "${cloudflare_tunnel:-no}" == "yes" ]]; then
+    if [[ "${cloudflare_tunnel}" == "yes" ]]; then
         start_cloudflare_tunnel "${port}"
     fi
 }

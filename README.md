@@ -2,6 +2,17 @@
 
 collector is a Bash script that automates reconnaissance and information gathering during penetration tests and bug bounty hunting. It runs **exclusively inside a Docker container**.
 
+This README covers day-to-day usage. Everything else — the full usage manual, the architecture/integration guide with sequence diagrams, and internal roadmap/notes — lives under [`docs/`](docs/):
+
+| Doc | What it covers |
+|---|---|
+| [`docs/collector_how_works_en-us.md`](docs/collector_how_works_en-us.md) / [`pt-br`](docs/collector_how_works_pt-br.md) | Full usage manual: repo tree, execution flow, every variable |
+| [`docs/SEQUENCE-DIAGRAM-en-us.md`](docs/SEQUENCE-DIAGRAM-en-us.md) / [`pt-br`](docs/SEQUENCE-DIAGRAM-pt-br.md) | Architecture, sequence diagrams, and a guide for integrating new tools |
+| [`docs/sequence-diagram-en-us.html`](docs/sequence-diagram-en-us.html) / [`pt-br`](docs/sequence-diagram-pt-br.html) | Browser version of the guide above, with inline diagrams |
+| [`docs/TODO.md`](docs/TODO.md) | Roadmap and improvement backlog, with implementation notes per item |
+| [`docs/autoar-vs-collector.md`](docs/autoar-vs-collector.md) / [`docs/autoar-gaps-not-planned.md`](docs/autoar-gaps-not-planned.md) | Feature comparison against AutoAR and what's deliberately out of scope |
+| [`docs/CONTRIBUTING-en-us.md`](docs/CONTRIBUTING-en-us.md) / [`pt-br`](docs/CONTRIBUTING-pt-br.md) | Collaboration playbook: the extension-point contract as review checklist, done-criteria, and session handoff practices |
+
 ## Quick start
 
 Build the image once (or use `collector-docker --image` for automated builds):
@@ -38,7 +49,7 @@ Install it once and use it like a native command:
 
 ```bash
 sudo install -m 0755 /opt/collector/collector-docker /usr/local/bin/collector-docker
-sudo mkdir -p /opt/collector/{outputs,wordlists,support/web-report/db,support/web-report/run,support/mcp/run}
+sudo mkdir -p /opt/collector/{outputs,wordlists,support/database,support/web-report/run,support/mcp/run}
 sudo cp -r /opt/collector/conf.d /opt/collector/conf.d
 ```
 
@@ -49,7 +60,7 @@ Override defaults via environment variables (`<root>` is the checkout directory 
 | `COLLECTOR_IMAGE` | `collector:latest` |
 | `OUTPUTS_DIR` | `<root>/outputs` (mounted to `/opt/collector/outputs`) |
 | `WORDLISTS_DIR` | `<root>/wordlists` (mounted to `/opt/collector/wordlists`) |
-| `WEB_REPORT_DB_DIR` | `<root>/support/web-report/db` (mounted onto itself, `/opt/collector/support/web-report/db`) |
+| `DATABASE_DIR` | `<root>/support/database` (mounted onto itself, `/opt/collector/support/database`) |
 | `WEB_REPORT_RUN_DIR` | `<root>/support/web-report/run` (mounted onto itself, `/opt/collector/support/web-report/run`) |
 | `MCP_RUN_DIR` | `<root>/support/mcp/run` (mounted onto itself, `/opt/collector/support/mcp/run`) |
 | `CONF_D_DIR` | `<root>/conf.d` (mounted to `/opt/collector/conf.d`) |
@@ -57,22 +68,22 @@ Override defaults via environment variables (`<root>` is the checkout directory 
 | `ALERT_PROVIDER_FILE` | `<root>/{type}-provider.yaml` (optional; if missing, uses template from image) |
 | `WEB_REPORT_HOST_ADDRESS` | overrides `web_report_host_address` from `conf.d/operation.conf` for this invocation (see below) |
 | `WEB_REPORT_HOST_PORT` | overrides `web_report_host_port` from `conf.d/operation.conf` for this invocation (see below) |
-| `MCP_HOST_ADDRESS` | overrides `collector_mcp_host` from `conf.d/operation.conf` for this invocation — only takes effect with `-mu\|--mcp-up` |
-| `MCP_HOST_PORT` | overrides `collector_mcp_port` from `conf.d/operation.conf` for this invocation — only takes effect with `-mu\|--mcp-up` |
+| `MCP_HOST_ADDRESS` | overrides `collector_mcp_host_address` from `conf.d/operation.conf` for this invocation — only takes effect with `-mu\|--mcp-up` |
+| `MCP_HOST_PORT` | overrides `collector_mcp_host_port` from `conf.d/operation.conf` for this invocation — only takes effect with `-mu\|--mcp-up` |
 | `COLLECTOR_CONTAINER_NAME` | `collector-reconnaissance` (shared by `--report-up` and `--mcp-up` alike) |
 
-**Every setting that changes how the dashboard is exposed lives in `conf.d/operation.conf`** — `collector-docker` reads it rather than hardcoding its own values; `127.0.0.1`/`8000` only kick in as a last-resort fallback if that file is missing or unreadable (see the precedence note below the list):
+**Every setting that changes how the dashboard is exposed lives in `conf.d/operation.conf`** — `collector-docker` reads it rather than hardcoding its own values; `127.0.0.1`/`8000` only kick in as a last-resort fallback if that file is missing or unreadable (a much rarer case than the normal operating default below — see the precedence note below the list):
 
 - `web_report_container_port` (default `8000`) — the port gunicorn binds to *inside* the container. `collector-docker` reads this same file to build the `-p` mapping it publishes, so changing `web_report_container_port` alone is enough: the container-internal port and the published port always agree.
-- `web_report_host_address` (default `127.0.0.1`) — the address `collector-docker` publishes the dashboard on, i.e. the host-side half of `-p`, and what the "dashboard is up" message prints. **This is the one setting that controls whether another machine can reach the dashboard.** Leaving it at `127.0.0.1` means only the machine running collector can reach it. Set it to that machine's LAN/public IP, or `0.0.0.0` to publish on every interface:
+- `web_report_host_address` (default `0.0.0.0`) — the address `collector-docker` publishes the dashboard on, i.e. the host-side half of `-p`, and what the "dashboard is up" message prints. **This is the one setting that controls whether another machine can reach the dashboard.** It **defaults to `0.0.0.0`, published on every interface** — set it to `127.0.0.1` to restrict it to the machine running collector instead:
 
   ```bash
   # conf.d/operation.conf
-  web_report_host_address="0.0.0.0"
+  web_report_host_address="127.0.0.1"
   ```
 
   The printed dashboard URL always uses this same value, so it stays accurate automatically — no second variable to keep in sync. Note that `web_report_container_address` in the same file is a different, container-internal setting (gunicorn's own bind address inside the container's network namespace) and does not need to change for this.
-- `web_report_host_port` (default `8000`, matching `web_report_container_port`) — set only if the externally-published port needs to differ from the container's internal `web_report_container_port`.
+- `web_report_host_port` (default `8001`) — the port published on the host side of `-p`; falls back to `web_report_container_port` if left unset, so changing just one keeps both in sync. Set it only if the externally-published port needs to differ from the container's internal `web_report_container_port`.
 
 `WEB_REPORT_HOST_ADDRESS`/`WEB_REPORT_HOST_PORT` environment variables exist only to override the above for a single `collector-docker` invocation without editing the config file — they always win over `conf.d/operation.conf` when set, but `conf.d/operation.conf` is where the real default lives.
 
@@ -177,11 +188,11 @@ The web-report dashboard **never starts unless you explicitly ask for it** with 
 
 | Flag | Description |
 |------|-------------|
-| `-ru \| --report-up` | Requests the dashboard. **Alone** (no target flag): opens it read-only against the existing `outputs/` directory and exits when stopped — skips recon entirely; requires `collector-results` (in `support/web-report/db/`) from a previous run, and fails with a clear message if that file doesn't exist yet. **Combined** with a target flag and `--recon` (e.g. `-d target.com --recon --report-up`): runs the recon first, then brings the dashboard up and keeps the container running afterward. Either way, Ctrl-C or `--shutdown` (from another shell) stops it. |
-| `-mu \| --mcp-up` | Requests the [MCP server](support/mcp/MCP.md) (`collector-mcp.py`) as a long-lived `streamable-http` service, managed the same way as the dashboard above. **Alone** (no target flag): starts it and keeps the process alive until stopped. **Combined** with a target flag and `--recon`: runs the recon first, then starts the server (after `--report-up`'s own dashboard, if both are passed) and keeps the container running afterward. Requires `collector_mcp_transport="streamable-http"` in `conf.d/operation.conf` — fails with a clear message otherwise (the default `stdio` transport has no network port for a background/foreground service to bind). |
+| `-ru \| --report-up` | Requests the dashboard. **Alone** (no target flag): opens it read-only against the existing `outputs/` directory and exits when stopped — skips recon entirely; requires `collector-results` (in `support/database/`) from a previous run, and fails with a clear message if that file doesn't exist yet. **Combined** with a target flag and `--recon` (e.g. `-d target.com --recon --report-up`): runs the recon first, then brings the dashboard up and keeps the container running afterward. Either way, Ctrl-C or `--shutdown` (from another shell) stops it. |
+| `-mu \| --mcp-up` | Requests the [MCP server](support/mcp/MCP.md) (`collector-mcp.py`) as a long-lived `streamable-http` service, managed the same way as the dashboard above. **Alone** (no target flag): starts it and keeps the process alive until stopped. **Combined** with a target flag and `--recon`: runs the recon first, then starts the server (after `--report-up`'s own dashboard, if both are passed) and keeps the container running afterward. Requires `collector_mcp_transport="streamable-http"` in `conf.d/operation.conf` — fails with a clear message otherwise (the default `stdio` transport has no network port for a background/foreground service to bind). Ports follow the same container-vs-host split as the dashboard: `collector_mcp_container_port` (default `8010`) is the port `collector-mcp.py` binds to *inside* the container; `collector_mcp_host_address`/`collector_mcp_host_port` are what gets published and printed in the "MCP server is up" message — `collector_mcp_host_port` defaults to `collector_mcp_container_port`, so changing one alone keeps both in sync. |
 | `-sd \| --shutdown` | Stop **everything** running in the container — the dashboard and/or the MCP server, whichever (if either) were started, however they were started (alone or combined with a recon). **Must be used alone**: passing any other flag alongside it is rejected with a usage error (checked both by `collector-docker` and by `collector` itself). Sends SIGTERM to each running service, waits 5 s, then SIGKILLs if needed; no-op for a service that wasn't running. Via `collector-docker` it does the equivalent `docker stop collector-reconnaissance` on the host — the whole container, not a per-service stop. |
 
-Via `collector-docker`, `--report-up`/`--mcp-up` also change how the container itself runs: it's started detached (`docker run -d`, not attached) and **without** `--rm` (so it persists until stopped), with whichever port(s) were requested published (`web_report_host_address:web_report_host_port` and/or `collector_mcp_host:collector_mcp_port`). Both flags share the same persistent container (named `collector-reconnaissance`, like a plain `--report-up`) when passed together — one container, both ports. Without either flag, nothing changes from a plain recon: attached, `--rm`, no port published. Recon progress isn't streamed to your terminal in the detached case since the container runs detached — follow it with `docker logs -f collector-reconnaissance` or the run's own log file under `outputs/`.
+Via `collector-docker`, `--report-up`/`--mcp-up` also change how the container itself runs: it's started detached (`docker run -d`, not attached) and **without** `--rm` (so it persists until stopped), with whichever port(s) were requested published (`web_report_host_address:web_report_host_port` and/or `collector_mcp_host_address:collector_mcp_host_port`). Both flags share the same persistent container (named `collector-reconnaissance`, like a plain `--report-up`) when passed together — one container, both ports. Without either flag, nothing changes from a plain recon: attached, `--rm`, no port published. Recon progress isn't streamed to your terminal in the detached case since the container runs detached — follow it with `docker logs -f collector-reconnaissance` or the run's own log file under `outputs/`.
 
 > **On stopping recon runs:** collector runs in a one-shot container, so the right way to abort an in-flight recon is `docker stop <container>` on the host. To wipe artifacts, `rm -rf` the target's directory under `outputs/`. Per-target `flock` already prevents concurrent runs against the same domain.
 
@@ -313,7 +324,7 @@ Both use `collector-docker` — each run fires an ephemeral container. Results p
 - JS scraping and parameter mining with sink classification (SQLi/XSS/SSRF/XXE/CMD/...)
 - Single LLM prompt bundle per run: `llm-prompt.txt` — all artifacts included, ready to paste into any LLM for follow-up analysis
 - SQLite ingestion: each run upserted into `collector-results` (idempotent, WAL, FK-protected)
-- Flask + HTMX read-only web UI at `http://127.0.0.1:8000`, on-demand via `-ru|--report-up` (never automatic — see [Dashboard control](#dashboard-control))
+- Flask + HTMX read-only web UI at `http://0.0.0.0:8001` by default, on-demand via `-ru|--report-up` (never automatic — see [Dashboard control](#dashboard-control))
 - Cloudflare quick-tunnel (opt-in via `cloudflare_tunnel="yes"` in `conf.d/operation.conf`) for remote dashboard access, only meaningful when `--report-up` is combined with a recon
 - Per-target flock so concurrent runs for the same domain abort instead of corrupting state
 
@@ -370,20 +381,20 @@ Both use `collector-docker` — each run fires an ephemeral container. Results p
 
 ## Results database (SQLite)
 
-After every run, `db_usage()` upserts the latest row into `support/web-report/db/collector-results` (path resolved from `collector_db` in `conf.d/operation.conf`; lives on its own volume — `WEB_REPORT_DB_DIR` — independent of `outputs/`, since it isn't per-run recon output). Schema: `targets(domain PK)` + `recon_runs(domain, run_id, ...)` with composite PK, `latest_run` view. Ingestion is idempotent — re-importing the same `run_id` only writes on payload change.
+After every run, `db_usage()` upserts the latest row into `support/database/collector-results` (path resolved from `collector_db` in `conf.d/operation.conf`; lives on its own volume — `DATABASE_DIR` — independent of `outputs/`, since it isn't per-run recon output, and shared by the web-report dashboard and collector-mcp.py). Schema: `targets(domain PK)` + `recon_runs(domain, run_id, ...)` with composite PK, `latest_run` view. Ingestion is idempotent — re-importing the same `run_id` only writes on payload change.
 
 ```bash
 # Access from outside the container
-sqlite3 /opt/collector/support/web-report/db/collector-results \
+sqlite3 /opt/collector/support/database/collector-results \
   "SELECT domain, run_date, findings_critical, findings_high, js_secrets FROM latest_run ORDER BY findings_critical DESC;"
 
-sqlite3 /opt/collector/support/web-report/db/collector-results \
+sqlite3 /opt/collector/support/database/collector-results \
   "SELECT run_date, subdomains, webapp_consolidated, findings_critical FROM recon_runs WHERE domain='example.com' ORDER BY run_date DESC LIMIT 10;"
 ```
 
 ## Web UI
 
-Flask + HTMX read-only dashboard at `http://127.0.0.1:8000` — **on-demand only**, via `-ru|--report-up` (see [Dashboard control](#dashboard-control) for the full flag reference). It never starts automatically: a plain recon doesn't publish the port or touch the dashboard at all. Add `--report-up` to any recon invocation to bring it up afterward, in the same container — `collector-docker` figures out the port mapping for you (derived from `conf.d/operation.conf`, see below):
+Flask + HTMX read-only dashboard at `http://0.0.0.0:8001` by default — **on-demand only**, via `-ru|--report-up` (see [Dashboard control](#dashboard-control) for the full flag reference). It never starts automatically: a plain recon doesn't publish the port or touch the dashboard at all. Add `--report-up` to any recon invocation to bring it up afterward, in the same container — `collector-docker` figures out the port mapping for you (derived from `conf.d/operation.conf`, see below):
 
 ```bash
 collector-docker -d example.com --recon --webapp-discovery --webapp-short-detection --report-up
@@ -403,7 +414,7 @@ collector-docker -d example.com --recon --report-up
 collector-docker --shutdown            # stop when done
 ```
 
-`--report-up` names its container `collector-reconnaissance` (override with `COLLECTOR_CONTAINER_NAME=<name>`) and refuses to start when one is already running. Passed alone, it requires `collector-results` to exist in the `support/web-report/db/` directory — otherwise it aborts with a clear message rather than serving an empty dashboard.
+`--report-up` names its container `collector-reconnaissance` (override with `COLLECTOR_CONTAINER_NAME=<name>`) and refuses to start when one is already running. Passed alone, it requires `collector-results` to exist in the `support/database/` directory — otherwise it aborts with a clear message rather than serving an empty dashboard.
 
 Or set `cloudflare_tunnel="yes"` in `conf.d/operation.conf` for an ephemeral `https://*.trycloudflare.com` URL (only meaningful when `--report-up` is combined with a recon, since that's the only background-dashboard case; `--report-up` alone doesn't publish a tunnel).
 

@@ -1,0 +1,890 @@
+# TODO — roadmap & improvement backlog
+
+Lista única de trabalho pendente/concluído para o collector: pequenos ajustes
+pontuais na primeira parte, e um backlog maior e mais estruturado nas etapas
+seguintes (achados mal aproveitados, reconhecimento web, infraestrutura,
+dashboard). Cada item combina o *porquê* (o que falta e qual o ganho) com o
+*como* (estrutura de arquivo, assinatura de função, formato de dado, ponto de
+integração exato), já que a maioria segue os mesmos padrões já existentes no
+collector — nenhuma abstração nova é introduzida (sem classes, sem framework
+de plugin, sem config DSL). O collector é bash + um arquivo de pattern + uma
+rota Flask por feature, e cada item do backlog abaixo é só mais uma instância
+desse mesmo molde.
+
+Ao implementar um item, marque aqui com `~~strikethrough~~ **done — <nota
+curta>**`.
+
+---
+
+## Itens pontuais
+
+Improve the sources that uses API and put the "Fail" message when API don't get any result;</br>
+~~Improve the webapp_enum function to use ffuf to get file or directory;~~ **done — ffuf runs in parallel with gobuster/dirsearch inside webapp_enum().**</br>
+Improve crawler_js:</br>
+~~JS Desobfuscation~~ **done — beautify_js_files() + deobfuscate_js_files() (js_deobfuscator.py) reverse hex/unicode escapes, base64, Dean Edwards packer and javascript-obfuscator's string-array encoding before scan_js_secrets/scan_js_params run; scan_js_api() (js_api_extractor.py) reconstructs API calls into a text report, an OpenAPI 3.0 YAML and a Postman Collection v2.1.**
+
+* ~~sitemap~~ **done — sitemap_xml() expands sitemapindex/urlset recursively into sitemap_urls.txt.**
+
+webapp_params function;</br>
+nmap_scan function;</br>
+Improve the nuclei options in scans/nuclei.sh;</br>
+emails_recon function:</br>
+
+* ~~intelx~~ **done — phonebook target=2 lookup.**
+* ~~hunter.io~~ done
+* ~~lampary~~ done (lampyre)
+* ~~snov~~ done
+
+In the future use dnsrecon, gau, massdns, sublist3r and others tools to get more subdomains and others information.</br>
+
+https://synapsint.com/api.php
+https://github.com/Vyntral/god-eye
+
+---
+
+## Backlog estruturado
+
+Escopo: só o que fortalece as três áreas já existentes no collector —
+descoberta web, infraestrutura e o dashboard (web-report). Fora de escopo de
+propósito: agente de IA autônomo, upload para nuvem, Postgres/multi-user/JWT,
+auditor de APK/IPA/ADB, integração com plataformas de bug bounty, servidor
+MCP próprio como produto, OpenTelemetry — tudo isso é plataforma nova, não
+reforço do que já existe.
+
+Ordenado do mais simples ao mais complexo. Cada item é uma etapa isolada,
+pensada pra implementar e validar uma por vez (não é pra fazer tudo de uma
+vez).
+
+Convenções que todo item do backlog reaproveita (não repetidas em cada
+seção):
+- Toda função de scan lê globals já definidas no escopo do `collector` em
+  execução (`domain`, `report_dir`, `tmp_dir`, `log_execution_file`,
+  `yellow`/`red`/`reset`) — nenhuma passa isso por parâmetro extra, igual ao
+  padrão já usado em `functions/webapp_discovery.sh`/`scans/nuclei.sh`.
+- Toda saída de scan é um arquivo de texto plano em `${report_dir}/`,
+  formato TAB-separated quando tem múltiplas colunas (igual
+  `domains_takeover.txt`), uma entrada por linha. Nunca JSON/YAML de saída
+  intermediária — só na ingestão final (`llm_json.sh`) isso já é convertido.
+- Todo parâmetro configurável (timeouts, listas, thresholds) vai em
+  `conf.d/functions.conf`, nunca hardcoded no `.sh`, no mesmo estilo de
+  `nuclei_options`/`webapp_http_ports`.
+- Toda nova função é chamada a partir de `functions/domains_recon.sh`, no
+  mesmo ponto onde a função equivalente mais próxima já é chamada hoje —
+  nunca um novo hook/event system.
+- Toda exposição na dashboard é mais uma entrada em
+  `ARTIFACT_KINDS`/`RAW_FILES` (`support/web-report/app.py`, espelhada em
+  `support/mcp/collector-mcp.py`) — nunca uma rota Flask nova, a menos que o
+  dado não caiba no modelo "um arquivo de texto por run" (só 3.1/3.4
+  precisam de rota própria, e está marcado abaixo).
+
+### Etapa 0 — findings já existentes, mal aproveitados
+
+#### 0.1. ~~Ligar o `scans/takeover.sh` que já existe mas nunca é chamado~~ **done**
+
+`scans/takeover.sh` implementa `takeover_scan()` (detecção de subdomain
+takeover por CNAME/provider conhecido + confirmação ativa, com níveis
+STRONG/MEDIUM/WEAK, via `subjack`/`subzy`/templates de takeover do nuclei).
+`takeover.sh` foi adicionado à lista de scanners sourced em `collector`
+(linha ~79); `takeover_scan "${domain}"` é chamado em
+`functions/domains_recon.sh` logo depois de `infra_data`, dentro do bloco
+`recon_check=yes` (roda em todo `--recon`, sem flag própria, antes do
+`vhost_check` — que remove vhosts confirmados de
+`domains_without_resolution.txt`, escondendo-os do takeover se rodasse
+depois). Continua como append simples em `domains_takeover.txt` (formato
+original, sem coluna própria em `recon_runs` — ver Etapa 2.1 se isso vier a
+ser necessário).
+
+Dashboard + MCP: entrada `subdomains_takeover` em `ARTIFACT_KINDS`,
+espelhada em `support/web-report/app.py` e `support/mcp/collector-mcp.py`.
+Bundle LLM: `domains_takeover.txt` adicionado ao array `artifacts` de
+`functions/llm_prompt.sh::build_llm_prompt()`.
+
+#### 0.2. ~~Severidade do CNAME takeover não aparece nos findings da dashboard~~ **done**
+
+`/targets/<domain>/<run_id>/findings` fazia parse só de `nuclei_scan.result`
++ `nuclei_web_fuzzing.result`. `domains_takeover.txt` (STRONG→high,
+MEDIUM→medium, WEAK→info) agora é uma terceira fonte mesclada na rota
+`findings()` do `app.py` (`parse_takeover()`, mesmo shape de
+`parse_nuclei()`: template/proto/severity/url/extras/raw; linha malformada
+cai em severity="unknown" sem quebrar o parse), espelhada em
+`get_findings()` do `collector-mcp.py`. Mesma rota, zero mudança de
+template — `findings.html`/`_findings_table.html` já iteravam uma lista
+genérica de dicts com essas chaves.
+
+### Etapa 0.5 — ruleset de regex: secrets/params
+
+Hoje `support/runtime/patterns/secrets.txt` (27 linhas) + `params.txt` (46
+linhas) — 73 linhas totais — são tudo que `scan_js_secrets`/`scan_js_params`
+(`scans/js_scans.sh`) têm pra trabalhar. O formato de arquivo
+(`<label>|<ERE regex>`, lido por `scan_js_secrets`/`scan_js_params` via
+`collector_secrets_patterns`/`collector_params_patterns` em
+`conf.d/operation.conf`) já suporta receber muito mais linhas sem nenhuma
+mudança de código — é só volume e curadoria de padrão, não uma reescrita de
+scanner.
+
+#### 0.5.1. Importar um ruleset público de secret-detection (maior ganho, menor esforço)
+
+Rulesets públicos de secret-detection (TruffleHog, gitleaks, etc.) publicam
+suas regras como dados abertos (regex puro por detector, não código
+embutido). Escrever um script de conversão
+(`support/runtime/scripts/import_secret_rules.py` ou similar) que baixa/lê
+o ruleset público e emite no formato `<label>|<ERE regex>` já esperado por
+`secrets.txt`, filtrando pra ERE-compatível (sem lookahead/lookbehind, que
+`grep -E` não suporta — padrões PCRE-only precisam ser descartados ou
+simplificados):
+
+```python
+#!/usr/bin/env python3
+"""Fetch a public secret-detection ruleset and emit it in the
+<label>|<ERE regex> format secrets.txt already uses. Run manually,
+not during recon — this hits the network and is a curation step, not
+runtime behavior."""
+import re
+
+SOURCE_URL = "<ruleset público escolhido>"
+OUTPUT = "support/runtime/patterns/secrets-imported.txt"
+
+def is_ere_compatible(pattern: str) -> bool:
+    # Reject lookahead/behind, named groups, atomic groups — anything
+    # grep -E can't parse. Keep this list conservative: false negatives
+    # (dropping a usable pattern) are fine, false positives (keeping a
+    # pattern that breaks grep -E) are not.
+    return not re.search(r'\(\?[=!<]|\\K|\(\?P', pattern)
+
+def main():
+    raw = fetch(SOURCE_URL)
+    with open(OUTPUT, "w") as f:
+        f.write("# Auto-generated by import_secret_rules.py — do not hand-edit.\n")
+        f.write("# Re-run this script to refresh; manual additions belong in secrets.txt.\n")
+        for label, pattern in parse_rules(raw):
+            if is_ere_compatible(pattern):
+                f.write(f"{label}|{pattern}\n")
+
+if __name__ == "__main__":
+    main()
+```
+
+- Resultado entra como um arquivo **separado** (`secrets-imported.txt`), não
+  mesclado no `secrets.txt` manual — mantém o conjunto curado pequeno de
+  alta-confiança separado do import de volume, e dá pra regenerar sem
+  perder as adições manuais.
+- Ponto de integração — `conf.d/operation.conf` vira array em vez de path
+  único:
+  ```bash
+  # antes:
+  collector_secrets_patterns="${collector_path}/support/runtime/patterns/secrets.txt"
+  # depois:
+  collector_secrets_patterns=(
+      "${collector_path}/support/runtime/patterns/secrets.txt"
+      "${collector_path}/support/runtime/patterns/secrets-imported.txt"
+  )
+  ```
+  `scans/js_scans.sh`'s `scan_js_secrets()` hoje faz algo como `grep -Ef
+  "${collector_secrets_patterns}"` — vira um loop `for f in
+  "${collector_secrets_patterns[@]}"; do cat "$f"; done` concatenado antes
+  do grep (ou `grep -Ef <(cat "${collector_secrets_patterns[@]}")`), mudança
+  de 2-3 linhas, não um redesenho do scanner.
+- **Esforço: baixo-médio.** O trabalho real é o filtro ERE-compatível e
+  validar que nenhum padrão novo é patologicamente lento (catastrophic
+  backtracking em `grep -E` é possível mesmo em ERE).
+
+#### 0.5.2. Padrões de PII (não só secret técnico)
+
+Hoje não existe cobertura de PII (CPF/CNPJ, CEP, telefone, cartão de
+crédito) como "achado dentro de JS/arquivo exposto" — e-mail já é coberto
+indiretamente por `emails_recon`, mas nada mais. Criar
+`support/runtime/patterns/pii.txt` no mesmo formato, com foco inicial em
+documentos BR + padrões internacionais básicos (SSN, cartão de crédito):
+
+```
+# <label>|<ERE regex>
+CPF|[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2}
+CNPJ|[0-9]{2}\.[0-9]{3}\.[0-9]{3}/[0-9]{4}-[0-9]{2}
+CEP|[0-9]{5}-[0-9]{3}
+PHONE_BR|\([0-9]{2}\)[[:space:]]*9?[0-9]{4}-[0-9]{4}
+CREDIT_CARD|[0-9]{4}[[:space:]-]?[0-9]{4}[[:space:]-]?[0-9]{4}[[:space:]-]?[0-9]{4}
+SSN_US|[0-9]{3}-[0-9]{2}-[0-9]{4}
+```
+```bash
+# conf.d/operation.conf
+collector_secrets_patterns=(
+    "${collector_path}/support/runtime/patterns/secrets.txt"
+    "${collector_path}/support/runtime/patterns/secrets-imported.txt"
+    "${collector_path}/support/runtime/patterns/pii.txt"
+)
+```
+- Consumido pelo mesmo `scan_js_secrets` (ou uma função irmã
+  `scan_js_pii`, se quiser severidade/rótulo diferente de "secret" na
+  saída) sobre o mesmo corpus de JS já baixado — zero scanner novo, só mais
+  um arquivo de patterns.
+- **Esforço: baixo.** É curadoria de regex, puramente aditivo.
+
+#### 0.5.3. Risky content — padrões de risco além de secret/PII
+
+Sinais de risco mais genéricos (stack traces expostos, debug mode ligado,
+mensagens de erro verbosas de framework, paths internos revelados, etc.) não
+têm equivalente hoje fora do que `webapp_exposure_scan` (ver 1.1) cobriria
+por path fixo. Criar `support/runtime/patterns/risky.txt`: padrões de
+**conteúdo de resposta**, não de path — ex. `Whoops\e[A-Za-z]*Error`
+(Laravel debug), `Traceback \(most recent call last\)` (stack trace
+Python), `Warning: mysql_` (erro PHP/MySQL verboso), `<title>Index
+of /</title>` (listagem de diretório exposta), `DEBUG = True` /
+`APP_DEBUG=true` em corpo de resposta.
+
+Função nova (único item desta etapa que é scanner novo, não arquivo de
+pattern), no mesmo molde de `webapp_alive`:
+```bash
+webapp_risky_content_scan(){
+    local target="$1"
+    local urls_file="$2"
+    local url response_file
+    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Scanning response bodies for risky content patterns... "
+    [[ -s "${urls_file}" ]] || { echo "Fail!"; return 1; }
+    : > "${report_dir}/webapp_risky_content.txt"
+    while IFS= read -r url; do
+        response_file="$(mktemp -t collector_risky.XXXXXX)"
+        curl "${curl_options[@]}" -o "${response_file}" "${url}" 2>>"${log_execution_file}"
+        grep -EHof "${collector_risky_patterns}" "${response_file}" \
+            | sed "s|^|${url}\t|" >> "${report_dir}/webapp_risky_content.txt"
+        rm -f "${response_file}"
+    done < "${urls_file}"
+    echo "Done!"
+}
+```
+- Decisão de arquivo: colocar em `functions/webapp_discovery.sh` (não um
+  `.sh` novo) — reaproveita o loop de request que `webapp_alive` já
+  percorre, no mesmo arquivo, em vez de abrir uma segunda passada de
+  requests HTTP separada. Chamada em `domains_recon.sh` logo depois de
+  `webapp_alive`, mesma linha de raciocínio.
+- Esse scanner é diferente de `scan_js_secrets` (que só olha JS baixado) —
+  precisa rodar contra o **corpo de resposta HTTP de cada URL viva**.
+- **Esforço: médio.** Curadoria de regex é barata; o custo real é decidir
+  onde no pipeline existente plugar o grep sem duplicar requests HTTP que
+  já foram feitas.
+
+#### 0.5.4. Dashboard: achados de regex aparecem como sua própria categoria
+
+Depois de 0.5.1-0.5.3, `webapp_js_secrets`/`webapp_js_params` (já existem
+como `ARTIFACT_KINDS` no `app.py`) crescem de volume real pela primeira vez
+— vale separar visualmente "secret de alta confiança" (curado manual) de
+"achado de import" (volume, mais ruído) na própria tabela, e dar PII/risky-
+content suas próprias entradas em `ARTIFACT_KINDS`/rotas, no mesmo padrão
+dos kinds que já existem:
+```python
+"js_secrets_curated":  {"file": "webapp_js_secrets.txt",     "label": "JS secrets (curated)",  "hint": "comment"},
+"js_secrets_imported":  {"file": "webapp_js_secrets_imp.txt", "label": "JS secrets (imported)", "hint": "comment"},
+"pii":                  {"file": "webapp_pii.txt",            "label": "PII found in JS/pages", "hint": "comment"},
+"risky_content":        {"file": "webapp_risky_content.txt",  "label": "Risky response content","hint": "comment"},
+```
+Isso implica `scan_js_secrets` gravar em arquivos de saída separados por
+array-index (curado vs. importado vs. pii) em vez de um
+`webapp_js_secrets.txt` único — mudança pequena e local dentro da função
+existente, trocando um `>>` fixo por um `>>` que escolhe o arquivo de
+destino pelo índice do array de patterns que casou.
+- **Esforço: baixo.** Puramente trabalho de app.py + template, mesmo padrão
+  dos kinds já cadastrados — nenhuma rota nova de verdade, só mais entradas
+  no dict existente.
+
+### Etapa 1 — reconhecimento web: lacunas pontuais e autocontidas
+
+#### 1.1. Exposição de artefatos sensíveis (Swagger/OpenAPI/GraphQL, `.git`, Docker)
+
+O collector já tem `git_rebuild` (detecta `.git/config` exposto e faz dump)
+e já reconstrói OpenAPI a partir de JS (`js_api_extractor.py`) — mas não tem
+uma varredura **direta** por paths conhecidos de exposição: `/swagger.json`,
+`/swagger-ui/`, `/openapi.json`, `/graphql` (introspection ligada), `/.env`,
+`/docker-compose.yml`, `/Dockerfile`, `/.aws/credentials`, etc.
+
+```
+support/runtime/wordlists/exposure-paths.txt    (lista fixa, uma path por linha)
+functions/webapp_discovery.sh                   (nova função no arquivo existente)
+```
+```bash
+# support/runtime/wordlists/exposure-paths.txt
+/swagger.json
+/swagger-ui/
+/openapi.json
+/openapi.yaml
+/.env
+/docker-compose.yml
+/Dockerfile
+/.aws/credentials
+/graphql
+```
+```bash
+webapp_exposure_scan(){
+    local target="$1"
+    local alive_file="$2"          # domains_alive.txt — mesmo input de webapp_alive
+    local host path url status size
+    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Probing for exposed artifacts (Swagger/env/Docker/GraphQL)... "
+    [[ -s "${alive_file}" ]] || { echo "Fail!"; return 1; }
+    : > "${report_dir}/webapp_exposure.txt"
+    while IFS= read -r host; do
+        while IFS= read -r path; do
+            url="https://${host}${path}"
+            read -r status size <<< "$(curl "${curl_options_fast[@]}" -s -o /dev/null -w '%{http_code} %{size_download}' "${url}")"
+            [[ "${status}" == "200" ]] && echo -e "${url}\t${status}\t${size}" >> "${report_dir}/webapp_exposure.txt"
+        done < "${collector_exposure_paths}"
+    done < "${alive_file}"
+    echo "Done!"
+}
+
+graphql_introspection_check(){
+    # Separate function, not folded into the loop above: introspection
+    # needs a POST body, every other path in the list is a plain GET —
+    # keeping them apart avoids a conditional branch per-path inside
+    # the hot loop above.
+    local url="$1"
+    local introspection_query='{"query":"query{__schema{types{name}}}"}'
+    curl "${curl_options_fast[@]}" -s -X POST -H "Content-Type: application/json" \
+        -d "${introspection_query}" "${url}/graphql" | grep -q '"__schema"'
+}
+```
+`conf.d/functions.conf`:
+```bash
+collector_exposure_paths="${collector_path}/support/runtime/wordlists/exposure-paths.txt"
+```
+- Chamada em `domains_recon.sh`, mesmo ponto onde `webapp_alive` já roda
+  (precisa do mesmo `domains_alive.txt`).
+- GraphQL introspection: se `/graphql` responde 200 a uma query de
+  introspecção básica, marcar como achado de alta severidade (introspection
+  exposta facilita todo o resto).
+- Dashboard: `"exposure": {"file": "webapp_exposure.txt", "label": "Exposed artifacts", "hint": "url"}`.
+- **Esforço: baixo-médio.** É um loop de curl contra uma wordlist fixa de
+  paths, mesmo padrão que `robots_urls`/`vhost_probe` já usam.
+
+#### 1.2. Backup file discovery com múltiplas estratégias de nome
+
+O collector hoje depende só de wordlists estáticas passadas via `-ww`/`-s`.
+Adicionar um gerador de candidatos a partir do nome do domínio/app (variações
+regular, sem pontos, reverso, com sufixos comuns — ex.: `app.tar.gz`,
+`app_old.zip`, `app-backup.sql`) e alimentar isso no `webapp_enum`/
+`dirsearch` como uma wordlist gerada dinamicamente.
+
+```
+support/runtime/scripts/gen_backup_names.py     (script standalone, puro stdout)
+functions/webapp_enum.sh                        (ponto de chamada, mudança de 1 linha)
+```
+```python
+#!/usr/bin/env python3
+"""Emit plausible backup filenames for a given app/domain name to
+stdout, one per line. Called by webapp_enum.sh as a subprocess, piped
+into a temp wordlist that gets concatenated with the user's own -ww
+wordlist before gobuster/dirsearch/ffuf run. Pure function: no I/O
+besides stdout, easy to test standalone with `./gen_backup_names.py
+myapp`."""
+import sys
+
+EXTENSIONS = [".zip", ".tar.gz", ".sql", ".sql.gz", ".bak", ".old"]
+SUFFIXES = ["", "_old", "-backup", "_bak", "-prod", "_v1"]
+
+def variations(name: str):
+    stripped = name.replace(".", "").replace("-", "")
+    for base in {name, stripped, name[::-1]}:
+        for suffix in SUFFIXES:
+            for ext in EXTENSIONS:
+                yield f"{base}{suffix}{ext}"
+
+if __name__ == "__main__":
+    seen = set()
+    for v in variations(sys.argv[1]):
+        if v not in seen:
+            seen.add(v)
+            print(v)
+```
+`webapp_enum.sh`, antes da chamada a gobuster/dirsearch/ffuf:
+```bash
+local backup_wordlist
+backup_wordlist="$(mktemp -t collector_backup_names.XXXXXX)"
+python3 "${collector_backup_name_generator}" "${domain%%.*}" > "${backup_wordlist}"
+# webapp_wordlists já é um array consumido por gobuster/dirsearch/ffuf —
+# backup_wordlist entra como mais um elemento, zero mudança na chamada
+# dessas 3 ferramentas em si.
+webapp_wordlists+=("${backup_wordlist}")
+```
+- **Esforço: médio.** Lógica de geração de string é simples; o ponto de
+  atenção é não disparar uma wordlist gigante contra todo host (limitar a
+  geração a um conjunto pequeno e plausível, não produto cartesiano de
+  tudo).
+
+#### 1.3. Reflection scanning dedicado (parâmetros refletidos, candidatos a XSS)
+
+Hoje `scan_js_params`/`crawler_params` capturam parâmetros de URL/DOM, mas
+não testam se um valor é refletido na resposta (sinal clássico de candidato
+a XSS antes de rodar qualquer payload).
+
+```
+functions/webapp_crawler.sh      (função nova, mesmo arquivo de crawler_params)
+```
+```bash
+webapp_reflection_scan(){
+    local urls_file="$1"            # webapp_consolidated.txt (urls com query string)
+    local marker="c0llectorRFL$$"   # único por execução, evita falso-positivo entre runs
+    local url param probe_url response
+    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Testing reflected parameters... "
+    : > "${report_dir}/webapp_reflection_candidates.txt"
+    while IFS= read -r url; do
+        [[ "${url}" == *"?"* ]] || continue
+        # extrai cada nome de parâmetro da query string, testa um por vez
+        for param in $(echo "${url}" | grep -oP '(?<=[?&])[^=&]+' ); do
+            probe_url="$(echo "${url}" | sed "s/${param}=[^&]*/${param}=${marker}/")"
+            response="$(curl "${curl_options_fast[@]}" -s "${probe_url}")"
+            if [[ "${response}" == *"${marker}"* ]]; then
+                echo -e "${url}\t${param}\treflected_unencoded" >> "${report_dir}/webapp_reflection_candidates.txt"
+            fi
+        done
+    done < "${urls_file}"
+    echo "Done!"
+}
+```
+- Mesmo arquivo de `crawler_params` porque consome a mesma lista de
+  URLs-com-parâmetro que `crawler_params` já produz/usa — reaproveita o
+  `grep -oP` de extração de parâmetro que já existe ali em vez de duplicar
+  a lógica.
+- Injeta um marcador único inofensivo no parâmetro e verifica se ele volta
+  cru no HTML/JS da resposta. Não tenta explorar nem confirmar XSS de fato
+  — só sinaliza candidato pra triagem manual (igual ao approach hoje pra JS
+  secrets).
+- Dashboard: `"reflection": {"file": "webapp_reflection_candidates.txt", "label": "Reflected parameter candidates", "hint": "url"}`.
+- **Esforço: médio.** Precisa de cuidado para não gerar falso-positivo
+  (reflete mas é HTML-encoded corretamente = não é achado) e para limitar
+  taxa de requests.
+
+#### 1.4. Fuzzing com bypass de 403 como modo dedicado
+
+`webapp_enum` já roda gobuster/dirsearch/ffuf em paralelo, mas não tem um
+modo específico pra quando o path existe e retorna 403 (bypass via headers
+tipo `X-Forwarded-For: 127.0.0.1`, `X-Original-URL`, caminho com `..;/`,
+case-mangling).
+
+```
+support/runtime/wordlists/403-bypass-headers.txt   (técnica | header-ou-path)
+functions/webapp_enum.sh                            (pós-processamento, mesmo arquivo)
+```
+```bash
+# 403-bypass-headers.txt — formato "nome da técnica|header completo OU marcador de path"
+XFF_LOCALHOST|X-Forwarded-For: 127.0.0.1
+X_ORIGINAL_URL|X-Original-URL: {path}
+DOUBLE_SLASH|PATH_DOUBLE_SLASH
+SEMICOLON_BYPASS|PATH_SEMICOLON
+```
+```bash
+webapp_403_bypass_retry(){
+    # Recebe a mesma lista de "path -> 403" que gobuster/dirsearch/ffuf
+    # já produziram (filtrado do output deles por status), não dispara
+    # scan novo contra todo o site — só re-testa o que já deu 403.
+    local forbidden_file="$1"       # linha: url<TAB>403
+    local url technique header_or_marker result_status
+    : > "${report_dir}/webapp_403_bypass.txt"
+    while IFS=$'\t' read -r url _; do
+        while IFS='|' read -r technique header_or_marker; do
+            case "${header_or_marker}" in
+                PATH_DOUBLE_SLASH) result_status=$(curl "${curl_options_fast[@]}" -s -o /dev/null -w '%{http_code}' "${url//\///\/\/}") ;;
+                PATH_SEMICOLON)    result_status=$(curl "${curl_options_fast[@]}" -s -o /dev/null -w '%{http_code}' "${url};/") ;;
+                *)                 result_status=$(curl "${curl_options_fast[@]}" -s -o /dev/null -w '%{http_code}' -H "${header_or_marker/\{path\}/${url}}" "${url}") ;;
+            esac
+            [[ "${result_status}" == "200" ]] && echo -e "${url}\t${technique}\t${result_status}" >> "${report_dir}/webapp_403_bypass.txt"
+        done < "${collector_403_bypass_wordlist}"
+    done < "${forbidden_file}"
+}
+```
+- Adicionar um pós-processamento: toda linha 403 encontrada por
+  gobuster/dirsearch/ffuf alimenta uma segunda rodada curta só com esse
+  conjunto de bypass headers/paths. Chamado no fim de `webapp_enum()`,
+  filtrando o output já salvo por `grep '\s403$'` antes de passar pra
+  função acima — sem duplicar nenhuma enumeração.
+- **Esforço: médio.** Lista de técnicas de bypass é conhecida e pequena
+  (10-15 headers/variações de path); o trabalho real é no loop de re-teste
+  e dedup.
+
+### Etapa 2 — infraestrutura: dados que já existem e podem virar sinal melhor
+
+#### 2.1. Esquema do banco: granularidade por achado, não só contagem agregada (pré-requisito de boa parte da Etapa 3)
+
+Hoje `recon_runs` só guarda contadores (`findings_critical`, `findings_high`,
+...). Não existe uma tabela `findings` com uma linha por achado (template,
+severidade, url, run_id). Isso bloqueia qualquer filtro histórico tipo "esse
+CVE específico apareceu em quais runs/domínios" ou "quando esse finding
+crítico apareceu por primeira vez".
+
+```
+support/runtime/schema/collector-results.sql     (ALTER, não um .sql novo)
+functions/db_usage.sh                            (mesma função, novo bloco de INSERT)
+```
+Schema — adicionado ao arquivo existente, mesmo estilo das tabelas já lá:
+```sql
+CREATE TABLE IF NOT EXISTS findings (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    domain        TEXT    NOT NULL COLLATE NOCASE,
+    run_id        TEXT    NOT NULL,
+    source        TEXT    NOT NULL,   -- 'nuclei_scan.result' | 'domains_takeover.txt' | ...
+    template      TEXT,
+    severity      TEXT,
+    url           TEXT,
+    raw           TEXT,
+    first_seen_run_id TEXT,
+    ingested_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (domain, run_id) REFERENCES recon_runs(domain, run_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_findings_domain   ON findings(domain, severity);
+CREATE INDEX IF NOT EXISTS idx_findings_template ON findings(template);
+```
+`db_usage()` (bash) hoje monta um `recon_runs_stage` via `.import` de um CSV
+de uma linha — findings não cabe nesse padrão de "uma linha por run" porque
+são N linhas por run. Em vez de reusar o mesmo mecanismo de stage table, é
+mais simples (e mais fácil de ler depois) um loop puro de `sqlite3 ...
+"INSERT INTO findings (...) VALUES (...)"` por linha de finding, logo depois
+do bloco que já faz o `INSERT OR REPLACE` em `recon_runs`:
+```bash
+# dentro de db_usage(), depois do INSERT em recon_runs:
+if [[ -s "${report_dir}/scan/nuclei/nuclei_scan.result" ]]; then
+    while IFS= read -r raw_line; do
+        # parse_nuclei_line() — função pura nova, mesma regex que
+        # app.py's parse_nuclei() já usa, só que em bash/awk para
+        # rodar no lado da ingestão. Evita duplicar essa regex seria
+        # ideal, mas Python (app.py) e bash (db_usage.sh) não
+        # compartilham código hoje — aceitar a duplicação pequena
+        # (uma regex) é mais simples que introduzir um passo de
+        # subprocess Python dentro do pipeline bash só para isso.
+        parse_nuclei_line_and_insert "${domain}" "${run_id}" "nuclei_scan.result" "${raw_line}"
+    done < "${report_dir}/scan/nuclei/nuclei_scan.result"
+fi
+```
+- `db_usage()` passa a inserir uma linha por finding (nuclei + takeover, já
+  que 0.1/0.2 estão prontos), além de manter os contadores agregados em
+  `recon_runs` (não quebra o que já existe).
+- Isso é pré-requisito de várias melhorias de dashboard na Etapa 3.
+- **Nota de simplicidade**: aceitar que isso duplica a regex de parse do
+  nuclei entre `app.py` (Python) e `db_usage.sh` (bash) é uma escolha
+  deliberada — introduzir uma dependência cross-language só para não
+  repetir uma regex de 1 linha pesaria mais na manutenção do que a
+  duplicação em si.
+- **Esforço: médio.** Mudança de schema é simples (`CREATE TABLE IF NOT
+  EXISTS`), o cuidado é popular isso de forma idempotente, igual ao padrão
+  já usado pra `recon_runs` (INSERT OR REPLACE com comparação de conteúdo).
+
+#### 2.2. AS/Netblock enrichment mais explícito no relatório
+
+`infra.sh` já coleta AS/BGP e netblocks (`infra_as.txt`, `infra_blocks.txt`),
+mas isso não aparece resumido em lugar nenhum visível — só como artifact
+cru. Zero arquivo novo — só uma função helper em `functions/llm_prompt.sh`:
+```bash
+_llm_infra_summary(){
+    # Lê infra_as.txt/infra_blocks.txt (já existem em disco) e formata
+    # um parágrafo de 2-3 linhas. Chamada de dentro de build_llm_prompt(),
+    # concatenada no ponto onde o prompt já lista infra.
+    [[ -s "${report_dir}/infra_as.txt" ]] || return 0
+    echo "Hosted on: $(cut -f2 "${report_dir}/infra_as.txt" | sort -u | paste -sd, -)"
+    echo "Netblocks: $(cat "${report_dir}/infra_blocks.txt" | paste -sd, -)"
+}
+```
+- **Esforço: baixo.** É leitura + formatação de arquivos que já existem,
+  sem scan novo.
+
+#### 2.3. Nuclei por stack detectada
+
+O collector já tem `webapp_tech` (detecção de stack via headers/httpx) —
+falta usar esse resultado para selecionar automaticamente templates nuclei
+por tag/stack (ex.: se detectou WordPress, forçar `-tags wordpress` numa
+segunda chamada nuclei; se detectou um CMS específico, idem).
+
+```
+support/runtime/patterns/tech-to-nuclei-tag.txt     (mapa simples texto)
+scans/nuclei.sh                                      (segunda chamada condicional)
+```
+```
+# tech-to-nuclei-tag.txt — <substring do fingerprint em webapp_tech.txt>|<tag nuclei>
+WordPress|wordpress
+Joomla|joomla
+Drupal|drupal
+Jira|jira
+Confluence|confluence
+GitLab|gitlab
+```
+```bash
+# scans/nuclei.sh — depois da chamada principal de nuclei_scan():
+nuclei_scan_by_stack(){
+    local target="$1"
+    local tech_file="${report_dir}/webapp_tech.txt"
+    local fingerprint tag matched_hosts
+    [[ -s "${tech_file}" ]] || return 0
+    while IFS='|' read -r fingerprint tag; do
+        matched_hosts="$(grep -il "${fingerprint}" "${tech_file}" | true)"
+        [[ -n "${matched_hosts}" ]] || continue
+        echo "${matched_hosts}" | nuclei "${nuclei_options[@]}" -tags "${tag}" >> "${nuclei_scan_file}" 2>>"${log_execution_file}"
+    done < "${collector_tech_nuclei_map}"
+}
+```
+- Chamada logo após `nuclei_scan()` nos mesmos 2 pontos de
+  `domains_recon.sh` onde ela já é chamada hoje.
+- **Esforço: médio.** O nuclei já suporta `-tags`; o trabalho é o
+  mapeamento tech-detectada → tag, e decidir que subconjunto de hosts cada
+  passada cobre.
+
+#### 2.4. S3 bucket scanner (enumeração por permutação + teste de acesso)
+
+Lacuna real — collector não tem nada equivalente hoje. Dado um domínio/nome
+de app, gerar permutações plausíveis de nome de bucket S3
+(`<empresa>`, `<empresa>-backup`, `<empresa>-prod`, `<empresa>-assets`,
+etc.) e testar acesso público via `aws s3 ls s3://<nome> --no-sign-request`
+ou request HTTP direto ao endpoint S3 virtual-hosted.
+
+```
+scans/s3_bucket_scan.sh       (arquivo novo, mesmo padrão de scans/nuclei.sh)
+```
+```bash
+#!/bin/bash
+#############################################################
+# S3 bucket enumeration + public-access check               #
+# Exposes: s3_bucket_scan                                   #
+#############################################################
+s3_bucket_scan(){
+    local target="$1"
+    local base="${target%%.*}"
+    local suffix bucket status
+    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Probing S3 bucket name permutations... "
+    : > "${report_dir}/s3_buckets_found.txt"
+    for suffix in "${s3_bucket_suffixes[@]}"; do          # array, conf.d/functions.conf
+        bucket="${base}${suffix}"
+        status="$(curl -s -o /dev/null -w '%{http_code}' "https://${bucket}.s3.amazonaws.com")"
+        case "${status}" in
+            200) echo -e "${bucket}\tpublic-read" >> "${report_dir}/s3_buckets_found.txt" ;;
+            403) echo -e "${bucket}\texists-private" >> "${report_dir}/s3_buckets_found.txt" ;;
+            # 404 = não existe, não registra
+        esac
+    done
+    echo "Done!"
+}
+```
+`conf.d/functions.conf`:
+```bash
+s3_bucket_suffixes=("" "-backup" "-prod" "-assets" "-dev" "-staging")
+```
+- Sourced junto dos outros scanners em `collector` (`for scan in ...
+  s3_bucket_scan.sh`), chamado em `domains_recon.sh` no mesmo bloco de
+  infra (junto de `infra_data`).
+- **Esforço: médio-alto.** Cuidado: gerar permutações demais custa tempo e
+  pode soar como enumeração agressiva contra a infra da AWS — manter a
+  lista de sufixos/prefixos pequena e configurável via
+  `conf.d/functions.conf`.
+
+#### 2.5. Misconfiguration mapper para SaaS comuns (fingerprint HTTP)
+
+Fingerprints de resposta HTTP pra serviços SaaS mal configurados (workspace
+Slack aberto, instância Jira sem auth, etc.) — mesma estrutura de 1.1
+(`webapp_exposure_scan`), reaproveitando literalmente a mesma função — só
+troca o arquivo de input:
+```
+support/runtime/patterns/saas-fingerprints.txt     (path|regex-de-resposta|serviço|severidade)
+```
+```
+/.well-known/security.txt|||info
+api.slack.com/apps|Open Workspace|Slack|medium
+/secure/Dashboard.jspa|Log in - Jira|Jira (unauthenticated)|high
+```
+- Reusa `webapp_exposure_scan` passando um segundo wordlist de paths + grep
+  de assinatura no corpo da resposta (em vez de só checar status 200) —
+  mesma função, parametrizada por qual arquivo de definição ela recebe, não
+  uma função irmã nova.
+- **Esforço: médio-alto.** O scanner em si é simples; o trabalho real é
+  curar o fingerprint set (comece pequeno: 10-15 serviços mais comuns,
+  cresça depois).
+
+### Etapa 3 — dashboard: do incremental ao estrutural
+
+#### 3.1. Página de findings consolidada por achado histórico (ROTA NOVA, depende de 2.1)
+
+Com a tabela `findings` da Etapa 2.1, criar `/findings` (sem domain/run_id
+na rota) — visão cross-target: "todos os achados críticos/high de todos os
+domínios, mais recentes primeiro", com filtro por severidade/domínio/fonte.
+Hoje só existe findings por run isolado (`/targets/<domain>/<run_id>/findings`).
+
+```python
+# app.py — nova rota, mas reaproveita a MESMA query shape de findings() hoje,
+# só sem o filtro domain+run_id. Depende de 2.1 (tabela findings) existir —
+# sem isso teria que reabrir todo arquivo de report_dir de todo run, lento.
+@app.route("/findings")
+def findings_global():
+    sev_filter = set(s.lower() for s in request.args.getlist("severity") if s)
+    domain_filter = request.args.get("domain", "").strip()
+    where = []
+    params = []
+    if sev_filter:
+        where.append(f"severity IN ({','.join('?' * len(sev_filter))})")
+        params.extend(sev_filter)
+    if domain_filter:
+        where.append("domain LIKE ? COLLATE NOCASE")
+        params.append(f"%{domain_filter}%")
+    where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+    rows = query(f"SELECT * FROM findings {where_sql} ORDER BY ingested_at DESC LIMIT 200", tuple(params))
+    return render_template("findings_global.html", findings=rows, sev_filter=sev_filter, domain=domain_filter)
+```
+- `findings_global.html` — cópia estrutural de `findings.html` sem a seção
+  de header "run X de domain Y" (não um template do zero, um fork pequeno
+  do existente).
+- **Esforço: baixo**, depois que 2.1 existe — é basicamente a mesma
+  query/template de `findings()`, só sem o filtro de domain+run_id fixo.
+
+#### 3.2. Gráfico de tendência cross-target na home
+
+`index.html` já tem KPIs agregados (soma de todos os targets) e
+`target.html` já tem gráfico de tendência por domínio único (Chart.js, já
+carregado). Falta o gráfico equivalente agregando todos os domínios na home
+— "total de findings críticos ao longo do tempo, todos os alvos somados por
+data de run".
+
+Zero rota nova — `index()` já existente ganha mais uma query, `index.html`
+ganha mais um `<canvas>` + bloco `<script>` Chart.js (copiado do que
+`target.html` já tem, trocando a query de "um domínio" por "SUM agrupado por
+run_date"):
+```python
+# dentro de index(), ao lado do cálculo de totals/rows já existente:
+trend_rows = query("""
+    SELECT run_date,
+           SUM(findings_critical) AS findings_critical,
+           SUM(findings_high)     AS findings_high
+    FROM recon_runs GROUP BY run_date ORDER BY run_date
+""")
+```
+- Reusa exatamente a mesma infraestrutura de `chart` dict que
+  `target_detail()` já monta, só trocando a query de "runs de um domínio"
+  para "soma por `run_date` de todos os domínios".
+- **Esforço: baixo.** Front-end já existe (Chart.js carregado em
+  `base.html`), é só nova query + novo bloco no template.
+
+#### 3.3. Exportar relatório em HTML standalone por run
+
+Hoje o único jeito de levar um resultado para fora do dashboard é copiar
+`llm-prompt.txt`/`collector-report-<target>.json` manualmente. Adicionar uma
+rota `/targets/<domain>/<run_id>/export` que gera um HTML standalone (sem
+dependência de servidor rodando) com o resumo do run — KPIs, findings, lista
+de subdomínios — pronto pra anexar num relatório de pentest.
+
+```python
+# app.py
+@app.route("/targets/<domain>/<run_id>/export")
+def export_run(domain: str, run_id: str):
+    run = _get_run_or_404(domain, run_id)
+    # reaproveita os MESMOS dicts que target_detail()/findings() já montam —
+    # não uma nova leitura de dados, só um template de saída diferente.
+    html = render_template("export_standalone.html", run=run, findings=..., subdomains=...)
+    return Response(html, mimetype="text/html",
+                     headers={"Content-Disposition": f"attachment; filename={domain}-{run_id}.html"})
+```
+- `export_standalone.html` — mesmo conteúdo de `target.html` +
+  `findings.html` combinados, mas com CSS inline (`<style>` no próprio
+  arquivo, sem `<script src="tailwindcdn">`) e sem nenhum atributo `hx-*` —
+  é a única diferença estrutural: mesmos dados, apresentação sem
+  dependência de rede/JS externo.
+- **Esforço: médio.** Trabalho é majoritariamente de template (versão
+  "imprimível" dos templates existentes), não lógica nova de dados.
+
+#### 3.4. Busca global (subdomínio, URL, secret, IP) cross-target (ROTA NOVA)
+
+Hoje toda busca é escopada a um artifact kind de um run específico (`?q=`
+em `/targets/<domain>/<run_id>/<kind>`). Não existe um jeito de perguntar
+"em qual target/run esse IP ou esse subdomínio apareceu" sem abrir run por
+run manualmente.
+
+Versão simples (grep on-demand), sem schema novo:
+```python
+@app.route("/search")
+def search():
+    q = request.args.get("q", "").strip()
+    if not q:
+        return render_template("search.html", results=[], q=q)
+    results = []
+    for run in query("SELECT domain, run_id, report_dir FROM latest_run"):
+        base = safe_report_path(run["report_dir"])
+        for txt_file in base.glob("*.txt"):
+            for line_no, line in enumerate(txt_file.read_text(errors="replace").splitlines(), 1):
+                if q.lower() in line.lower():
+                    results.append({"domain": run["domain"], "run_id": run["run_id"],
+                                     "file": txt_file.name, "line_no": line_no, "line": line})
+    return render_template("search.html", results=results[:200], q=q)
+```
+- Opção robusta (só se a versão grep começar a doer em runtime — não
+  implementar antes de precisar): usar o FTS5 que o schema já habilita via
+  `PRAGMA` (`support/runtime/schema/collector-results.sql` já comenta "FTS5
+  already shipped") mas nunca usa — criar uma tabela virtual FTS5 populada
+  a partir dos artifacts de texto na ingestão, mesmo padrão de "um INSERT
+  por linha relevante" de 2.1.
+- **Esforço: médio (grep on-demand) a alto (FTS5 indexado).** Comece pela
+  versão grep on-demand; só migre pra FTS5 se a base de runs crescer o
+  bastante pra doer.
+
+#### 3.5. Monitoramento contínuo nativo (daemon), não só diff por execução agendada (item mais caro — único que toca o script `collector` principal)
+
+Hoje `diff_artifacts` + `notify` já avisam sobre mudança — mas só quando
+alguém (cron/systemd externo) decide rodar o collector de novo. Um modo
+`--watch` que, dentro do próprio container de `--report-up`, dispara reconas
+periódicas (intervalo configurável) para os domínios já conhecidos em
+`targets`, sem precisar que o operador reinvoque `collector-docker` a cada
+ciclo.
+
+Pré-requisito: persistir a linha de comando usada por target.
+```sql
+-- ALTER TABLE targets ADD COLUMN last_command TEXT;
+```
+```bash
+# functions/db_usage.sh, no bloco que já faz INSERT OR IGNORE INTO targets:
+sqlite3 "${db}" "UPDATE targets SET last_command = '${collector_command_line//\'/\'\'}' WHERE domain = '${target_safe}';"
+```
+Loop de watch — função nova, irmã de `_collector_hold_for_dashboard` (mesmo
+arquivo, `collector`), só roda se um novo flag `--watch` (com intervalo via
+`conf.d/operation.conf`, `watch_interval_hours`) for passado junto de
+`--report-up`:
+```bash
+_collector_watch_loop(){
+    [[ "${watch_check:-}" == "yes" ]] || return 0
+    local interval_seconds=$(( ${watch_interval_hours:-24} * 3600 ))
+    while kill -0 "$(cat "$(web_report_pidfile)")" 2>/dev/null; do
+        sleep "${interval_seconds}" &
+        wait $!                      # mesmo padrão de polling interruptível já usado em _collector_hold_for_dashboard
+        sqlite3 "${collector_db}" "SELECT domain, last_command FROM targets" | while IFS='|' read -r d cmd; do
+            eval "${cmd}"             # re-executa exatamente a invocação original
+        done
+    done
+}
+```
+- Não é só "rodar de novo" — precisa lidar com lock por target, overlap
+  entre ciclos, e not spamming notify a cada ciclo sem mudança real (o que
+  `diff_artifacts` já resolve, então reaproveita).
+- **Nota de simplicidade**: `eval` sobre uma string de comando persistida é
+  a parte mais arriscada deste item — funciona porque
+  `collector_command_line` já é só os argumentos do próprio `collector`,
+  nunca input de rede, mas é o único ponto de todo este plano onde uma
+  leitura mais cuidadosa (ou um parser de args em vez de `eval`) vale o
+  esforço extra antes de implementar de verdade.
+- **Esforço: alto.**
+
+### Resumo: arquivos novos vs. arquivos só editados
+
+| Tipo | Itens |
+|---|---|
+| **Zero arquivo novo** (só edita existente) | 0.1, 0.2, 2.2, 3.1*, 3.2, 3.3, 3.4* |
+| **1 arquivo de dados novo** (pattern/wordlist/mapa, sem lógica) | 0.5.2, 1.1 (wordlist), 1.4 (wordlist), 2.3 (mapa), 2.5 (fingerprints) |
+| **1 script novo, função pura sem estado** | 0.5.1, 1.2 |
+| **1 função nova num `.sh` existente** | 0.5.3, 1.1, 1.3, 2.2 |
+| **1 arquivo `.sh` novo** (scanner standalone) | 2.4 |
+| **Schema + função de ingestão** | 2.1 |
+| **Toca o script `collector` principal** | 3.5 (único) |
+
+\* 3.1 e 3.4 precisam de rota Flask nova — são os únicos dois itens de todo o
+plano onde "mais uma entrada em `ARTIFACT_KINDS`" não é suficiente, porque o
+dado é cross-target, não por-run.
+
+A leitura dessa tabela é o argumento prático de ordem: comece pela primeira
+linha (zero risco de arquitetura, só lógica local) antes de qualquer coisa
+que precise de arquivo novo — e só chegue em 2.1/3.5 depois do resto, porque
+são os dois únicos itens que tocam, respectivamente, o schema do banco e o
+script principal.
+
+Cada etapa é independente das outras dentro do mesmo número (ex.: 1.1 não
+depende de 1.2), mas a Etapa 3 depende em parte da 2.1 (schema de findings)
+e a 0.1/0.2 são pré-requisito direto da 2.1 (mais fontes de achado pra
+popular a tabela nova). A Etapa 0.5 (regex) é independente de tudo o resto —
+só precisa que `scan_js_secrets`/`scan_js_params` já existam, o que já é o
+caso hoje. Ordem sugerida de ataque: **0.5.1 → 2.1 → (qualquer coisa da
+Etapa 0.5, 1 e 2 em paralelo) → 3.1/3.2 → o resto da Etapa 3 conforme a
+necessidade real aparecer**.

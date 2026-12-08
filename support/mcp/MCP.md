@@ -94,21 +94,22 @@ through as a literal string, unresolved — don't introduce one.
 
 | Variable | conf.d/operation.conf | Default | Meaning |
 |----------|------------------------|---------|---------|
-| `COLLECTOR_DB` | *(rebuilt from `web_report_dir` + `collector_db_name`, both literals)* | `${collector_path}/support/web-report/db/collector-results` | Path to the SQLite results DB, opened `mode=ro`. |
+| `COLLECTOR_DB` | *(rebuilt from `collector_db_name`, a literal)* | `${collector_path}/support/database/collector-results` | Path to the SQLite results DB, opened `mode=ro`. Shared by this server and the web-report dashboard — a sibling of both under `support/`, owned by neither. |
 | `COLLECTOR_OUTPUT_DIR` | `collector_mcp_output_dir` | `${collector_path}/outputs` | Host-side path corresponding to the container's `outputs/` — i.e. the same directory `collector-docker`'s `OUTPUTS_DIR` bind-mounts from. Ships as `"${collector_path}/outputs"` — correct out of the box for any checkout; only change it if `OUTPUTS_DIR` points somewhere else. |
 | `COLLECTOR_CONTAINER_OUTPUT_DIR` | `output_dir` *(reused directly)* | `/opt/collector/outputs` | The container-side prefix stored in `report_dir` — this is `operation.conf`'s own `output_dir`, the exact value collector itself writes to the DB. Only set the env var if `operation.conf` genuinely isn't reachable from wherever this server runs. |
 | `COLLECTOR_MCP_TRANSPORT` | `collector_mcp_transport` | `stdio` | `stdio` (local subprocess) or `streamable-http` (plain HTTP server — see the dedicated section and its security warning below). Ships as `streamable-http` so `-mu|--mcp-up` works out of the box; set back to `stdio` if you only ever launch this script directly from an MCP client. |
 | `COLLECTOR_MCP_CONTAINER_ADDRESS` | `collector_mcp_container_address` | `0.0.0.0` | The actual bind address `FastMCP(host=...)` uses, only relevant for `streamable-http`. Same split as `app.py`'s `WEB_REPORT_CONTAINER_ADDRESS`: this is the CONTAINER-internal address — `functions/mcp_server.sh` (the `-mu|--mcp-up`/`-sd|--shutdown` lifecycle) reads `collector_mcp_container_address` from `conf.d/operation.conf` and exports it for you, ships at `0.0.0.0` so `-mu` works out of the box through `docker run -p`; `127.0.0.1` here is unreachable through `-p` no matter how correctly the port is published. |
-| `COLLECTOR_MCP_HOST` | `collector_mcp_host` | `127.0.0.1` | The operator-facing address — what you type into your client, and what `collector-docker` publishes `-mu|--mcp-up` on (the `-p` flag's host-side half). Deliberately **not** the bind address above, same reason `web_report_host_address` isn't `web_report_container_address`. |
-| `COLLECTOR_MCP_PORT` | `collector_mcp_port` | `8010` | Bind port, only used when the transport is `streamable-http`. **Must not collide with `web_report_container_port`/`web_report_host_port`** — see the next section. |
+| `COLLECTOR_MCP_CONTAINER_PORT` | `collector_mcp_container_port` | `8010` | The actual bind port `FastMCP(port=...)` uses, only relevant for `streamable-http`. Same split as `app.py`'s `WEB_REPORT_CONTAINER_PORT`: this is the CONTAINER-internal port. **Must not collide with `web_report_container_port`/`web_report_host_port`** — see the next section. |
+| — | `collector_mcp_host_address` | `0.0.0.0` | The operator-facing address — what you type into your client, and what `collector-docker` publishes `-mu|--mcp-up` on (the `-p` flag's host-side half). Deliberately **not** the bind address above, same reason `web_report_host_address` isn't `web_report_container_address`. Read by `functions/mcp_server.sh`/`collector-docker` only — `collector-mcp.py` itself never reads this one directly (same split as `web_report_host_address` vs. `WEB_REPORT_CONTAINER_ADDRESS` in `app.py`). Set it to `127.0.0.1` to restrict it to the machine running collector — see the security warning below before leaving it published. |
+| — | `collector_mcp_host_port` | `8010` (same as `collector_mcp_container_port`) | The port published on the host side of `-p`, i.e. what you actually connect to. Defaults to `collector_mcp_container_port` so changing one alone keeps both in sync; set it only if the externally-published port needs to differ from the container-internal one — same container-vs-host-port split as `web_report_host_port`/`web_report_container_port`. Read by `functions/mcp_server.sh`/`collector-docker` only, never by `collector-mcp.py` itself. |
 
 `COLLECTOR_DB`'s conf-file path is special: `operation.conf`'s own
-`collector_db` variable is itself `${collector_path}/${web_report_dir}/db/${collector_db_name}`
-— `${web_report_dir}` isn't handled by the `${collector_path}`
-substitution above, so this one expression as a whole still can't be
-read directly. `web_report_dir` and `collector_db_name` are plain
-literals on their own though, so `COLLECTOR_DB`'s default is rebuilt
-from those two directly instead of trying to read `collector_db`
+`collector_db` variable is itself `${collector_path}/support/database/${collector_db_name}`
+— this one expression as a whole still can't be read directly, since
+only the `${collector_path}` part of it gets substituted above.
+`collector_db_name` is a plain literal on its own though, so
+`COLLECTOR_DB`'s default is rebuilt from `REPO_ROOT`/`support/database`
+plus that literal directly, instead of trying to read `collector_db`
 itself.
 
 The hardcoded fallbacks (used only when `conf.d/operation.conf` itself
@@ -120,24 +121,25 @@ one-level-up resolution.
 
 If you're running this checkout exactly as documented in the main
 [README](../../README.md) (`collector-docker` with its default
-`OUTPUTS_DIR`/`WEB_REPORT_DB_DIR`), the defaults above already point at
+`OUTPUTS_DIR`/`DATABASE_DIR`), the defaults above already point at
 the right place — **no configuration is required**, just point your
 MCP client at the script (see below).
 
 ### Port conflict with the web-report dashboard
 
-`collector_mcp_port` (default `8010`) is deliberately **not**
+`collector_mcp_container_port` (default `8010`) is deliberately **not**
 `web_report_container_port`/`web_report_host_port` (`8000`/`8001` by
 default) — the dashboard and this server are two independent
 processes that can both be running at the same time (neither depends
 on the other being up), so they need two different ports. If
-`collector_mcp_port` (or `COLLECTOR_MCP_PORT`) is ever set to the same
-value as either web-report port, **the server refuses to start** over
-the HTTP transport with a clear error naming both conflicting values —
-rather than silently failing to bind, or binding and quietly stealing
-traffic from whichever process started second. This check only runs
-for `streamable-http`; `stdio` never binds a port, so it's unaffected
-no matter what `collector_mcp_port` is set to.
+`collector_mcp_container_port` (or `COLLECTOR_MCP_CONTAINER_PORT`) is
+ever set to the same value as either web-report port, **the server
+refuses to start** over the HTTP transport with a clear error naming
+both conflicting values — rather than silently failing to bind, or
+binding and quietly stealing traffic from whichever process started
+second. This check only runs for `streamable-http`; `stdio` never
+binds a port, so it's unaffected no matter what
+`collector_mcp_container_port` is set to.
 
 ## Running it as a managed service via `collector --mcp-up`/`--shutdown`
 
@@ -259,7 +261,7 @@ Setting `COLLECTOR_MCP_TRANSPORT=streamable-http` turns this script
 into an HTTP server that answers MCP tool calls — including
 `get_artifact`/`get_findings`, which return subdomains, emails, and
 extracted JS secrets. **This server ships with no authentication over
-HTTP.** Anyone who can reach `COLLECTOR_MCP_CONTAINER_ADDRESS:COLLECTOR_MCP_PORT`
+HTTP.** Anyone who can reach `COLLECTOR_MCP_CONTAINER_ADDRESS:COLLECTOR_MCP_CONTAINER_PORT`
 can call every tool with no login, no token, nothing. This is
 deliberately minimal — the SDK's `FastMCP` supports OAuth
 (`auth=`/`token_verifier=` in its constructor), but wiring that up is
@@ -270,6 +272,12 @@ Concretely:
 
 - **Don't** set `COLLECTOR_MCP_CONTAINER_ADDRESS=0.0.0.0` (or any
   routable address) on a machine reachable from the public internet.
+- **`collector_mcp_host_address` also defaults to `0.0.0.0`** (same
+  default as `web_report_host_address`) — via
+  `collector-docker -mu|--mcp-up`, that publishes the MCP port on
+  every interface of the HOST machine, not just localhost. Set it to
+  `127.0.0.1` in `conf.d/operation.conf` if the host itself is
+  reachable from a network you don't trust.
 - **Do** keep it on a private/VPN network you trust, and firewall the
   port to only the specific client machine(s) that need it.
 - If you need this reachable from somewhere less trusted, prefer the
@@ -307,8 +315,9 @@ Either set it permanently in `conf.d/operation.conf`:
 # conf.d/operation.conf
 collector_mcp_transport="streamable-http"
 collector_mcp_container_address="0.0.0.0"   # the actual bind address
-collector_mcp_host="<that machine's LAN/public IP>"   # what you'll type into the client
-collector_mcp_port="8010"   # keep this different from web_report_container_port/web_report_host_port
+collector_mcp_container_port="8010"         # the actual bind port — keep this different from web_report_container_port/web_report_host_port
+collector_mcp_host_address="<that machine's LAN/public IP>"   # what you'll type into the client
+collector_mcp_host_port="8010"              # defaults to collector_mcp_container_port; set only if the published port needs to differ
 ```
 
 or override it for one invocation via the environment, without
@@ -318,7 +327,7 @@ touching the conf file:
 cd support/mcp
 COLLECTOR_MCP_TRANSPORT=streamable-http \
 COLLECTOR_MCP_CONTAINER_ADDRESS=0.0.0.0 \
-COLLECTOR_MCP_PORT=8010 \
+COLLECTOR_MCP_CONTAINER_PORT=8010 \
 python3 collector-mcp.py
 ```
 
@@ -396,7 +405,7 @@ Everything below was run against this server (SDK version
 ```bash
 cd support/mcp
 MCP_PORT=8011   # anything free and != web_report_container_port/web_report_host_port
-COLLECTOR_MCP_TRANSPORT=streamable-http COLLECTOR_MCP_CONTAINER_ADDRESS=127.0.0.1 COLLECTOR_MCP_PORT=$MCP_PORT \
+COLLECTOR_MCP_TRANSPORT=streamable-http COLLECTOR_MCP_CONTAINER_ADDRESS=127.0.0.1 COLLECTOR_MCP_CONTAINER_PORT=$MCP_PORT \
 python3 collector-mcp.py &
 ```
 
@@ -404,7 +413,7 @@ python3 collector-mcp.py &
 this SAME machine, no Docker `-p` in between — `COLLECTOR_MCP_CONTAINER_ADDRESS`
 is the actual bind address; see [Configuration](#configuration) above
 for why that's a different variable from the operator-facing
-`COLLECTOR_MCP_HOST`/`collector_mcp_host`.)
+`collector_mcp_host_address`.)
 
 ### The protocol shape you'll actually see
 
@@ -493,7 +502,7 @@ curl -s -X POST "http://127.0.0.1:${MCP_PORT}/mcp" \
 The JSON-RPC `result` looks like:
 
 ```json
-{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"{\n  \"ok\": true,\n  \"targets\": 3,\n  \"db\": \"/path/to/collector/support/web-report/db/collector-results\",\n  \"output_dir\": \"/path/to/collector/outputs\"\n}"}],"isError":false}}
+{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"{\n  \"ok\": true,\n  \"targets\": 3,\n  \"db\": \"/path/to/collector/support/database/collector-results\",\n  \"output_dir\": \"/path/to/collector/outputs\"\n}"}],"isError":false}}
 ```
 
 Two layers to read here, and this is the part that trips people up:
@@ -517,8 +526,8 @@ the `event:`/`data:` SSE framing) to get at `ok`/`targets`/`db`/
   like `collector-mcp: port 8000 collides with the web-report
   dashboard (web_report_container_port=8000,
   web_report_host_port=8001 in conf.d/operation.conf)...` — you picked
-  a `collector_mcp_port`/`COLLECTOR_MCP_PORT` that matches the
-  dashboard's port. This is `sys.exit()`, not a crash; there's no HTTP
+  a `collector_mcp_container_port`/`COLLECTOR_MCP_CONTAINER_PORT` that
+  matches the dashboard's port. This is `sys.exit()`, not a crash; there's no HTTP
   response to curl at all, because the port is never bound. Pick a
   different port.
 - **Calling a tool that doesn't exist** does *not* produce an HTTP

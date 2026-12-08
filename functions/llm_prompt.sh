@@ -47,6 +47,7 @@ build_llm_prompt(){
         "domains_alive.txt"
         "domains_without_resolution.txt"
         "domains_excluded.txt"
+        "domains_takeover.txt"
         "domains_aliases.txt"
         "domains_thirdpart.txt"
         "domains_infrastructure.txt"

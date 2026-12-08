@@ -21,9 +21,9 @@
 # gunicorn is still serving.
 start_cloudflare_tunnel(){
     local local_port="$1"
-    local cf_pidfile="${cloudflare_tunnel_pidfile:-${output_dir}/${cloudflare_tunnel_pidfile_name:-.cloudflared.pid}}"
-    local cf_logfile="${cloudflare_tunnel_logfile:-${output_dir}/${cloudflare_tunnel_logfile_name:-.cloudflared.log}}"
-    local cf_timeout="${cloudflare_tunnel_url_timeout:-30}"
+    local cf_pidfile="${cloudflare_tunnel_pidfile:-${output_dir}/${cloudflare_tunnel_pidfile_name}}"
+    local cf_logfile="${cloudflare_tunnel_logfile:-${output_dir}/${cloudflare_tunnel_logfile_name}}"
+    local cf_timeout="${cloudflare_tunnel_url_timeout}"
 
     if ! command -v cloudflared >/dev/null 2>&1; then
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} start_cloudflare_tunnel: cloudflared binary not found in PATH, skipping (install it or set cloudflare_tunnel=\"no\")."
