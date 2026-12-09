@@ -71,3 +71,32 @@ JOIN (
     FROM recon_runs
     GROUP BY domain
 ) m ON m.domain = r.domain AND (r.run_date || '|' || r.run_id) = m.k;
+
+-- One row per individual finding (nuclei, subdomain takeover, SaaS
+-- misconfig, GraphQL introspection, ...), unlike recon_runs' aggregate
+-- findings_critical/findings_high/... counters. Lets a reader ask
+-- "which runs/domains did this specific template/CVE show up in" or
+-- "when did this finding first appear" without re-parsing every run's
+-- raw artifact files. source names the artifact file the row came from
+-- (e.g. 'nuclei_scan.result', 'domains_takeover.txt') — the same value
+-- app.py's findings() route already stamps into each parsed dict.
+-- first_seen_run_id is populated at ingestion time by db_usage.sh,
+-- carried forward from any earlier row sharing the same
+-- (domain, template, url) identity, so it tracks first appearance
+-- across runs rather than just restating the current run_id.
+CREATE TABLE IF NOT EXISTS findings (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    domain        TEXT    NOT NULL COLLATE NOCASE,
+    run_id        TEXT    NOT NULL,
+    source        TEXT    NOT NULL,   -- 'nuclei_scan.result' | 'domains_takeover.txt' | 'webapp_saas_misconfig.txt' | 'webapp_graphql_introspection.txt'
+    template      TEXT,
+    severity      TEXT,
+    url           TEXT,
+    raw           TEXT,
+    first_seen_run_id TEXT,
+    ingested_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (domain, run_id) REFERENCES recon_runs(domain, run_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_findings_domain   ON findings(domain, severity);
+CREATE INDEX IF NOT EXISTS idx_findings_template ON findings(template);

@@ -673,7 +673,7 @@ si precisa de zero mudança.
 
 ### Etapa 2 — infraestrutura: dados que já existem e podem virar sinal melhor
 
-#### 2.1. Esquema do banco: granularidade por achado, não só contagem agregada (pré-requisito de boa parte da Etapa 3)
+#### 2.1. ~~Esquema do banco: granularidade por achado, não só contagem agregada (pré-requisito de boa parte da Etapa 3)~~ **done — tabela `findings` nova em `collector-results.sql` (CREATE TABLE IF NOT EXISTS, cobre DB novo e existente sem migração extra). `ingest_findings()` em `functions/db_usage.sh` popula uma linha por achado das 4 fontes reais já existentes (nuclei_scan.result, nuclei_web_fuzzing.result, domains_takeover.txt, webapp_saas_misconfig.txt, webapp_graphql_introspection.txt — TODO.md original só previa nuclei+takeover; saas-misconfig/graphql-introspection já existiam por 2.5/2.6/1.1 quando este item foi implementado), com parser bash/awk próprio por fonte espelhando (não compartilhando código com) os parsers Python já existentes em `app.py`. Idempotente por `(domain, run_id, source)` via DELETE antes do INSERT — re-ingerir o mesmo run_id não duplica linha. `first_seen_run_id` carrega o run_id mais antigo entre linhas com o mesmo `(domain, template, url)`, não só repete o run atual — testado de ponta a ponta com dados sintéticos das 4 fontes, confirmando parsing correto, idempotência e o carry-forward do first_seen_run_id entre dois runs.**
 
 Hoje `recon_runs` só guarda contadores (`findings_critical`, `findings_high`,
 ...). Não existe uma tabela `findings` com uma linha por achado (template,

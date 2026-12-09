@@ -1,7 +1,8 @@
 #!/bin/bash
 #############################################################
 #                                                           #
-# SQLite ingestion of per-run history rows.                 #
+# SQLite ingestion of per-run history rows + per-finding     #
+# detail rows.                                              #
 #                                                           #
 # The recon flow appends a row to ${target}_history.csv     #
 # (inside this run's report/ dir) at the end of each run;   #
@@ -14,6 +15,187 @@
 #   * db_usage                                              #
 #                                                           #
 #############################################################
+
+# sql_escape — double embedded single quotes so a value can be safely
+# interpolated inside a single-quoted SQL literal. sqlite3's CLI has no
+# real bind-parameter mode for ad-hoc heredoc scripts like the ones this
+# file runs, so every value ingested into `findings` goes through this
+# first (same approach already used for target_safe below, just named
+# and reused instead of repeated inline).
+sql_escape(){
+    printf '%s' "${1//\'/\'\'}"
+}
+
+# _findings_insert — one row into the findings table (schema: see
+# support/runtime/schema/collector-results.sql). first_seen_run_id is
+# carried forward from the earliest existing row sharing the same
+# (domain, template, url) identity, so a finding that already appeared
+# in an older run keeps pointing at when it actually first showed up,
+# not just the run_id of whichever ingestion call happens to touch it
+# last. Falls back to the current run_id for a brand-new finding, or
+# when template/url are empty (malformed line — no safe identity to
+# match on, don't guess).
+_findings_insert(){
+    local db="$1" f_domain="$2" f_run_id="$3" f_source="$4" f_template="$5" f_severity="$6" f_url="$7" f_raw="$8"
+    local domain_safe run_id_safe source_safe template_safe severity_safe url_safe raw_safe
+    domain_safe="$(sql_escape "${f_domain}")"
+    run_id_safe="$(sql_escape "${f_run_id}")"
+    source_safe="$(sql_escape "${f_source}")"
+    template_safe="$(sql_escape "${f_template}")"
+    severity_safe="$(sql_escape "${f_severity}")"
+    url_safe="$(sql_escape "${f_url}")"
+    raw_safe="$(sql_escape "${f_raw}")"
+
+    local first_seen="${f_run_id}"
+    if [[ -n "${f_template}" && -n "${f_url}" ]]; then
+        local existing
+        existing="$(sqlite3 "${db}" "SELECT first_seen_run_id FROM findings WHERE domain='${domain_safe}' AND template='${template_safe}' AND url='${url_safe}' ORDER BY ingested_at ASC LIMIT 1;" 2>>"${log_execution_file}")"
+        [[ -n "${existing}" ]] && first_seen="${existing}"
+    fi
+    local first_seen_safe
+    first_seen_safe="$(sql_escape "${first_seen}")"
+
+    sqlite3 "${db}" "INSERT INTO findings (domain, run_id, source, template, severity, url, raw, first_seen_run_id) VALUES ('${domain_safe}', '${run_id_safe}', '${source_safe}', '${template_safe}', '${severity_safe}', '${url_safe}', '${raw_safe}', '${first_seen_safe}');" 2>>"${log_execution_file}"
+}
+
+# _ingest_nuclei_line / _ingest_takeover_line / _ingest_saas_misconfig_line /
+# _ingest_graphql_introspection_line — bash/awk re-derivations of
+# support/web-report/app.py's parse_nuclei()/parse_takeover()/
+# parse_saas_misconfig()/parse_graphql_introspection(). Deliberately NOT
+# shared code with the Python side (app.py and this bash pipeline don't
+# share a runtime) — re-implementing each source's simple line format
+# here is cheaper to maintain than introducing a cross-language
+# dependency just to avoid repeating a few lines of parsing logic, same
+# simplicity tradeoff TODO.md's item 2.1 already calls out for the
+# nuclei regex specifically. Keep each of these in sync with its
+# app.py counterpart if that source's output format ever changes.
+
+# Nuclei: "[template] [proto] [severity] url extras..."
+_ingest_nuclei_line(){
+    local db="$1" f_domain="$2" f_run_id="$3" f_source="$4" line="$5"
+    local template proto severity rest url
+    if [[ "${line}" =~ ^\[([^]]+)\][[:space:]]+\[([^]]+)\][[:space:]]+\[([^]]+)\][[:space:]]+(.+)$ ]]; then
+        template="${BASH_REMATCH[1]}"
+        severity="${BASH_REMATCH[3],,}"
+        rest="${BASH_REMATCH[4]}"
+        url="${rest%% *}"
+    else
+        template="—"
+        severity="unknown"
+        url="${line}"
+    fi
+    _findings_insert "${db}" "${f_domain}" "${f_run_id}" "${f_source}" "${template}" "${severity}" "${url}" "${line}"
+}
+
+# domains_takeover.txt: TAB "vhost cname_chain provider confidence fpr"
+_ingest_takeover_line(){
+    local db="$1" f_domain="$2" f_run_id="$3" f_source="$4" line="$5"
+    local vhost cname_chain provider confidence fpr template severity url
+    IFS=$'\t' read -r vhost cname_chain provider confidence fpr <<< "${line}"
+    if [[ -z "${fpr}" ]]; then
+        template="takeover-unknown"
+        severity="unknown"
+        url="${line}"
+    else
+        template="takeover-${provider}"
+        url="${vhost}"
+        case "${confidence}" in
+            STRONG) severity="high" ;;
+            MEDIUM) severity="medium" ;;
+            WEAK)   severity="info" ;;
+            *)      severity="info" ;;
+        esac
+    fi
+    _findings_insert "${db}" "${f_domain}" "${f_run_id}" "${f_source}" "${template}" "${severity}" "${url}" "${line}"
+}
+
+# webapp_saas_misconfig.txt: TAB "url service severity match-or-status"
+_ingest_saas_misconfig_line(){
+    local db="$1" f_domain="$2" f_run_id="$3" f_source="$4" line="$5"
+    local url service severity match template
+    IFS=$'\t' read -r url service severity match <<< "${line}"
+    if [[ -z "${match}" ]]; then
+        template="saas-misconfig-unknown"
+        severity="unknown"
+        url="${line}"
+    else
+        template="saas-misconfig-${service}"
+        case "${severity}" in
+            info|low|medium|high|critical) ;;
+            *) severity="unknown" ;;
+        esac
+    fi
+    _findings_insert "${db}" "${f_domain}" "${f_run_id}" "${f_source}" "${template}" "${severity}" "${url}" "${line}"
+}
+
+# webapp_graphql_introspection.txt: TAB "url finding" — every row is a
+# finding (the scanner only writes a line when introspection is
+# confirmed enabled), severity hardcoded high, same as the Python side.
+_ingest_graphql_introspection_line(){
+    local db="$1" f_domain="$2" f_run_id="$3" f_source="$4" line="$5"
+    local url finding template severity
+    IFS=$'\t' read -r url finding <<< "${line}"
+    if [[ -z "${finding}" ]]; then
+        template="graphql-introspection-unknown"
+        severity="unknown"
+        url="${line}"
+    else
+        template="graphql-introspection-enabled"
+        severity="high"
+    fi
+    _findings_insert "${db}" "${f_domain}" "${f_run_id}" "${f_source}" "${template}" "${severity}" "${url}" "${line}"
+}
+
+# ingest_findings — populate the findings table for the current run from
+# every known finding-artifact file that exists on disk for it. Each
+# source is idempotent per (domain, run_id, source): its old rows (if
+# any, from a prior ingest of this same run_id) are deleted before the
+# fresh set is inserted, so re-running collector for the same run_id
+# never accumulates duplicate finding rows the way a bare INSERT loop
+# would.
+ingest_findings(){
+    local db="$1" f_domain="$2" f_run_id="$3"
+    local source line
+
+    local -a nuclei_sources=("nuclei_scan.result" "nuclei_web_fuzzing.result")
+    local nuclei_file
+    for source in "${nuclei_sources[@]}"; do
+        nuclei_file="${report_dir}/scan/nuclei/${source}"
+        [[ -s "${nuclei_file}" ]] || continue
+        sqlite3 "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
+        while IFS= read -r line; do
+            [[ -z "${line}" ]] && continue
+            _ingest_nuclei_line "${db}" "${f_domain}" "${f_run_id}" "${source}" "${line}"
+        done < "${nuclei_file}"
+    done
+
+    source="domains_takeover.txt"
+    if [[ -s "${report_dir}/${source}" ]]; then
+        sqlite3 "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
+        while IFS= read -r line; do
+            [[ -z "${line}" ]] && continue
+            _ingest_takeover_line "${db}" "${f_domain}" "${f_run_id}" "${source}" "${line}"
+        done < "${report_dir}/${source}"
+    fi
+
+    source="webapp_saas_misconfig.txt"
+    if [[ -s "${report_dir}/${source}" ]]; then
+        sqlite3 "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
+        while IFS= read -r line; do
+            [[ -z "${line}" ]] && continue
+            _ingest_saas_misconfig_line "${db}" "${f_domain}" "${f_run_id}" "${source}" "${line}"
+        done < "${report_dir}/${source}"
+    fi
+
+    source="webapp_graphql_introspection.txt"
+    if [[ -s "${report_dir}/${source}" ]]; then
+        sqlite3 "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
+        while IFS= read -r line; do
+            [[ -z "${line}" ]] && continue
+            _ingest_graphql_introspection_line "${db}" "${f_domain}" "${f_run_id}" "${source}" "${line}"
+        done < "${report_dir}/${source}"
+    fi
+}
 
 # Ingest the current run's row from ${domain}_history.csv into a local
 # SQLite database. The DB lives at support/database/collector-results (see
@@ -233,6 +415,12 @@ SQL
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} db_usage: ingestion failed (see ${log_execution_file})."
         return 1
     fi
+
+    # Per-finding detail rows (findings table) — separate pass from the
+    # single-row recon_runs upsert above, since there are N findings per
+    # run rather than one. ingest_findings() handles its own
+    # idempotency per (domain, run_id, source).
+    ingest_findings "${db}" "${target}" "${run_id}"
 
     if [[ "${fresh}" -eq 1 ]]; then
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} db_usage: ${target} ${run_id} ingested into fresh DB → ${db}"
