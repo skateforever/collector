@@ -883,7 +883,7 @@ adiciona linhas de fingerprint).
 
 ### Etapa 3 — dashboard: do incremental ao estrutural
 
-#### 3.1. Página de findings consolidada por achado histórico (ROTA NOVA, depende de 2.1)
+#### 3.1. ~~Página de findings consolidada por achado histórico (ROTA NOVA, depende de 2.1)~~ **done — `/findings` nova em `app.py`, lendo direto a tabela `findings` (2.1) em vez de reabrir arquivo de report_dir — por isso insulado do trabalho concorrente em `s3_bucket_scan.sh`/`parse_s3_bucket_scan` (fonte nova de finding aparece automaticamente, zero mudança de rota). Filtro por severidade/domínio/`source` (coluna já existia na tabela, adicionado além do que o sketch original previa) + busca livre por template/url. Chip row de contagem por severidade calculado sobre o mesmo filtro base (domínio/source/q), sem reaplicar severidade, pra não mentir pro operador quando ele troca o filtro de severidade. `findings_global.html` é fork de `findings.html` sem o header "run X de domain Y", com coluna extra de domínio/run linkando de volta pro findings per-run. Link "Findings" adicionado à nav em `base.html`. Testado de ponta a ponta contra DB sintético via Flask test client: filtro de severidade/domínio/source/texto confirmados funcionando corretamente, não só sintaxe.**
 
 Com a tabela `findings` da Etapa 2.1, criar `/findings` (sem domain/run_id
 na rota) — visão cross-target: "todos os achados críticos/high de todos os
@@ -916,7 +916,7 @@ def findings_global():
 - **Esforço: baixo**, depois que 2.1 existe — é basicamente a mesma
   query/template de `findings()`, só sem o filtro de domain+run_id fixo.
 
-#### 3.2. Gráfico de tendência cross-target na home
+#### 3.2. ~~Gráfico de tendência cross-target na home~~ **done — `index()` ganhou uma query `SUM(...) GROUP BY run_date` sobre `recon_runs` (todos os domínios, não um só), mesmo dict `chart` que `target_detail()` já monta pra `target.html`. `index.html` ganhou `<canvas id="global-trend">` + bloco `<script>` idêntico ao de `target.html` (mesmo guard de `typeof Chart === 'undefined'` pra CDN indisponível), só trocando a fonte dos dados. Testado via Flask test client contra DB sintético com 2 domínios/run_dates diferentes — `/` renderiza o canvas corretamente.**
 
 `index.html` já tem KPIs agregados (soma de todos os targets) e
 `target.html` já tem gráfico de tendência por domínio único (Chart.js, já
