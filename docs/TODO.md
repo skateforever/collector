@@ -1063,7 +1063,7 @@ já é descoberto. Mesmo espírito dos itens 2.1 e 3.1: mais uma visão sobre
 dado que o collector já coleta, não uma plataforma nova, consistente com a
 declaração de fora-de-escopo no topo deste backlog.
 
-#### 4.1. Tabela `assets`: identidade cross-run + lifecycle (depende de 2.1)
+#### 4.1. ~~Tabela `assets`: identidade cross-run + lifecycle (depende de 2.1)~~ **done — tabela `assets` (`support/runtime/schema/collector-results.sql`) + `ingest_assets()`/`_asset_upsert()` em `functions/db_usage.sh`, chamada ao lado de `ingest_findings()`. Sem coluna status: `UPSERT` seta `last_seen_run_id` em conflito mas nunca toca `first_seen_run_id` (omitido do `SET`, SQLite mantém o valor existente) — mesmo princípio first-seen-vs-last-touched de `findings.first_seen_run_id` (2.1), só que como UPSERT único em vez de SELECT-then-INSERT, já que `assets` tem `UNIQUE(domain, asset_type, value)` pra upsertar contra. Verificado ponta a ponta contra SQLite descartável em 2 runs simulados: `first_seen_run_id` fica fixo enquanto `last_seen_run_id` avança, e um asset ausente num run posterior permanece na tabela (status deriva pra "stale" em query, nunca é deletado).**
 
 Schema novo em `support/runtime/schema/collector-results.sql` (ALTER do
 arquivo existente, não um `.sql` novo), mesmo estilo das tabelas já lá
@@ -1098,26 +1098,9 @@ excluded.last_seen_run_id` por linha de `domains_alive.txt` /
 **Esforço: médio** — schema é simples, o cuidado real é a população
 idempotente, igual ao padrão já usado para `recon_runs`.
 
-#### 4.2. Rota `/assets` (cross-target, rota Flask nova — mesma classe de exceção de 3.1/3.4)
+#### 4.2. ~~Rota `/assets` (cross-target, rota Flask nova — mesma classe de exceção de 3.1/3.4)~~ **done — `/assets` em `app.py`, mesmo padrão de filtro via `request.args` que `findings_global()` (3.1) já usa (domain/q nos chip-row counts + asset_type/status só no listing principal). Status ("active"/"stale") é coluna computada por `CASE` comparando `last_seen_run_id` com `latest_run` do domínio, nunca armazenado. Template `assets_global.html` é fork pequeno de `findings_global.html`. Link "Assets" adicionado à nav em `base.html`. Sem espelho em `collector-mcp.py` — mesmo precedente de `findings_global()`/3.1, que também não tem equivalente MCP cross-target (só `get_findings()` por-run). Testado ponta a ponta via Flask test client contra DB sintético: filtro por status/asset_type/domain/q confirmados, incluindo combinação de múltiplos filtros.**
 
-Lista todos os assets de todos os domínios, filtrável por
-asset_type/domain/status (ativo/obsoleto — asset já visto antes mas ausente
-do run mais recente). Mesma classe de exceção que 3.1/3.4 já são — os únicos
-dois itens do backlog com rota Flask nova por causa de dado cross-target.
-Reaproveita o mesmo padrão de filtro via `request.args` que a rota de
-findings (`findings()`/`findings_global()`, item 3.1) já usa; template é um
-fork pequeno de um template existente, não escrito do zero.
-
-**Esforço: baixo**, depois que 4.1 existe — mesma classificação de esforço já
-usada para 3.1 ("baixo depois que a tabela existe").
-
-#### 4.3. Exposure score por asset (depende de 2.1 E 4.1)
-
-Agrega, por `value` de asset, a contagem de achados da tabela `findings`
-(item 2.1) casados por url/host, exposto em `/assets`. Pura visão adicional
-sobre dado que já vai existir de 2.1+4.1 — nenhum scanner novo.
-
-**Esforço: baixo**, depende só de 2.1 e 4.1 já existirem.
+#### 4.3. ~~Exposure score por asset (depende de 2.1 E 4.1)~~ **done — coluna `exposure_score` na mesma rota `/assets` (subquery correlacionada contando `findings` por `domain` + `url LIKE '%'||value||'%'`, já que `findings.url` é URL completa ou host nu dependendo da fonte, e `assets.value` é host/IP nu para subdomain/ip mas URL completa para webapp — `LIKE` é o que alinha os dois formatos, igualdade exata erraria o caso webapp). Pura visão adicional sobre 2.1+4.1, zero scanner novo. Ordenação por exposure_score desc. Testado via Flask test client: asset com 2 findings reais aparece com link de volta pra `/findings?q=<value>`.**
 
 **Dependências e ordem**: 4.1 não depende de nada novo (só do schema e dos
 artefatos que já existem hoje); 4.2 depende de 4.1; 4.3 depende de 4.1 E 2.1.

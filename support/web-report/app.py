@@ -790,6 +790,126 @@ def findings_global():
     )
 
 
+@app.route("/assets")
+def assets_global():
+    """Cross-target asset inventory (item 4.2) — every subdomain/ip/webapp
+    ever seen for any domain, from the `assets` table (item 4.1), with its
+    cross-run first/last-seen lifecycle. Same request.args filter idiom as
+    findings_global() above (domain/q base filters feed both the status
+    chip counts and the main listing; status itself only narrows the main
+    listing). status is derived at query time, never stored: an asset is
+    'active' when its last_seen_run_id matches the domain's current
+    latest_run, 'stale' otherwise (seen before, absent from the most
+    recent run) — same CASE expression the schema file's own comment
+    describes. exposure score (item 4.3) is a second query: finding count
+    from the `findings` table (item 2.1) per asset, joined by substring
+    match on url (findings.url is always a full URL or bare host string,
+    assets.value is a bare host/ip for subdomain/ip assets and a full URL
+    for webapp assets — a LIKE match on the asset value is what actually
+    lines up across both shapes, an exact equality would miss the webapp
+    case's own full-URL findings rows)."""
+    asset_type_filter = request.args.get("asset_type", "").strip()
+    domain_filter = request.args.get("domain", "").strip()
+    status_filter = request.args.get("status", "").strip()
+    q = request.args.get("q", "").strip()
+
+    status_case = """
+        CASE WHEN a.last_seen_run_id = (
+                 SELECT run_id FROM latest_run WHERE domain = a.domain
+             )
+             THEN 'active' ELSE 'stale' END
+    """
+
+    base_where = []
+    base_params: list = []
+    if domain_filter:
+        base_where.append("a.domain LIKE ? COLLATE NOCASE")
+        base_params.append(f"%{domain_filter}%")
+    if q:
+        base_where.append("a.value LIKE ?")
+        base_params.append(f"%{q}%")
+    base_where_sql = ("WHERE " + " AND ".join(base_where)) if base_where else ""
+
+    # Status-chip counts: base filters (domain/q) only, same "chips show
+    # what the OTHER filters leave behind" rule findings_global() follows.
+    status_counts = {"active": 0, "stale": 0}
+    for row in query(
+        f"""
+        SELECT {status_case} AS status, COUNT(*) AS c
+        FROM assets a {base_where_sql}
+        GROUP BY status
+        """,
+        tuple(base_params),
+    ):
+        status_counts[row["status"]] = row["c"]
+
+    asset_types = [r["asset_type"] for r in query("SELECT DISTINCT asset_type FROM assets ORDER BY asset_type")]
+
+    where = list(base_where)
+    params = list(base_params)
+    if asset_type_filter:
+        where.append("a.asset_type = ?")
+        params.append(asset_type_filter)
+    where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+
+    # status is a computed column, not a real one, so SQLite won't take a
+    # plain WHERE on it against the base `assets` table (HAVING needs a
+    # GROUP BY this query doesn't have) — wrap the status+exposure-score
+    # SELECT in a subquery and filter THAT by status instead.
+    status_params = list(params)
+    outer_where = []
+    if status_filter in ("active", "stale"):
+        outer_where.append("status = ?")
+        status_params.append(status_filter)
+    outer_where_sql = ("WHERE " + " AND ".join(outer_where)) if outer_where else ""
+
+    total = query_one(
+        f"""
+        SELECT COUNT(*) AS c FROM (
+            SELECT {status_case} AS status FROM assets a {where_sql}
+        ) {outer_where_sql}
+        """,
+        tuple(status_params),
+    )["c"]
+    page = max(int(request.args.get("page", "1") or 1), 1)
+    per_page = 100
+    pages = max((total + per_page - 1) // per_page, 1) if total else 1
+    page = max(min(page, pages), 1)
+    offset = (page - 1) * per_page
+
+    # Exposure score (item 4.3): a LEFT JOIN-style correlated subquery so
+    # an asset with zero findings still shows up (score 0), not just the
+    # ones that have any.
+    rows = query(
+        f"""
+        SELECT * FROM (
+            SELECT a.*, {status_case} AS status,
+                   (SELECT COUNT(*) FROM findings f
+                    WHERE f.domain = a.domain AND f.url LIKE '%' || a.value || '%') AS exposure_score
+            FROM assets a
+            {where_sql}
+        ) {outer_where_sql}
+        ORDER BY exposure_score DESC, last_seen_run_id DESC
+        LIMIT ? OFFSET ?
+        """,
+        tuple(status_params) + (per_page, offset),
+    )
+
+    return render_template(
+        "assets_global.html",
+        assets=rows,
+        status_counts=status_counts,
+        asset_type=asset_type_filter,
+        asset_types=asset_types,
+        domain=domain_filter,
+        status=status_filter,
+        q=q,
+        page=page,
+        pages=pages,
+        total=total,
+    )
+
+
 # Files we consciously expose under `/raw/`. Anything else 404s — this
 # is not a generic file browser. The intent is to give the operator
 # read-only access to artifacts that aren't worth their own parser.
