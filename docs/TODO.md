@@ -144,6 +144,60 @@ inequívoco, sem meio-termo MEDIUM aqui). `_TAKEOVER_SEVERITY` (`app.py`/
 `collector-mcp.py`) já mapeia STRONG→high — zero mudança de dashboard
 necessária.
 
+#### 0.4. Sincronizar as superfícies voltadas a LLM (bundle, header de prompt, docstrings do MCP) com os achados novos
+
+O collector tem 3 trilhos de exportação pra IA: `llm-prompt.txt`
+(`functions/llm_prompt.sh`, whitelist fixa concatenada + header de
+instrução), `collector-report-<target>.json` (`functions/llm_json.sh`,
+varre `report_dir` inteiro dinamicamente — não tem esse problema) e o
+servidor MCP (`support/mcp/collector-mcp.py`, tools read-only sobre o
+SQLite). O array `artifacts` de `build_llm_prompt()` é uma whitelist
+**fixa** de nomes de arquivo — e não foi atualizado conforme a sessão foi
+adicionando scanners novos. Resultado: um LLM recebendo `llm-prompt.txt`
+hoje é cego pra ~15 categorias de achado que o collector já produz
+(security headers, CORS, open redirect confirmado, métodos HTTP
+perigosos, WAF detectado, SaaS misconfig, GraphQL introspection, S3
+buckets, dependency confusion, secrets de repositório GitHub, JWT
+findings, keyhack, PII/risky-content, JS secrets importados). O header
+do prompt (`support/runtime/prompts/llm-header.txt`) tem a mesma lacuna:
+pede "triagem de achados do nuclei, nmap e js_secrets/js_params" sem
+mencionar nenhuma das categorias novas.
+
+```
+functions/llm_prompt.sh                        (array `artifacts`, adicionar as entradas que faltam)
+support/runtime/prompts/llm-header.txt         (seção 3 "Triage & Analysis", citar as categorias novas)
+support/mcp/collector-mcp.py                   (docstrings de get_findings()/list_artifact_kinds(), citar as fontes novas da tabela findings)
+```
+- `functions/llm_prompt.sh`: acrescentar ao array `artifacts` (em ordem,
+  junto das entradas já existentes do mesmo tema) — `webapp_security_headers.txt`,
+  `webapp_cors_findings.txt`, `webapp_open_redirect_confirmed.txt`,
+  `webapp_dangerous_methods.txt`, `webapp_waf_detected.txt`,
+  `webapp_reflection_candidates.txt`, `webapp_xss_confirmed.txt`,
+  `webapp_sqli_confirmed.txt`, `webapp_403_bypass.txt`,
+  `webapp_internal_packages.txt`, `dependency_confusion_candidates.txt`,
+  `github_secrets_findings.txt`, `github_derived_wordlist.txt`,
+  `webapp_jwt_findings.txt`, `webapp_keyhack_results.txt`,
+  `webapp_saas_misconfig.txt`, `webapp_graphql_introspection.txt`,
+  `s3_buckets_found.txt`, `webapp_pii.txt`, `webapp_risky_content.txt`,
+  `webapp_js_secrets_imported.txt` — confirmar nome exato de cada arquivo
+  lendo a função real que o produz antes de adicionar (alguns podem ter
+  sido nomeados diferente do que o texto do item original sugeria,
+  mesmo cuidado já tomado em itens anteriores desta sessão).
+- `llm-header.txt`: expandir a seção "## 3. Triage & Analysis of Automated
+  Findings" pra citar as categorias novas por nome, e adicionar uma nota
+  curta sobre correlacionar o enriquecimento de CVE (item 2.8) quando
+  presente.
+- `collector-mcp.py`: `get_findings()` já lê a tabela `findings` (item
+  2.1), que hoje tem 5 fontes reais (`nuclei_scan.result`,
+  `nuclei_web_fuzzing.result`, `domains_takeover.txt`,
+  `webapp_saas_misconfig.txt`, `webapp_graphql_introspection.txt`,
+  `s3_buckets_found.txt`) — atualizar a docstring pra listar essas fontes
+  explicitamente, já que um agente MCP decide se vale chamar a tool
+  com base no que a docstring promete.
+- **Esforço: baixo.** É sincronização de lista — nenhuma lógica nova,
+  nenhum scanner novo; o cuidado real é não esquecer nenhum arquivo e
+  confirmar o nome exato de cada um contra o código real.
+
 ### Etapa 0.5 — ruleset de regex: secrets/params
 
 Hoje `support/runtime/patterns/secrets.txt` (27 linhas) + `params.txt` (46
@@ -1075,6 +1129,66 @@ infra_cloud_provider_label(){
   formatação de arquivo que já existe, sem scan novo. A curadoria do mapa
   ASN→provider é o único trabalho real, e pode começar pequeno (5-10 providers mais
   comuns).
+
+#### 2.8. Enriquecimento de CVE via NVD API (dado determinístico, sem IA embutida)
+
+O God's Eye faz correlação de CVE via function-calling contra a NVD dentro
+da sua camada de IA local (Ollama) — mas o valor real (CVSS/descrição por
+CVE) não depende de LLM nenhum, é só consulta a uma API pública. `template`
+nos resultados de `nuclei_scan.result`/`nuclei_web_fuzzing.result` já
+carrega o ID do template nuclei entre `[...]` (ver `_NUCLEI_RE` em
+`app.py`), e boa parte dos templates de CVE do nuclei usa o próprio ID do
+CVE como nome de template (`CVE-YYYY-NNNNN`). Extrair esses IDs e
+consultar a NVD (`https://services.nvd.nist.gov/rest/json/cves/2.0`, API
+pública, sem key — key opcional só aumenta o rate limit de 5 req/30s pra
+50 req/30s) dá o mesmo enriquecimento que o God's Eye entrega, sem
+nenhuma dependência de modelo/runtime nova.
+
+```
+scans/nuclei.sh                                   (função nova, mesmo arquivo de nuclei_scan/nuclei_scan_by_stack)
+conf.d/functions.conf                             (nvd_api_key opcional, cap de rate limit)
+```
+```bash
+nuclei_cve_enrich(){
+    local result_files=("${nuclei_scan_file}" "${report_dir}/scan/nuclei/nuclei_web_fuzzing.result")
+    local cve_ids cve_id response cvss desc
+    local -a nvd_auth=()
+    [[ -n "${nvd_api_key}" ]] && nvd_auth=(-H "apiKey: ${nvd_api_key}")
+    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Enriching CVE findings via NVD... "
+    : > "${report_dir}/nuclei_cve_enrichment.txt"
+    cve_ids="$(grep -ohE '^\[CVE-[0-9]{4}-[0-9]+\]' "${result_files[@]}" 2>/dev/null \
+        | tr -d '[]' | sort -u)"
+    [[ -z "${cve_ids}" ]] && { echo "Done! (no CVE-tagged findings)"; return 0; }
+    while IFS= read -r cve_id; do
+        [[ -z "${cve_id}" ]] && continue
+        echo "curl ${nvd_auth[*]} \"https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=${cve_id}\"" >> "${log_execution_file}"
+        response="$(curl "${curl_options[@]}" "${nvd_auth[@]}" \
+            "https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=${cve_id}" 2>>"${log_execution_file}")"
+        cvss="$(echo "${response}" | jq -r '.vulnerabilities[0].cve.metrics.cvssMetricV31[0].cvssData.baseScore // .vulnerabilities[0].cve.metrics.cvssMetricV2[0].cvssData.baseScore // "n/a"' 2>/dev/null)"
+        desc="$(echo "${response}" | jq -r '.vulnerabilities[0].cve.descriptions[0].value // "n/a"' 2>/dev/null | tr '\t\n' '  ')"
+        if [[ "${cvss}" != "n/a" || "${desc}" != "n/a" ]]; then
+            echo -e "${cve_id}\t${cvss}\t${desc:0:200}" >> "${report_dir}/nuclei_cve_enrichment.txt"
+        else
+            log_source_error "nuclei_cve_enrich" "no NVD data for ${cve_id}"
+        fi
+        # Sem key: 5 req/30s (6s de intervalo) — com key: 50 req/30s (0.6s).
+        sleep "${nvd_api_key:+0.6}${nvd_api_key:-6}"
+    done <<< "${cve_ids}"
+    echo "Done! → ${report_dir}/nuclei_cve_enrichment.txt"
+}
+```
+- Chamada logo depois de `nuclei_scan_by_stack()` nos 3 call sites onde
+  `nuclei_scan()` já roda — reaproveita os mesmos 2 arquivos de resultado,
+  nenhuma chamada de rede duplicada por CVE (dedup via `sort -u` antes do
+  loop).
+- Dashboard: `"cve_enrichment": {"file": "nuclei_cve_enrichment.txt", "label": "CVE details (NVD)", "hint": "comment"}`.
+- Sem CVE encontrado é resultado normal (maioria dos templates nuclei não
+  é CVE-named), não é erro; falha real de consulta à NVD (timeout, 404,
+  rate-limit) vai por `log_source_error()`.
+- **Esforço: médio.** A extração de ID é trivial; o cuidado real é o rate
+  limit da NVD sem key (5 req/30s é restritivo pra um alvo com muitos
+  CVEs distintos) — por isso o `sleep` condicional e a key opcional via
+  `conf.d/functions.conf`.
 
 ### Etapa 3 — dashboard: do incremental ao estrutural
 
