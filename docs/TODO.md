@@ -737,7 +737,7 @@ fi
   EXISTS`), o cuidado é popular isso de forma idempotente, igual ao padrão
   já usado pra `recon_runs` (INSERT OR REPLACE com comparação de conteúdo).
 
-#### 2.2. AS/Netblock enrichment mais explícito no relatório
+#### 2.2. ~~AS/Netblock enrichment mais explícito no relatório~~ **done — `_llm_infra_summary()` nova em `functions/llm_prompt.sh`, chamada dentro de `build_llm_prompt()` antes do índice de artefatos, zero arquivo novo. `infra_as.txt` real é pipe-separated (`whois.cymru.com -v`), não o 2º campo espaço-separado que o sketch original assumia — a 7ª coluna (AS Name) é o campo útil pro resumo "Hosted on", extraído via `awk -F'|'`. `infra_blocks.txt` é mesmo uma linha de CIDR por linha, como assumido, extraído via `grep -oE` pra tolerar linhas de whois com prefixo variável (`inetnum:` etc.) em vez de assumir sempre bare CIDR.**
 
 `infra.sh` já coleta AS/BGP e netblocks (`infra_as.txt`, `infra_blocks.txt`),
 mas isso não aparece resumido em lugar nenhum visível — só como artifact
@@ -755,7 +755,7 @@ _llm_infra_summary(){
 - **Esforço: baixo.** É leitura + formatação de arquivos que já existem,
   sem scan novo.
 
-#### 2.3. Nuclei por stack detectada
+#### 2.3. ~~Nuclei por stack detectada~~ **done — `nuclei_scan_by_stack()` nova em `scans/nuclei.sh`, `support/runtime/patterns/tech-to-nuclei-tag.txt` com 13 mapeamentos reais (WordPress, Joomla, Drupal, Jira, Confluence, GitLab, Jenkins, Grafana, Magento, Tomcat, Kibana, Elasticsearch, phpMyAdmin). O sketch original tinha um bug real: `grep -l` contra um único arquivo assumido (`webapp_tech.txt`) devolve o próprio nome do arquivo, não uma lista de hosts — `webapp_tech()` na prática grava um `.tech` por URL em `webapp_tech_dir`, não um arquivo consolidado. Corrigido recomputando o nome de arquivo de cada URL com a mesma transformação sed que `webapp_tech()` usa, depois grepando o CONTEÚDO desse arquivo específico pela fingerprint — testado com dado sintético confirmando que o match por stack funciona e que uma fingerprint sem match não entra na lista. Chamada nos 3 call sites de `nuclei_scan()` em `domains_recon.sh`.**
 
 O collector já tem `webapp_tech` (detecção de stack via headers/httpx) —
 falta usar esse resultado para selecionar automaticamente templates nuclei
@@ -795,7 +795,7 @@ nuclei_scan_by_stack(){
   mapeamento tech-detectada → tag, e decidir que subconjunto de hosts cada
   passada cobre.
 
-#### 2.4. S3 bucket scanner (enumeração por permutação + teste de acesso)
+#### 2.4. ~~S3 bucket scanner (enumeração por permutação + teste de acesso)~~ **done — `scans/s3_bucket_scan.sh` novo, `s3_bucket_suffixes` em `conf.d/functions.conf` com a mesma lista curta do sketch (6 sufixos). Sourced em `collector`, chamado em `domains_recon.sh` junto de `nmap_scan`/`shodan_scan`. Erro de conexão real (não 404) vai pro `log_source_error()`, nunca stdout. Como o padrão de `ingest_findings()` (item 2.1) já estava pronto pra replicar, achados de bucket público entram nos findings via `parse_s3_bucket_scan()` (mesmo shape de `parse_takeover()`/`parse_saas_misconfig()`) — `public-read`→high, `exists-private`→info — espelhado em `collector-mcp.py`, mais o 5º branch de ingestão em `functions/db_usage.sh` (testado ponta a ponta com DB sintético: insere 2 achados corretamente e não duplica em re-ingestão do mesmo run_id).**
 
 Lacuna real — collector não tem nada equivalente hoje. Dado um domínio/nome
 de app, gerar permutações plausíveis de nome de bucket S3
@@ -943,7 +943,7 @@ trend_rows = query("""
 - **Esforço: baixo.** Front-end já existe (Chart.js carregado em
   `base.html`), é só nova query + novo bloco no template.
 
-#### 3.3. Exportar relatório em HTML standalone por run
+#### 3.3. ~~Exportar relatório em HTML standalone por run~~ **done — `/targets/<domain>/<run_id>/export` (`app.py`) reaproveita `_collect_findings_for_run()` (helper extraído da lógica que `findings()` já montava, sem re-query) + a mesma leitura de `domains_alive.txt` via `ARTIFACT_KINDS`. `export_standalone.html` é um template novo (não um fork literal de `target.html`/`findings.html`) com CSS inline, zero `<script>`/CDN/`hx-*` — abre offline. Download via `Content-Disposition: attachment`.**
 
 Hoje o único jeito de levar um resultado para fora do dashboard é copiar
 `llm-prompt.txt`/`collector-report-<target>.json` manualmente. Adicionar uma
@@ -970,7 +970,7 @@ def export_run(domain: str, run_id: str):
 - **Esforço: médio.** Trabalho é majoritariamente de template (versão
   "imprimível" dos templates existentes), não lógica nova de dados.
 
-#### 3.4. Busca global (subdomínio, URL, secret, IP) cross-target (ROTA NOVA)
+#### 3.4. ~~Busca global (subdomínio, URL, secret, IP) cross-target (ROTA NOVA)~~ **done — `/search` (`app.py`), versão grep on-demand (FTS5 deliberadamente não implementado, igual ao texto original pede). Busca só no `latest_run` de cada domínio (não todo histórico), cap de 200 resultados, guarda de `len(q) >= 3` pra evitar varredura completa com query de 1-2 char. Reusa `safe_report_path()` real (guard de path traversal já existente) pra abrir cada `*.txt`. Template `search.html` novo, linkado na nav de `base.html`.**
 
 Hoje toda busca é escopada a um artifact kind de um run específico (`?q=`
 em `/targets/<domain>/<run_id>/<kind>`). Não existe um jeito de perguntar
