@@ -230,6 +230,64 @@ ingest_findings(){
     fi
 }
 
+# _asset_upsert — one row into the assets table (schema: see
+# support/runtime/schema/collector-results.sql). ON CONFLICT only sets
+# last_seen_run_id — first_seen_run_id is deliberately omitted from the
+# SET clause, so SQLite leaves it at whatever value the row already has
+# (an omitted column in an UPSERT's DO UPDATE SET keeps its existing
+# value, it isn't nulled out). That's what makes first_seen_run_id a
+# true "first discovered" stamp instead of being re-stamped on every
+# run the asset is still seen in, the same first-seen-vs-last-touched
+# split item 2.1 already established for findings.first_seen_run_id,
+# just expressed as a single UPSERT here instead of a SELECT-then-INSERT
+# (assets has a real UNIQUE(domain, asset_type, value) constraint to
+# upsert against; findings has no such natural key, hence the different
+# approach there).
+_asset_upsert(){
+    local db="$1" f_domain="$2" f_run_id="$3" f_asset_type="$4" f_value="$5"
+    local domain_safe run_id_safe asset_type_safe value_safe
+    domain_safe="$(sql_escape "${f_domain}")"
+    run_id_safe="$(sql_escape "${f_run_id}")"
+    asset_type_safe="$(sql_escape "${f_asset_type}")"
+    value_safe="$(sql_escape "${f_value}")"
+
+    sqlite3 "${db}" "INSERT INTO assets (domain, asset_type, value, first_seen_run_id, last_seen_run_id) VALUES ('${domain_safe}', '${asset_type_safe}', '${value_safe}', '${run_id_safe}', '${run_id_safe}') ON CONFLICT(domain, asset_type, value) DO UPDATE SET last_seen_run_id = excluded.last_seen_run_id;" 2>>"${log_execution_file}"
+}
+
+# ingest_assets — populate the assets table for the current run from the
+# 3 artifact files that already enumerate "things found" per run:
+# domains_alive.txt (subdomain), infra_ipv4.txt (ip), webapp_consolidated.txt
+# (webapp). Unlike ingest_findings(), there is no DELETE-before-INSERT
+# here: an asset not present in this run's input files simply doesn't get
+# its last_seen_run_id advanced, it is NOT removed — that's the whole
+# point of deriving active/stale at query time rather than storing a
+# status column (see the schema file's own comment on this table).
+ingest_assets(){
+    local db="$1" f_domain="$2" f_run_id="$3"
+    local value
+
+    if [[ -s "${report_dir}/domains_alive.txt" ]]; then
+        while IFS= read -r value; do
+            [[ -z "${value}" ]] && continue
+            _asset_upsert "${db}" "${f_domain}" "${f_run_id}" "subdomain" "${value}"
+        done < "${report_dir}/domains_alive.txt"
+    fi
+
+    if [[ -s "${report_dir}/infra_ipv4.txt" ]]; then
+        while IFS= read -r value; do
+            [[ -z "${value}" ]] && continue
+            _asset_upsert "${db}" "${f_domain}" "${f_run_id}" "ip" "${value}"
+        done < "${report_dir}/infra_ipv4.txt"
+    fi
+
+    if [[ -s "${report_dir}/webapp_consolidated.txt" ]]; then
+        while IFS= read -r value; do
+            [[ -z "${value}" ]] && continue
+            _asset_upsert "${db}" "${f_domain}" "${f_run_id}" "webapp" "${value}"
+        done < "${report_dir}/webapp_consolidated.txt"
+    fi
+}
+
 # Ingest the current run's row from ${domain}_history.csv into a local
 # SQLite database. The DB lives at support/database/collector-results (see
 # collector_db in conf.d/operation.conf) so every target on this host
@@ -454,6 +512,10 @@ SQL
     # run rather than one. ingest_findings() handles its own
     # idempotency per (domain, run_id, source).
     ingest_findings "${db}" "${target}" "${run_id}"
+
+    # Same separate-pass reasoning as ingest_findings() above: N assets
+    # per run, not a single-row upsert.
+    ingest_assets "${db}" "${target}" "${run_id}"
 
     if [[ "${fresh}" -eq 1 ]]; then
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} db_usage: ${target} ${run_id} ingested into fresh DB → ${db}"

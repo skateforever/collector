@@ -100,3 +100,27 @@ CREATE TABLE IF NOT EXISTS findings (
 
 CREATE INDEX IF NOT EXISTS idx_findings_domain   ON findings(domain, severity);
 CREATE INDEX IF NOT EXISTS idx_findings_template ON findings(template);
+
+-- One row per distinct asset (subdomain/IP/webapp URL) ever seen for a
+-- domain, with cross-run identity — unlike the per-run artifact files
+-- (domains_alive.txt, infra_ipv4.txt, webapp_consolidated.txt), which are
+-- just snapshots with no notion of "since when" or "still alive". No
+-- stored status column: "active" vs "stale" is derived at query time by
+-- comparing last_seen_run_id against the domain's current latest_run,
+-- the same spirit as the latest_run VIEW above — avoids a second UPDATE
+-- code path beyond what db_usage.sh already runs for recon_runs.
+-- first_seen_run_id is set once and never touched again; last_seen_run_id
+-- advances every run the asset still appears in (see ingest_assets() in
+-- db_usage.sh for the upsert that enforces this split).
+CREATE TABLE IF NOT EXISTS assets (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    domain            TEXT    NOT NULL COLLATE NOCASE,
+    asset_type        TEXT    NOT NULL,   -- 'subdomain' | 'ip' | 'webapp'
+    value             TEXT    NOT NULL,   -- host/ip/url
+    first_seen_run_id TEXT    NOT NULL,
+    last_seen_run_id  TEXT    NOT NULL,
+    UNIQUE(domain, asset_type, value),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_assets_domain ON assets(domain, asset_type);
