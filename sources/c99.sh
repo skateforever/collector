@@ -14,9 +14,12 @@ c99-src(){
     unset user_agent
     user_agent="$(get_user_agent)"
     echo -e "\ncurl ${curl_options[@]} -H \"User-agent: ${user_agent}\" \"https://api.c99.nl/subdomainfinder?key=${c99_api_key}&domain=${domain}&json\"" >> "${log_execution_file}"
-    curl "${curl_options[@]}" \
+    local c99_status
+    c99_status="$(curl "${curl_options[@]}" \
         -H "User-agent: ${user_agent}" \
-        "https://api.c99.nl/subdomainfinder?key=${c99_api_key}&domain=${domain}&json" > "${tmp_dir}/c99_output.json" 2>> "${log_execution_file}"
+        -o "${tmp_dir}/c99_output.json" -w '%{http_code}' \
+        "https://api.c99.nl/subdomainfinder?key=${c99_api_key}&domain=${domain}&json" 2>> "${log_execution_file}")"
+    [[ "${c99_status}" =~ ^(4|5)[0-9]{2}$ ]] && log_source_error "c99" "HTTP ${c99_status}"
     # echo "Done!"
     sleep 1
 }

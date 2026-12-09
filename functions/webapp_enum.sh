@@ -14,20 +14,51 @@
 webapp_enum(){
     local target="$1"
     local urls_file="$2"
+    # item 1.6: optional 3rd arg, current recursion depth. Every existing
+    # call site passes only 2 args, so this defaults to 0 (top-level call)
+    # without needing to touch any of them. webapp_enum_recursive() below
+    # is the only caller that ever passes a non-zero value, and it does so
+    # by calling webapp_enum() itself (not a separate "real" enum
+    # function) so the exact same backup-name-generation / 403-bypass-
+    # retry logic in this function also runs at every recursion level.
+    local depth="${3:-0}"
     local list index urls_tested url name file_gobuster file_dirsearch file_ffuf ffuf_ext_param
+    local -a enum_wordlists=("${webapp_wordlists[@]}")
+    local backup_names_wordlist=""
     echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Initializing the web application enumeration and this might take a certain time!"
     echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Executing web application files and dirs enumeration... "
+
+    # item 1.2: generate a small, bounded set of plausible backup filenames
+    # (app.zip, app_old.sql, app-backup.tar.gz, ...) from the target's own
+    # name and feed it into THIS call's wordlist set only — a local copy
+    # (enum_wordlists), not the global webapp_wordlists array, since
+    # webapp_enum() runs multiple times per recon (consolidated/robots/
+    # sitemap passes) and mutating the global would keep re-appending a
+    # fresh temp file on every call, growing unbounded across a run.
+    if [[ -s "${collector_backup_name_generator}" ]]; then
+        backup_names_wordlist="$(mktemp -t collector_backup_names.XXXXXX)"
+        echo "python3 ${collector_backup_name_generator} ${target%%.*} > ${backup_names_wordlist}" >> "${log_execution_file}"
+        python3 "${collector_backup_name_generator}" "${target%%.*}" > "${backup_names_wordlist}" 2>>"${log_execution_file}"
+        if [[ -s "${backup_names_wordlist}" ]]; then
+            enum_wordlists+=("${backup_names_wordlist}")
+        else
+            log_source_error "gen_backup_names" "produced no output for target ${target}"
+            rm -f "${backup_names_wordlist}"
+            backup_names_wordlist=""
+        fi
+    fi
+
     if [ -s "${urls_file}" ]; then
         if [ -d "${report_dir}" ]  && [ -d "${webapp_enum_dir}" ] ; then
             echo -e "${red}Warning:${reset} It can take a long time to execute the enumeration!"
-            echo -e "\t We have $(wc -l "${urls_file}" | awk '{print $1}') urls to scan and ${#webapp_wordlists[@]} wordlist(s) to run."
-            if [ ${#webapp_wordlists[@]} -gt 0 ]; then
-                echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Web application enumeration will use ${#webapp_wordlists[@]} wordlists with ffuf, gobuster and dirsearch... "
+            echo -e "\t We have $(wc -l "${urls_file}" | awk '{print $1}') urls to scan and ${#enum_wordlists[@]} wordlist(s) to run."
+            if [ ${#enum_wordlists[@]} -gt 0 ]; then
+                echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Web application enumeration will use ${#enum_wordlists[@]} wordlists with ffuf, gobuster and dirsearch... "
                 # ffuf consumes extensions one-shot via -e ".php,.bak,..." (with
                 # leading dots); gobuster/dirsearch accept the comma-list raw.
                 ffuf_ext_param=".$(echo "${webapp_file_extensions}" | sed 's/,/,./g')"
-                for list in "${webapp_wordlists[@]}"; do
-                    index=$(printf "%s\n" "${webapp_wordlists[@]}" | grep -En "^""${list}""$" | awk -F":" '{print $1}')
+                for list in "${enum_wordlists[@]}"; do
+                    index=$(printf "%s\n" "${enum_wordlists[@]}" | grep -En "^""${list}""$" | awk -F":" '{print $1}')
                     urls_tested=1
                     if [ -s "${list}" ]; then
                         while IFS= read -r url; do
@@ -123,15 +154,30 @@ webapp_enum(){
                     | grep -E "($(echo ${webapp_file_extensions} | sed 's/,/|/g'))$" \
                     | notify "${notify_options[@]}" -id "${notify_files_channel}" > /dev/null 2>&1
                 # echo "Done!"
+
+                # item 1.4: re-test only the paths gobuster/dirsearch/ffuf
+                # already flagged as 403 against a small set of known
+                # bypass techniques — never a second full enumeration.
+                webapp_403_bypass_retry "${target}"
+
+                # item 1.6: recursively re-fuzz any directory ffuf found
+                # at this depth, bounded by webapp_fuzz_recursion_depth.
+                # Passes depth+1 to itself (see webapp_enum_recursive()
+                # below) rather than calling a separate "real enum"
+                # function, so recursive calls get the exact same
+                # backup-name/403-bypass treatment as the top-level call.
+                webapp_enum_recursive "${target}" "${depth}"
             else
                 echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Array of wordlists is empty. Stopping the script!"
                 echo -e "Array of wordlists is empty. Stopping the script!" | notify "${notify_options[@]}" -id "${notify_recon_channel}" > /dev/null 2>&1
+                [[ -n "${backup_names_wordlist}" ]] && rm -f "${backup_names_wordlist}"
                 message "${target}" failed
                 exit 1
             fi
         else
             echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Make sure the directories structure was created. Stopping the script!"
             echo -e "Make sure the directories structure was created. Stopping the script!" | notify "${notify_options[@]}" -id "${notify_recon_channel}" > /dev/null 2>&1
+            [[ -n "${backup_names_wordlist}" ]] && rm -f "${backup_names_wordlist}"
             message "${target}" failed
             exit 1
         fi
@@ -140,10 +186,137 @@ webapp_enum(){
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Make sure the ${urls_file} exist and isn't empty. You probably forgot to add --webapp-discovery option to execute, or really, we have a problem with script execution."
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} You probably forgot to add --webapp-discovery option to execute, or really, we have a problem with script execution."
         echo -e "Make sure the ${urls_file} exist and isn't empty. \nYou probably forgot to add --webapp-discovery option to execute, or really, we have a problem with script execution." | notify "${notify_options[@]}" -id "${notify_recon_channel}" > /dev/null 2>&1
+        [[ -n "${backup_names_wordlist}" ]] && rm -f "${backup_names_wordlist}"
         message "${target}" failed
         exit 1
     fi
+    [[ -n "${backup_names_wordlist}" ]] && rm -f "${backup_names_wordlist}"
     echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Web application enumeration is done!"
+}
+
+# webapp_403_bypass_retry — item 1.4. Re-tests ONLY the paths
+# gobuster/dirsearch/ffuf already flagged as 403 in this run's own
+# webapp_enum_dir output, against a small set of known bypass
+# techniques (collector_403_bypass_wordlist). Never a second full
+# enumeration — the input set is exactly whatever already came back 403.
+webapp_403_bypass_retry(){
+    local target="$1"
+    local url technique header_or_marker header_value result_status
+    local -a curl_proxy_args=()
+    [[ -n "${use_proxy}" && "${use_proxy}" == "yes" ]] && curl_proxy_args=(--proxy "${proxy_ip}")
+
+    if [[ ! -s "${collector_403_bypass_wordlist}" ]]; then
+        return 0
+    fi
+
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Retrying 403 hits with known bypass techniques... "
+
+    # Pull 403 URLs out of this run's own gobuster/dirsearch/ffuf output —
+    # same 3 file-name globs the notification block above already reads,
+    # just filtered for status 403 instead of 200.
+    local -a forbidden_urls=()
+    mapfile -t -O "${#forbidden_urls[@]}" forbidden_urls < <(
+        grep --color=never -Ehr "^\[.*\] 403 -" "${webapp_enum_dir}/" 2>/dev/null | awk '{print $6}'
+    )
+    mapfile -t -O "${#forbidden_urls[@]}" forbidden_urls < <(
+        grep --color=never -Ehr "\(Status: 403\)" "${webapp_enum_dir}/" 2>/dev/null | awk '{print $1}'
+    )
+    mapfile -t -O "${#forbidden_urls[@]}" forbidden_urls < <(
+        find "${webapp_enum_dir}" -maxdepth 1 -type f -name '*.ffuf.*' -exec \
+            awk -F',' 'NR>1 && $5=="403" {print $2}' {} + 2>/dev/null
+    )
+
+    if [[ "${#forbidden_urls[@]}" -eq 0 ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} 403 bypass: nothing to retry, no 403 hits in this run."
+        return 0
+    fi
+
+    : > "${report_dir}/webapp_403_bypass.txt"
+    for url in "${forbidden_urls[@]}"; do
+        [[ -z "${url}" ]] && continue
+        while IFS='|' read -r technique header_or_marker; do
+            [[ -z "${technique}" || "${technique}" =~ ^[[:space:]]*# ]] && continue
+            case "${header_or_marker}" in
+                PATH_DOUBLE_SLASH)
+                    result_status="$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" -s -o /dev/null -w '%{http_code}' "${url//\///\/\/}" 2>>"${log_execution_file}")"
+                    ;;
+                PATH_SEMICOLON)
+                    result_status="$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" -s -o /dev/null -w '%{http_code}' "${url};/" 2>>"${log_execution_file}")"
+                    ;;
+                PATH_TRAILING_SLASH)
+                    result_status="$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" -s -o /dev/null -w '%{http_code}' "${url}/" 2>>"${log_execution_file}")"
+                    ;;
+                PATH_DOT_SEGMENT)
+                    result_status="$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" -s -o /dev/null -w '%{http_code}' "${url}/./" 2>>"${log_execution_file}")"
+                    ;;
+                PATH_ENCODED_SLASH)
+                    result_status="$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" -s -o /dev/null -w '%{http_code}' "${url}%2f" 2>>"${log_execution_file}")"
+                    ;;
+                PATH_CASE_MANGLE)
+                    result_status="$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" -s -o /dev/null -w '%{http_code}' "$(echo "${url}" | sed 's/.*/\U&/')" 2>>"${log_execution_file}")"
+                    ;;
+                *)
+                    header_value="${header_or_marker//\{path\}/${url}}"
+                    result_status="$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" -s -o /dev/null -w '%{http_code}' -H "${header_value}" "${url}" 2>>"${log_execution_file}")"
+                    ;;
+            esac
+            [[ "${result_status}" == "200" ]] && echo -e "${url}\t${technique}\t${result_status}" >> "${report_dir}/webapp_403_bypass.txt"
+        done < "${collector_403_bypass_wordlist}"
+    done
+
+    if [[ -s "${report_dir}/webapp_403_bypass.txt" ]]; then
+        sort -u -o "${report_dir}/webapp_403_bypass.txt" "${report_dir}/webapp_403_bypass.txt"
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} 403 bypass: $(wc -l < "${report_dir}/webapp_403_bypass.txt") hit(s) → ${report_dir}/webapp_403_bypass.txt"
+        cat "${report_dir}/webapp_403_bypass.txt" | notify "${notify_options[@]}" -id "${notify_files_channel}" > /dev/null 2>&1
+    fi
+}
+
+# webapp_enum_recursive — item 1.6. After ffuf's own run at the current
+# depth, pulls any 2xx/3xx hit that looks like a directory (ends in "/",
+# no file extension) out of this run's ffuf CSV output and re-invokes
+# webapp_enum() against each one at depth+1 — so the next level gets
+# exactly the same backup-name-wordlist/403-bypass treatment as the
+# top-level call, not a stripped-down "real enum" path.
+#
+# Bounded by webapp_fuzz_recursion_depth (conf.d/functions.conf) — the
+# real risk here isn't the depth number itself, it's fan-out: each extra
+# level re-runs the full gobuster/dirsearch/ffuf pass against every
+# directory found at the previous depth, so an unbounded depth against a
+# target with many real directories is exponential, not linear.
+webapp_enum_recursive(){
+    local target="$1"
+    local depth="$2"
+    local next_depth=$((depth + 1))
+    local found_dir
+
+    [[ "${next_depth}" -ge "${webapp_fuzz_recursion_depth:-2}" ]] && return 0
+
+    local -a candidate_dirs=()
+    mapfile -t candidate_dirs < <(
+        find "${webapp_enum_dir}" -maxdepth 1 -type f -name '*.ffuf.*' -exec \
+            awk -F',' 'NR>1 && ($5 ~ /^2[0-9][0-9]$/ || $5 ~ /^3[0-9][0-9]$/) {print $2}' {} + 2>/dev/null \
+            | grep -E '/$' \
+            | grep -vE '\.[A-Za-z0-9]{1,8}/$' \
+            | sort -u
+    )
+
+    [[ "${#candidate_dirs[@]}" -eq 0 ]] && return 0
+
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Recursive fuzzing: ${#candidate_dirs[@]} director(y/ies) found at depth ${depth}, descending to depth ${next_depth}... "
+
+    local recursive_urls_file
+    recursive_urls_file="$(mktemp -t collector_recursive_urls.XXXXXX)"
+    for found_dir in "${candidate_dirs[@]}"; do
+        [[ -z "${found_dir}" ]] && continue
+        echo "${found_dir}" >> "${recursive_urls_file}"
+    done
+
+    if [[ -s "${recursive_urls_file}" ]]; then
+        webapp_enum "${target}" "${recursive_urls_file}" "${next_depth}"
+    else
+        log_source_error "webapp_enum_recursive" "no valid directory candidates survived filtering at depth ${depth}"
+    fi
+    rm -f "${recursive_urls_file}"
 }
 
 webapp_tech(){

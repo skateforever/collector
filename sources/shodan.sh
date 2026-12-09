@@ -24,6 +24,12 @@ shodan-src(){
         shodan search --no-color --fields hostnames hostname:"${domain}" \
             > "${tmp_dir}/shodan_output.tmp" \
             2>> "${log_execution_file}"
+        local shodan_exit="$?"
+        # shodan CLI exits non-zero on auth/quota/API errors (it prints
+        # the reason to stderr, already captured in log_execution_file
+        # above) — a zero exit with an empty result file is a legitimate
+        # "no hosts found", not a failure.
+        [[ "${shodan_exit}" -ne 0 ]] && log_source_error "shodan" "shodan CLI exited ${shodan_exit}, see log for details"
         # echo "Done!"
         sleep 1
     fi

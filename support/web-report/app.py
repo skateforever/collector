@@ -26,7 +26,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flask import Flask, abort, g, render_template, request
+from flask import Flask, Response, abort, g, render_template, request
 
 # Fallbacks are anchored to this file's own location, not the process's
 # CWD — "collector-results" / "." used to resolve relative to wherever
@@ -175,14 +175,20 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "ips":                         {"file": "infra_ipv4.txt",                   "label": "IPs",                       "hint": "ip"},
     "infra_as":                    {"file": "infra_as.txt",                     "label": "AS / BGP info",             "hint": "raw"},
     "infra_blocks":                {"file": "infra_blocks.txt",                 "label": "Netblocks",                 "hint": "raw"},
+    "s3_buckets":                  {"file": "s3_buckets_found.txt",             "label": "S3 buckets found",          "hint": "raw"},
     # Web
     "webapp_consolidated":         {"file": "webapp_consolidated.txt",          "label": "Consolidated URLs",         "hint": "url"},
+    "webapp_params":               {"file": "webapp_params.txt",                "label": "URLs with parameters",      "hint": "url"},
     "robots_urls":                 {"file": "robots_urls.txt",                  "label": "robots.txt URLs",           "hint": "url"},
     "vhosts_strong":               {"file": "etc_hosts_file.txt",               "label": "vhosts (/etc/hosts)",       "hint": "host"},
     # Recon
     "emails":                      {"file": "email_recon.txt",                  "label": "Emails",                    "hint": "host"},
     "js_secrets":                  {"file": "webapp_js_secrets.txt",            "label": "JS secrets",                "hint": "comment"},
     "js_params":                   {"file": "webapp_js_params.txt",             "label": "JS params (DOM sinks)",     "hint": "comment"},
+    "risky_content":               {"file": "webapp_risky_content.txt",         "label": "Risky response content",   "hint": "comment"},
+    "reflection":                  {"file": "webapp_reflection_candidates.txt", "label": "Reflected parameter candidates", "hint": "url"},
+    "bypass_403":                  {"file": "webapp_403_bypass.txt",            "label": "403 bypass hits",           "hint": "url"},
+    "dependency_confusion":        {"file": "dependency_confusion_candidates.txt", "label": "Dependency confusion candidates", "hint": "comment"},
 }
 
 
@@ -280,6 +286,106 @@ def parse_takeover(path: Path) -> list[dict]:
     return out
 
 
+# webapp_saas_misconfig.txt (webapp_exposure_scan(), items 2.5/2.6) is
+# TAB-separated: url  service  severity  match-or-status. severity is
+# already info/medium/high (saas-fingerprints.txt's own 4th column), no
+# mapping table needed here unlike _TAKEOVER_SEVERITY's STRONG/MEDIUM/WEAK.
+def parse_saas_misconfig(path: Path) -> list[dict]:
+    """Parse webapp_saas_misconfig.txt into the same finding-dict shape
+    parse_nuclei()/parse_takeover() produce, so it merges into the same
+    findings list with zero template changes."""
+    out: list[dict] = []
+    if not path.is_file():
+        return out
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 4:
+                out.append({"template": "saas-misconfig-unknown", "proto": "http", "severity": "unknown", "url": line, "extras": "", "raw": line})
+                continue
+            url, service, severity, match = parts
+            out.append({
+                "template": f"saas-misconfig-{service}",
+                "proto": "http",
+                "severity": severity if severity in ("info", "low", "medium", "high", "critical") else "unknown",
+                "url": url,
+                "extras": match,
+                "raw": line,
+            })
+    return out
+
+
+# webapp_graphql_introspection.txt (graphql_introspection_scan(), item 1.1)
+# is TAB-separated: url  finding. Every row that exists is a finding — the
+# scanner only ever writes a line when introspection is confirmed enabled,
+# so there's no extra field to classify; severity is hardcoded high
+# (introspection exposed facilitates further attack against the schema).
+def parse_graphql_introspection(path: Path) -> list[dict]:
+    """Parse webapp_graphql_introspection.txt into the same finding-dict
+    shape parse_nuclei()/parse_takeover()/parse_saas_misconfig() produce,
+    so it merges into the same findings list with zero template changes."""
+    out: list[dict] = []
+    if not path.is_file():
+        return out
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 2:
+                out.append({"template": "graphql-introspection-unknown", "proto": "http", "severity": "unknown", "url": line, "extras": "", "raw": line})
+                continue
+            url, finding = parts
+            out.append({
+                "template": "graphql-introspection-enabled",
+                "proto": "http",
+                "severity": "high",
+                "url": url,
+                "extras": finding,
+                "raw": line,
+            })
+    return out
+
+
+# s3_buckets_found.txt (s3_bucket_scan(), item 2.4) is TAB-separated:
+# bucket  status, where status is public-read or exists-private — a 404
+# (bucket doesn't exist) is never written to this file in the first
+# place, so every row here is already a real finding. public-read (the
+# bucket's contents are publicly listable) is the severity-bearing case;
+# exists-private just confirms the name is taken, informational only.
+def parse_s3_bucket_scan(path: Path) -> list[dict]:
+    """Parse s3_buckets_found.txt into the same finding-dict shape
+    parse_nuclei()/parse_takeover()/parse_saas_misconfig()/
+    parse_graphql_introspection() produce, so it merges into the same
+    findings list with zero template changes."""
+    out: list[dict] = []
+    if not path.is_file():
+        return out
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 2:
+                out.append({"template": "s3-bucket-unknown", "proto": "http", "severity": "unknown", "url": line, "extras": "", "raw": line})
+                continue
+            bucket, status = parts
+            out.append({
+                "template": "s3-bucket-public-read" if status == "public-read" else "s3-bucket-exists-private",
+                "proto": "http",
+                "severity": "high" if status == "public-read" else "info",
+                "url": f"{bucket}.s3.amazonaws.com",
+                "extras": status,
+                "raw": line,
+            })
+    return out
+
+
 def paginate(items: list, page: int, per_page: int) -> tuple[list, int, int]:
     """Return (page_slice, total, pages). 1-indexed pages."""
     total = len(items)
@@ -348,12 +454,39 @@ def index():
         """
     )
 
+    # Cross-target trend: same chart dict shape target_detail() already
+    # builds for a single domain's runs, but summed across every domain
+    # per run_date instead of listing one domain's own runs.
+    trend_rows = query(
+        """
+        SELECT run_date,
+               SUM(subdomains)          AS subdomains,
+               SUM(webapp_consolidated) AS webapp_consolidated,
+               SUM(findings_critical)   AS findings_critical,
+               SUM(findings_high)       AS findings_high,
+               SUM(js_secrets)          AS js_secrets
+        FROM recon_runs
+        WHERE run_date IS NOT NULL
+        GROUP BY run_date
+        ORDER BY run_date
+        """
+    )
+    chart = {
+        "labels": [r["run_date"] for r in trend_rows],
+        "subdomains": [r["subdomains"] or 0 for r in trend_rows],
+        "webapp_consolidated": [r["webapp_consolidated"] or 0 for r in trend_rows],
+        "findings_high": [r["findings_high"] or 0 for r in trend_rows],
+        "findings_critical": [r["findings_critical"] or 0 for r in trend_rows],
+        "js_secrets": [r["js_secrets"] or 0 for r in trend_rows],
+    }
+
     return render_template(
         "index.html",
         targets_total=targets_total,
         runs_total=runs_total,
         totals=totals,
         rows=rows,
+        chart=chart,
     )
 
 
@@ -497,9 +630,12 @@ def artifact(domain: str, run_id: str, kind: str):
 @app.route("/targets/<domain>/<run_id>/findings")
 def findings(domain: str, run_id: str):
     """Nuclei findings (nuclei_scan.result + nuclei_web_fuzzing.result) plus
-    subdomain-takeover candidates (domains_takeover.txt), parsed and merged
-    into one list. Supports filtering by severity (multi-select) and
-    free-text search across template/url."""
+    subdomain-takeover candidates (domains_takeover.txt), SaaS
+    misconfiguration hits (webapp_saas_misconfig.txt), GraphQL
+    introspection exposure (webapp_graphql_introspection.txt) and public S3
+    buckets (s3_buckets_found.txt), parsed and merged into one list.
+    Supports filtering by severity (multi-select) and free-text search
+    across template/url."""
     run = _get_run_or_404(domain, run_id)
     base = safe_report_path(run["report_dir"])
 
@@ -514,6 +650,21 @@ def findings(domain: str, run_id: str):
     takeover_path = safe_report_path(run["report_dir"], "domains_takeover.txt")
     for f in parse_takeover(takeover_path):
         f["source"] = "domains_takeover.txt"
+        findings_all.append(f)
+
+    saas_misconfig_path = safe_report_path(run["report_dir"], "webapp_saas_misconfig.txt")
+    for f in parse_saas_misconfig(saas_misconfig_path):
+        f["source"] = "webapp_saas_misconfig.txt"
+        findings_all.append(f)
+
+    graphql_introspection_path = safe_report_path(run["report_dir"], "webapp_graphql_introspection.txt")
+    for f in parse_graphql_introspection(graphql_introspection_path):
+        f["source"] = "webapp_graphql_introspection.txt"
+        findings_all.append(f)
+
+    s3_bucket_path = safe_report_path(run["report_dir"], "s3_buckets_found.txt")
+    for f in parse_s3_bucket_scan(s3_bucket_path):
+        f["source"] = "s3_buckets_found.txt"
         findings_all.append(f)
 
     # Severity filter — accept ?severity=critical&severity=high...
@@ -557,6 +708,205 @@ def findings(domain: str, run_id: str):
         pages=pages,
         total=total,
         base_dir=str(base),
+    )
+
+
+@app.route("/findings")
+def findings_global():
+    """Cross-target findings — same severity/text filtering as the
+    per-run findings() route above, but reads the `findings` table
+    (item 2.1) instead of re-parsing every run's raw artifact files, so
+    it can span every domain/run without re-opening report_dir N times.
+    Adds a `source` filter too, since the table already carries that
+    column (nuclei_scan.result / domains_takeover.txt / ...)."""
+    sev_filter = {s.lower() for s in request.args.getlist("severity") if s}
+    domain_filter = request.args.get("domain", "").strip()
+    source_filter = request.args.get("source", "").strip()
+    q = request.args.get("q", "").strip()
+
+    # Base filter (domain/source/q) shared by both the chip-row counts and
+    # the main listing — severity is layered on top of this ONLY for the
+    # main listing, so the chips always reflect "what domain/source/q
+    # leaves behind" regardless of which severities are currently toggled.
+    base_where = []
+    base_params: list = []
+    if domain_filter:
+        base_where.append("domain LIKE ? COLLATE NOCASE")
+        base_params.append(f"%{domain_filter}%")
+    if source_filter:
+        base_where.append("source = ?")
+        base_params.append(source_filter)
+    if q:
+        base_where.append("(template LIKE ? OR url LIKE ?)")
+        needle = f"%{q}%"
+        base_params.extend([needle, needle])
+
+    counts = {k: 0 for k in SEVERITY_KEYS}
+    counts["unknown"] = 0
+    base_where_sql = ("WHERE " + " AND ".join(base_where)) if base_where else ""
+    for row in query(
+        f"SELECT severity, COUNT(*) AS c FROM findings {base_where_sql} GROUP BY severity",
+        tuple(base_params),
+    ):
+        counts[row["severity"] or "unknown"] = row["c"]
+
+    where = list(base_where)
+    params = list(base_params)
+    if sev_filter:
+        where.append(f"severity IN ({','.join('?' * len(sev_filter))})")
+        params.extend(sev_filter)
+    where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+
+    total = query_one(f"SELECT COUNT(*) AS c FROM findings {where_sql}", tuple(params))["c"]
+    page = max(int(request.args.get("page", "1") or 1), 1)
+    per_page = 100
+    pages = max((total + per_page - 1) // per_page, 1) if total else 1
+    page = max(min(page, pages), 1)
+    offset = (page - 1) * per_page
+
+    rows = query(
+        f"""
+        SELECT * FROM findings {where_sql}
+        ORDER BY ingested_at DESC
+        LIMIT ? OFFSET ?
+        """,
+        tuple(params) + (per_page, offset),
+    )
+
+    sources = [r["source"] for r in query("SELECT DISTINCT source FROM findings ORDER BY source")]
+
+    return render_template(
+        "findings_global.html",
+        findings=rows,
+        counts=counts,
+        sev_filter=sev_filter,
+        domain=domain_filter,
+        source=source_filter,
+        sources=sources,
+        q=q,
+        page=page,
+        pages=pages,
+        total=total,
+    )
+
+
+@app.route("/assets")
+def assets_global():
+    """Cross-target asset inventory (item 4.2) — every subdomain/ip/webapp
+    ever seen for any domain, from the `assets` table (item 4.1), with its
+    cross-run first/last-seen lifecycle. Same request.args filter idiom as
+    findings_global() above (domain/q base filters feed both the status
+    chip counts and the main listing; status itself only narrows the main
+    listing). status is derived at query time, never stored: an asset is
+    'active' when its last_seen_run_id matches the domain's current
+    latest_run, 'stale' otherwise (seen before, absent from the most
+    recent run) — same CASE expression the schema file's own comment
+    describes. exposure score (item 4.3) is a second query: finding count
+    from the `findings` table (item 2.1) per asset, joined by substring
+    match on url (findings.url is always a full URL or bare host string,
+    assets.value is a bare host/ip for subdomain/ip assets and a full URL
+    for webapp assets — a LIKE match on the asset value is what actually
+    lines up across both shapes, an exact equality would miss the webapp
+    case's own full-URL findings rows)."""
+    asset_type_filter = request.args.get("asset_type", "").strip()
+    domain_filter = request.args.get("domain", "").strip()
+    status_filter = request.args.get("status", "").strip()
+    q = request.args.get("q", "").strip()
+
+    status_case = """
+        CASE WHEN a.last_seen_run_id = (
+                 SELECT run_id FROM latest_run WHERE domain = a.domain
+             )
+             THEN 'active' ELSE 'stale' END
+    """
+
+    base_where = []
+    base_params: list = []
+    if domain_filter:
+        base_where.append("a.domain LIKE ? COLLATE NOCASE")
+        base_params.append(f"%{domain_filter}%")
+    if q:
+        base_where.append("a.value LIKE ?")
+        base_params.append(f"%{q}%")
+    base_where_sql = ("WHERE " + " AND ".join(base_where)) if base_where else ""
+
+    # Status-chip counts: base filters (domain/q) only, same "chips show
+    # what the OTHER filters leave behind" rule findings_global() follows.
+    status_counts = {"active": 0, "stale": 0}
+    for row in query(
+        f"""
+        SELECT {status_case} AS status, COUNT(*) AS c
+        FROM assets a {base_where_sql}
+        GROUP BY status
+        """,
+        tuple(base_params),
+    ):
+        status_counts[row["status"]] = row["c"]
+
+    asset_types = [r["asset_type"] for r in query("SELECT DISTINCT asset_type FROM assets ORDER BY asset_type")]
+
+    where = list(base_where)
+    params = list(base_params)
+    if asset_type_filter:
+        where.append("a.asset_type = ?")
+        params.append(asset_type_filter)
+    where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+
+    # status is a computed column, not a real one, so SQLite won't take a
+    # plain WHERE on it against the base `assets` table (HAVING needs a
+    # GROUP BY this query doesn't have) — wrap the status+exposure-score
+    # SELECT in a subquery and filter THAT by status instead.
+    status_params = list(params)
+    outer_where = []
+    if status_filter in ("active", "stale"):
+        outer_where.append("status = ?")
+        status_params.append(status_filter)
+    outer_where_sql = ("WHERE " + " AND ".join(outer_where)) if outer_where else ""
+
+    total = query_one(
+        f"""
+        SELECT COUNT(*) AS c FROM (
+            SELECT {status_case} AS status FROM assets a {where_sql}
+        ) {outer_where_sql}
+        """,
+        tuple(status_params),
+    )["c"]
+    page = max(int(request.args.get("page", "1") or 1), 1)
+    per_page = 100
+    pages = max((total + per_page - 1) // per_page, 1) if total else 1
+    page = max(min(page, pages), 1)
+    offset = (page - 1) * per_page
+
+    # Exposure score (item 4.3): a LEFT JOIN-style correlated subquery so
+    # an asset with zero findings still shows up (score 0), not just the
+    # ones that have any.
+    rows = query(
+        f"""
+        SELECT * FROM (
+            SELECT a.*, {status_case} AS status,
+                   (SELECT COUNT(*) FROM findings f
+                    WHERE f.domain = a.domain AND f.url LIKE '%' || a.value || '%') AS exposure_score
+            FROM assets a
+            {where_sql}
+        ) {outer_where_sql}
+        ORDER BY exposure_score DESC, last_seen_run_id DESC
+        LIMIT ? OFFSET ?
+        """,
+        tuple(status_params) + (per_page, offset),
+    )
+
+    return render_template(
+        "assets_global.html",
+        assets=rows,
+        status_counts=status_counts,
+        asset_type=asset_type_filter,
+        asset_types=asset_types,
+        domain=domain_filter,
+        status=status_filter,
+        q=q,
+        page=page,
+        pages=pages,
+        total=total,
     )
 
 
@@ -678,6 +1028,127 @@ def diff_runs(domain: str):
         "diff.html",
         target=target, a=a, b=b, sections=sections,
     )
+
+
+# Same finding sources + merge logic as findings() above, factored out so
+# export_run() (item 3.3) can reuse it without re-querying/re-parsing by
+# hand. findings() itself still does its own severity/q filtering and
+# pagination on top of this — export_run() wants the raw, unfiltered,
+# unpaginated list for a single run.
+def _collect_findings_for_run(run) -> list[dict]:
+    findings_all: list[dict] = []
+    for fname in ("nuclei_scan.result", "nuclei_web_fuzzing.result"):
+        fpath = safe_report_path(run["report_dir"], "scan", "nuclei", fname)
+        for f in parse_nuclei(fpath):
+            f["source"] = fname
+            findings_all.append(f)
+
+    takeover_path = safe_report_path(run["report_dir"], "domains_takeover.txt")
+    for f in parse_takeover(takeover_path):
+        f["source"] = "domains_takeover.txt"
+        findings_all.append(f)
+
+    saas_misconfig_path = safe_report_path(run["report_dir"], "webapp_saas_misconfig.txt")
+    for f in parse_saas_misconfig(saas_misconfig_path):
+        f["source"] = "webapp_saas_misconfig.txt"
+        findings_all.append(f)
+
+    graphql_introspection_path = safe_report_path(run["report_dir"], "webapp_graphql_introspection.txt")
+    for f in parse_graphql_introspection(graphql_introspection_path):
+        f["source"] = "webapp_graphql_introspection.txt"
+        findings_all.append(f)
+
+    s3_bucket_path = safe_report_path(run["report_dir"], "s3_buckets_found.txt")
+    for f in parse_s3_bucket_scan(s3_bucket_path):
+        f["source"] = "s3_buckets_found.txt"
+        findings_all.append(f)
+
+    sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4, "unknown": 5}
+    findings_all.sort(key=lambda f: (sev_order.get(f["severity"], 9), f["template"]))
+    return findings_all
+
+
+@app.route("/targets/<domain>/<run_id>/export")
+def export_run(domain: str, run_id: str):
+    """Standalone, self-contained HTML snapshot of one run — same data
+    target_detail()/findings() already assemble, rendered into a single
+    file with inlined CSS and no CDN/HTMX dependencies, so it still opens
+    and reads correctly offline or years after this dashboard is gone.
+    Downloaded as an attachment rather than rendered inline."""
+    run = _get_run_or_404(domain, run_id)
+
+    findings_all = _collect_findings_for_run(run)
+
+    subdomains_path = safe_report_path(run["report_dir"], ARTIFACT_KINDS["subdomains_alive"]["file"])
+    subdomains = _read_lines(subdomains_path)
+
+    html = render_template(
+        "export_standalone.html",
+        domain=domain,
+        run=run,
+        findings=findings_all,
+        subdomains=subdomains,
+        generated_at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+    )
+    return Response(
+        html,
+        mimetype="text/html",
+        headers={"Content-Disposition": f'attachment; filename="{domain}-{run_id}.html"'},
+    )
+
+
+# Minimum query length for /search (item 3.4): a 1-2 char query against
+# every *.txt file of every known run's report_dir is the one pathological
+# case worth a trivial guard — full grep-on-demand over the whole corpus
+# for "e" or "a" would be slow and the results list useless anyway.
+SEARCH_MIN_QUERY_LEN = 3
+
+
+@app.route("/search")
+def search():
+    """Cross-target text search: grep-on-demand over every known run's
+    report_dir/*.txt files. Deliberately not FTS5-indexed — TODO.md's own
+    text for this item says not to build that until the grep version
+    actually hurts in practice. Only searches each target's LATEST run
+    (via the latest_run view), not every historical run, to keep this
+    bounded as the number of runs grows."""
+    q = request.args.get("q", "").strip()
+    if not q or len(q) < SEARCH_MIN_QUERY_LEN:
+        return render_template("search.html", results=[], q=q, too_short=bool(q and len(q) < SEARCH_MIN_QUERY_LEN))
+
+    needle = q.lower()
+    results: list[dict] = []
+    for run in query("SELECT domain, run_id, report_dir FROM latest_run"):
+        if not run["report_dir"]:
+            continue
+        try:
+            base = safe_report_path(run["report_dir"])
+        except Exception:
+            continue
+        if not base.is_dir():
+            continue
+        for txt_file in sorted(base.glob("*.txt")):
+            try:
+                text = txt_file.read_text(errors="replace")
+            except OSError:
+                continue
+            for line_no, line in enumerate(text.splitlines(), 1):
+                if needle in line.lower():
+                    results.append({
+                        "domain": run["domain"],
+                        "run_id": run["run_id"],
+                        "file": txt_file.name,
+                        "line_no": line_no,
+                        "line": line,
+                    })
+                    if len(results) >= 200:
+                        break
+            if len(results) >= 200:
+                break
+        if len(results) >= 200:
+            break
+
+    return render_template("search.html", results=results, q=q, too_short=False)
 
 
 @app.route("/health")

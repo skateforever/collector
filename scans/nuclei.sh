@@ -6,13 +6,13 @@
 # And is responsible to get the functions:                  #
 #                                                           #
 #   * nuclei_scan                                           #
+#   * nuclei_scan_by_stack                                  #
 #                                                           #
 #############################################################
 
 nuclei_scan(){
     local target="$1"
     local urls_file="$2"
-    local url
     local url
     echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Executing nuclei scan... "
     if [ "$#" != 2 ] || [ ! -s "${urls_file}" ]; then
@@ -24,8 +24,20 @@ nuclei_scan(){
     else
         if [ -s "${urls_file}" ]; then
             if [ -d "${report_dir}" ] && [ -d "${nuclei_dir}" ]; then
-                nuclei -no-color -silent -update > /dev/null 2>&1
-                nuclei -no-color -silent -update-templates > /dev/null 2>&1
+                nuclei -no-color -silent -update > /dev/null 2>> "${log_execution_file}"
+                local nuclei_update_exit="$?"
+                nuclei -no-color -silent -update-templates > /dev/null 2>> "${log_execution_file}"
+                local nuclei_update_templates_exit="$?"
+                # A failed update means the scan below still runs, but
+                # against whatever templates were already on disk (stale,
+                # or missing entirely on a fresh container with no network
+                # at update time) — that's a real, silent gap today: both
+                # commands threw stderr away entirely, so there was no way
+                # to tell "ran the latest templates" from "network/update
+                # failed and ran with whatever was already there".
+                if [[ "${nuclei_update_exit}" -ne 0 || "${nuclei_update_templates_exit}" -ne 0 ]]; then
+                    log_source_error "nuclei" "template update failed (-update exit ${nuclei_update_exit}, -update-templates exit ${nuclei_update_templates_exit}), scan proceeded with existing templates — see log for details"
+                fi
                 local -a nucleinpids=()
                 while IFS= read -r url; do
                     unset user_agent
@@ -85,4 +97,53 @@ nuclei_scan(){
         fi
     fi
     echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Web application vunerability scan is done!"
+}
+
+# nuclei_scan_by_stack — item 2.3. webapp_tech() (functions/webapp_enum.sh)
+# already detects each URL's stack via httpx -tech-detect, but that result
+# never selects nuclei templates automatically. This reads webapp_tech()'s
+# REAL output shape: one <host>.tech file per URL under ${webapp_tech_dir}
+# (curl -I headers + httpx -title -tech-detect output appended), not a
+# single consolidated webapp_tech.txt.
+#
+# TODO.md's original sketch for this item did `grep -l "${fingerprint}"
+# "${tech_file}"` against what it assumed was ONE file — with a single
+# file, `-l` just echoes that same filename back on a match, so the
+# "matched_hosts" variable it built was never usable as a target list.
+# Fixed here by recomputing each URL's .tech filename with the exact same
+# sed transform webapp_tech() uses to produce the "tech by headers" file
+# name (http(s):// → http_/https_, ':' → '_', trailing '/' dropped, '/' →
+# '_'), then grepping that specific file's CONTENT for the fingerprint —
+# content match decides whether this host's URL feeds the tagged nuclei
+# pass, not a cross-file filename collision.
+nuclei_scan_by_stack(){
+    local target="$1"
+    local urls_file="$2"
+    local tech_map="${collector_tech_nuclei_map}"
+    local url name tech_file fingerprint tag
+    local -a matched_urls
+
+    [[ -s "${urls_file}" ]] || return 0
+    [[ -s "${tech_map}" ]] || return 0
+    [[ -d "${webapp_tech_dir}" ]] || return 0
+
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Re-running nuclei with stack-specific tags... "
+
+    while IFS='|' read -r fingerprint tag; do
+        [[ -z "${fingerprint}" || "${fingerprint}" =~ ^[[:space:]]*# || -z "${tag}" ]] && continue
+        matched_urls=()
+        while IFS= read -r url; do
+            [[ -z "${url}" ]] && continue
+            name="$(echo "${url}" | sed -e "s/http:\/\//http_/" -e "s/https:\/\//https_/" -e "s/:/_/" -e "s/\/$//" -e "s/\//_/g")"
+            tech_file="${webapp_tech_dir}/${name}.tech"
+            [[ -s "${tech_file}" ]] || continue
+            grep -qi "${fingerprint}" "${tech_file}" && matched_urls+=("${url}")
+        done < "${urls_file}"
+        [[ "${#matched_urls[@]}" -eq 0 ]] && continue
+
+        echo "printf '%s\\n' \"\${matched_urls[@]}\" | nuclei ${nuclei_options[*]} -tags ${tag}" >> "${log_execution_file}"
+        printf '%s\n' "${matched_urls[@]}" | nuclei "${nuclei_options[@]}" -tags "${tag}" >> "${nuclei_scan_file}" 2>> "${log_execution_file}"
+    done < "${tech_map}"
+
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Nuclei by-stack pass done."
 }

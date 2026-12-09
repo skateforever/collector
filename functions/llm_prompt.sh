@@ -14,6 +14,35 @@
 #                                                           #
 #############################################################
 
+# _llm_infra_summary — item 2.2. infra_as.txt/infra_blocks.txt (from
+# functions/infra.sh) already exist on disk by the time build_llm_prompt()
+# runs, but only as raw artifacts an LLM has to re-derive structure from
+# itself. This formats the same data into a 2-3 line plain-English summary
+# instead — zero new scan, just reading+formatting files that already
+# exist.
+#
+# infra_as.txt's real format (whois.cymru.com -v output, piped through
+# `tail -n +2` so only the header line below survives as line 1):
+#   AS      | IP               | BGP Prefix          | CC | Registry | Allocated  | AS Name
+#   15169   | 8.8.8.8          | 8.8.8.0/24          | US | arin     | 1992-12-01 | GOOGLE, US
+# Pipe-separated, not a 2nd whitespace field like TODO.md's original sketch
+# assumed — field 7 (AS Name) is what's actually useful for a "hosted on"
+# summary, not field 2. `-F'|'` + trimming whitespace per field.
+#
+# infra_blocks.txt is one CIDR-looking whois line per block (e.g.
+# "inetnum:        203.0.113.0/24" or a bare "203.0.113.0/24" depending on
+# which registry's whois format matched) — already one entry per line as
+# TODO.md assumed, no field extraction needed.
+_llm_infra_summary(){
+    [[ -s "${report_dir}/infra_as.txt" ]] || return 0
+    local as_names
+    as_names="$(awk -F'|' 'NR>1 && NF>=7 {gsub(/^[ \t]+|[ \t]+$/, "", $7); if ($7 != "") print $7}' "${report_dir}/infra_as.txt" | sort -u | paste -sd, -)"
+    [[ -n "${as_names}" ]] && echo "Hosted on: ${as_names}"
+    if [[ -s "${report_dir}/infra_blocks.txt" ]]; then
+        echo "Netblocks: $(grep -oE '[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}' "${report_dir}/infra_blocks.txt" | sort -u | paste -sd, -)"
+    fi
+}
+
 # Internal helper: emits a delimited + optionally truncated section for
 # one artifact file into an already-open output file descriptor.
 # Args: $1=out_file $2=report_dir $3=relative_path $4=max_lines
@@ -87,6 +116,16 @@ build_llm_prompt(){
         -e "s|__REPORT_DIR__|${report_dir}|g" \
         "${header_file}" >> "${out}"
     echo >> "${out}"
+    local infra_summary
+    infra_summary="$(_llm_infra_summary)"
+    if [[ -n "${infra_summary}" ]]; then
+        {
+            echo "===== INFRA SUMMARY ====="
+            echo "${infra_summary}"
+            echo "===== END INFRA SUMMARY ====="
+            echo
+        } >> "${out}"
+    fi
     {
         echo "===== INDEX ====="
         for rel in "${artifacts[@]}"; do

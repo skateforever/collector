@@ -294,12 +294,18 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "ips":                           {"file": "infra_ipv4.txt",               "label": "IPs"},
     "infra_as":                      {"file": "infra_as.txt",                 "label": "AS / BGP info"},
     "infra_blocks":                  {"file": "infra_blocks.txt",             "label": "Netblocks"},
+    "s3_buckets":                    {"file": "s3_buckets_found.txt",         "label": "S3 buckets found"},
     "webapp_consolidated":           {"file": "webapp_consolidated.txt",      "label": "Consolidated URLs"},
+    "webapp_params":                 {"file": "webapp_params.txt",            "label": "URLs with parameters"},
     "robots_urls":                   {"file": "robots_urls.txt",              "label": "robots.txt URLs"},
     "vhosts_strong":                 {"file": "etc_hosts_file.txt",           "label": "vhosts (/etc/hosts)"},
     "emails":                        {"file": "email_recon.txt",              "label": "Emails"},
     "js_secrets":                    {"file": "webapp_js_secrets.txt",        "label": "JS secrets", "skip_comments": True},
     "js_params":                     {"file": "webapp_js_params.txt",         "label": "JS params (DOM sinks)", "skip_comments": True},
+    "risky_content":                 {"file": "webapp_risky_content.txt",     "label": "Risky response content"},
+    "reflection":                    {"file": "webapp_reflection_candidates.txt", "label": "Reflected parameter candidates"},
+    "bypass_403":                    {"file": "webapp_403_bypass.txt",        "label": "403 bypass hits"},
+    "dependency_confusion":          {"file": "dependency_confusion_candidates.txt", "label": "Dependency confusion candidates"},
 }
 
 # Same whitelist as app.py's RAW_FILES.
@@ -372,6 +378,96 @@ def parse_takeover(path: Path) -> list[dict]:
                 "severity": _TAKEOVER_SEVERITY.get(confidence, "info"),
                 "url": vhost,
                 "extras": cname_chain,
+                "raw": line,
+            })
+    return out
+
+
+# Same whitelist/parser duplication rationale as parse_takeover above —
+# see app.py's own parse_saas_misconfig for the full comment.
+# webapp_saas_misconfig.txt (webapp_exposure_scan(), items 2.5/2.6) is
+# TAB-separated: url service severity match-or-status.
+def parse_saas_misconfig(path: Path) -> list[dict]:
+    out: list[dict] = []
+    if not path.is_file():
+        return out
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 4:
+                out.append({"template": "saas-misconfig-unknown", "proto": "http", "severity": "unknown", "url": line, "extras": "", "raw": line})
+                continue
+            url, service, severity, match = parts
+            out.append({
+                "template": f"saas-misconfig-{service}",
+                "proto": "http",
+                "severity": severity if severity in ("info", "low", "medium", "high", "critical") else "unknown",
+                "url": url,
+                "extras": match,
+                "raw": line,
+            })
+    return out
+
+
+# Same whitelist/parser duplication rationale as parse_takeover above —
+# see app.py's own parse_graphql_introspection for the full comment.
+# webapp_graphql_introspection.txt (graphql_introspection_scan(), item 1.1)
+# is TAB-separated: url finding. Every row is a finding (scanner only
+# writes a line when introspection is confirmed enabled) — severity is
+# hardcoded high.
+def parse_graphql_introspection(path: Path) -> list[dict]:
+    out: list[dict] = []
+    if not path.is_file():
+        return out
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 2:
+                out.append({"template": "graphql-introspection-unknown", "proto": "http", "severity": "unknown", "url": line, "extras": "", "raw": line})
+                continue
+            url, finding = parts
+            out.append({
+                "template": "graphql-introspection-enabled",
+                "proto": "http",
+                "severity": "high",
+                "url": url,
+                "extras": finding,
+                "raw": line,
+            })
+    return out
+
+
+# Same whitelist/parser duplication rationale as parse_takeover above —
+# see app.py's own parse_s3_bucket_scan for the full comment.
+# s3_buckets_found.txt (s3_bucket_scan(), item 2.4) is TAB-separated:
+# bucket status, where status is public-read or exists-private (a 404 is
+# never written here at all, so every row is already a finding).
+def parse_s3_bucket_scan(path: Path) -> list[dict]:
+    out: list[dict] = []
+    if not path.is_file():
+        return out
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 2:
+                out.append({"template": "s3-bucket-unknown", "proto": "http", "severity": "unknown", "url": line, "extras": "", "raw": line})
+                continue
+            bucket, status = parts
+            out.append({
+                "template": "s3-bucket-public-read" if status == "public-read" else "s3-bucket-exists-private",
+                "proto": "http",
+                "severity": "high" if status == "public-read" else "info",
+                "url": f"{bucket}.s3.amazonaws.com",
+                "extras": status,
                 "raw": line,
             })
     return out
@@ -645,11 +741,14 @@ def get_findings(
 ) -> dict:
     """Get nuclei findings for a run (merges nuclei_scan.result and
     nuclei_web_fuzzing.result) plus subdomain-takeover candidates from
-    domains_takeover.txt, sorted critical-first. `severity` filters
-    to a subset (e.g. ["critical", "high"]); `q` does a case-insensitive
-    substring match against the template id and URL. Omit run_id for
-    the domain's latest run. Returns {run_id, findings, counts (per
-    severity), total, page, pages, per_page}."""
+    domains_takeover.txt, SaaS misconfiguration hits from
+    webapp_saas_misconfig.txt, GraphQL introspection exposure from
+    webapp_graphql_introspection.txt, and public S3 buckets from
+    s3_buckets_found.txt, sorted critical-first. `severity`
+    filters to a subset (e.g. ["critical", "high"]); `q` does a
+    case-insensitive substring match against the template id and URL.
+    Omit run_id for the domain's latest run. Returns {run_id, findings,
+    counts (per severity), total, page, pages, per_page}."""
     run = resolve_run(domain, run_id)
 
     findings_all: list[dict] = []
@@ -662,6 +761,21 @@ def get_findings(
     takeover_path = safe_report_path(run["report_dir"], "domains_takeover.txt")
     for f in parse_takeover(takeover_path):
         f["source"] = "domains_takeover.txt"
+        findings_all.append(f)
+
+    saas_misconfig_path = safe_report_path(run["report_dir"], "webapp_saas_misconfig.txt")
+    for f in parse_saas_misconfig(saas_misconfig_path):
+        f["source"] = "webapp_saas_misconfig.txt"
+        findings_all.append(f)
+
+    graphql_introspection_path = safe_report_path(run["report_dir"], "webapp_graphql_introspection.txt")
+    for f in parse_graphql_introspection(graphql_introspection_path):
+        f["source"] = "webapp_graphql_introspection.txt"
+        findings_all.append(f)
+
+    s3_bucket_path = safe_report_path(run["report_dir"], "s3_buckets_found.txt")
+    for f in parse_s3_bucket_scan(s3_bucket_path):
+        f["source"] = "s3_buckets_found.txt"
         findings_all.append(f)
 
     sev_filter = {s.lower() for s in (severity or []) if s}

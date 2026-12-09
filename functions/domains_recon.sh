@@ -132,6 +132,9 @@ domains_recon(){
     if [[ "${webapp_discovery_check}" == "yes" ]] && [[ -s "${report_dir}/domains_alive.txt" ]] && \
         [[ "${recon_check}" != "yes" ]]; then
           webapp_alive "${domain}" "${report_dir}/domains_alive.txt"
+          webapp_risky_content_scan "${domain}" "${report_dir}/domains_alive.txt"
+          webapp_exposure_scan "${domain}" "${report_dir}/domains_alive.txt" "${collector_saas_fingerprints}"
+          graphql_introspection_scan "${domain}" "${report_dir}/domains_alive.txt"
           build_consolidated_urls
           webapp_tech "${domain}" "${report_dir}/webapp_consolidated.txt"
           emails_recon
@@ -169,6 +172,13 @@ domains_recon(){
         [[ "${recon_check}" == "no" || -z "${recon_check}" ]]; then
           crawler_js "${domain}" "${report_dir}/webapp_consolidated.txt"
           crawler_params "${domain}" "${report_dir}/webapp_consolidated.txt"
+          extract_internal_packages
+          dependency_confusion_scan
+          webapp_reflection_scan "${report_dir}/webapp_consolidated.txt"
+          if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
+              webapp_xss_confirm
+              webapp_sqli_confirm
+          fi
           source "${collector_path}/sources/spider.sh"
           spider_src "${report_dir}/webapp_consolidated.txt"
           if [[ -s "${tmp_dir}/spider_output.tmp" ]]; then
@@ -196,6 +206,7 @@ domains_recon(){
           echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Initializing the web application scan..."
 	  echo -e "\t\t    ${red}Warning:${reset} It can take a long time to execute the scan functions!"
           nuclei_scan "${domain}" "${report_dir}/webapp_consolidated.txt"
+          nuclei_scan_by_stack "${domain}" "${report_dir}/webapp_consolidated.txt"
           #acunetix_scan "${domain}" "${report_dir}/webapp_consolidated.txt"
           diff_artifacts
           build_llm_prompt
@@ -214,6 +225,13 @@ domains_recon(){
     # Only recon discovery (domain and subdomains)
     if [[ "${recon_check}" == "yes" ]]; then
         subdomains_recon
+        # github_secrets_scan()/github_wordlist_build() (item 1.8) consume
+        # ${tmp_dir}/github_output.json, which github-src() (sourced inside
+        # subdomains_recon() above) just populated — must run right after,
+        # before joining_subdomains() moves on to the next stage. Both
+        # names call the same combined clone-scan-wordlist pass internally
+        # (one clone per repo, not two), so only one needs to run here.
+        github_secrets_scan
         joining_subdomains
         diff_domains
         if [[ -s "${report_dir}/domains_diff.txt" ]]; then
@@ -273,8 +291,18 @@ domains_recon(){
 
         nmap_scan
         shodan_scan
+        s3_bucket_scan "${domain}"
         if [[ "${webapp_discovery_check}" == "yes" ]]; then
             webapp_alive "${domain}" "${report_dir}/domains_alive.txt"
+            # All three scan the same domains_alive.txt webapp_alive just
+            # used — 0.5.3 greps response bodies for generic risk signals,
+            # 2.5/2.6 probe SaaS/AEM misconfiguration fingerprints, 1.1
+            # probes for GraphQL introspection. None depend on
+            # webapp_consolidated.txt (built later, after vhost_check/
+            # vhost_probe), so they run right here, same gate as webapp_alive.
+            webapp_risky_content_scan "${domain}" "${report_dir}/domains_alive.txt"
+            webapp_exposure_scan "${domain}" "${report_dir}/domains_alive.txt" "${collector_saas_fingerprints}"
+            graphql_introspection_scan "${domain}" "${report_dir}/domains_alive.txt"
             if [[ "${vhost_check_check}" == "yes" ]]; then
                 source "${collector_path}/sources/vhost-check.sh"
                 [[ -s "${report_dir}/domains_without_resolution.txt" ]] && [[ -s "${report_dir}/infra_ipv4.txt" ]] && \
@@ -376,6 +404,13 @@ domains_recon(){
             else
                 crawler_js "${domain}" "${report_dir}/webapp_consolidated.txt"
                 crawler_params "${domain}" "${report_dir}/webapp_consolidated.txt"
+                extract_internal_packages
+                dependency_confusion_scan
+                webapp_reflection_scan "${report_dir}/webapp_consolidated.txt"
+                if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
+                    webapp_xss_confirm
+                    webapp_sqli_confirm
+                fi
                 source "${collector_path}/sources/spider.sh"
                 spider_src "${report_dir}/webapp_consolidated.txt"
                 # Merge spider findings into domains_found.txt and resolve new entries
@@ -416,6 +451,7 @@ domains_recon(){
 	    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Initializing the web application scan..."
 	    echo -e "\t\t    ${red}Warning:${reset} It can take a long time to execute the scan functions!"
             nuclei_scan "${domain}" "${report_dir}/webapp_consolidated.txt"
+            nuclei_scan_by_stack "${domain}" "${report_dir}/webapp_consolidated.txt"
             #acunetix_scan "${domain}" "${report_dir}/webapp_consolidated.txt"
         fi
         # start_web_report before message() — see the ordering note in
@@ -447,15 +483,30 @@ domains_recon(){
                 if [[ "${webapp_crawler_check}" == "yes" ]]; then
                     crawler_js "${domain}" "${current_urls_file}"
                     crawler_params "${domain}" "${current_urls_file}"
+                    webapp_reflection_scan "${current_urls_file}"
+                    if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
+                        webapp_xss_confirm
+                        webapp_sqli_confirm
+                    fi
                 fi
                 if [[ "${webapp_scan_check}" == "yes" ]]; then
 		    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Initializing the web application scan..."
 		    echo -e "\t\t    ${red}Warning:${reset} It can take a long time to execute the scan functions!"
                     nuclei_scan "${domain}" "${current_urls_file}"
+                    nuclei_scan_by_stack "${domain}" "${current_urls_file}"
                     #acunetix_scan "${domain}" "${current_urls_file}"
                 fi
             fi
         done
+        # Single pass over the whole accumulated webapp_js_dir once the loop
+        # above is done crawling every URL-list file — crawler_js downloads
+        # cumulatively across iterations, so running extract/scan per
+        # iteration (like webapp_reflection_scan above, which is scoped to
+        # one URL file) would just re-scan the same growing JS corpus.
+        if [[ "${webapp_crawler_check}" == "yes" ]]; then
+            extract_internal_packages
+            dependency_confusion_scan
+        fi
         git_rebuild
     fi
     diff_artifacts

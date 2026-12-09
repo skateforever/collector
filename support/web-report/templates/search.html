@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Search · collector{% endblock %}
+{% block content %}
+<div class="mb-4">
+  <h1 class="text-2xl font-bold">Cross-target search</h1>
+  <div class="text-sm text-slate-500 dark:text-slate-400">Grep-on-demand over every target's latest run (*.txt artifacts).</div>
+</div>
+
+<form class="bg-white dark:bg-slate-900 rounded-lg shadow p-4 mb-4 flex flex-wrap gap-3 items-end" method="get" action="/search">
+  <label for="search-q" class="flex flex-col text-xs text-slate-600 dark:text-slate-300">Query
+    <input id="search-q" name="q" value="{{ q }}" placeholder="subdomain, URL, IP, secret fragment..."
+           minlength="3"
+           class="border dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 rounded px-2 py-1 text-sm w-80">
+  </label>
+  <button class="bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white text-sm px-3 py-1.5 rounded">Search</button>
+  {% if q %}
+  <a href="/search" class="text-xs text-slate-500 dark:text-slate-400 hover:underline self-center">clear</a>
+  {% endif %}
+</form>
+
+{% if too_short %}
+<div class="bg-white dark:bg-slate-900 rounded-lg shadow p-4 text-sm text-amber-700 dark:text-amber-400">
+  Query too short — use at least 3 characters.
+</div>
+{% elif q %}
+<div class="bg-white dark:bg-slate-900 rounded-lg shadow overflow-hidden">
+  <div class="px-4 py-2 border-b dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
+    {{ results|length }} match(es){% if results|length >= 200 %} (capped at 200, narrow your query for more precise results){% endif %}
+  </div>
+  {% if results %}
+  <div class="overflow-x-auto">
+    <table class="min-w-full text-sm">
+      <thead class="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+        <tr>
+          <th scope="col" class="text-left px-3 py-2">Domain</th>
+          <th scope="col" class="text-left px-3 py-2">Run</th>
+          <th scope="col" class="text-left px-3 py-2">File</th>
+          <th scope="col" class="text-right px-3 py-2">Line</th>
+          <th scope="col" class="text-left px-3 py-2">Match</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in results %}
+        <tr class="border-t dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50 align-top">
+          <td class="px-3 py-2"><a class="text-emerald-700 dark:text-emerald-400 hover:underline" href="/targets/{{ r.domain }}">{{ r.domain }}</a></td>
+          <td class="px-3 py-2 font-mono text-xs">{{ r.run_id }}</td>
+          <td class="px-3 py-2 font-mono text-xs">{{ r.file }}</td>
+          <td class="px-3 py-2 text-right text-xs text-slate-500 dark:text-slate-400">{{ r.line_no }}</td>
+          <td class="px-3 py-2 break-all font-mono text-xs">{{ r.line }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="px-4 py-8 text-center text-slate-500 dark:text-slate-400 text-sm">No matches.</div>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

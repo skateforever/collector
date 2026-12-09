@@ -31,11 +31,13 @@ RUN go install github.com/projectdiscovery/tlsx/cmd/tlsx@latest && \
     go install github.com/projectdiscovery/notify/cmd/notify@latest && \
     go install github.com/projectdiscovery/urlfinder/cmd/urlfinder@latest && \
     go install github.com/tomnomnom/waybackurls@latest && \
+    go install github.com/lc/gau/v2/cmd/gau@latest && \
     go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest && \
     go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest && \
     go install github.com/projectdiscovery/httpx/cmd/httpx@latest && \
     go install github.com/OJ/gobuster/v3@latest && \
     go install github.com/ffuf/ffuf/v2@latest && \
+    go install github.com/hahwul/dalfox/v2@latest && \
     CGO_ENABLED=1 go install github.com/projectdiscovery/katana/cmd/katana@latest && \
     # Pinned to the v5.1.1 release tag instead of @main — main is an active
     # development branch (confirmed identical to v5.1.1 today, but it's a
@@ -104,6 +106,7 @@ RUN pacman -Syu --noconfirm && pacman -S --noconfirm \
     tzdata \
     python python-pip \
     nodejs \
+    sqlmap \
     && pacman -Scc --noconfirm
 
 # 2. Binários compilados no estágio builder (Go tools, aquatone, massdns,
@@ -121,6 +124,7 @@ RUN python -m pip install --no-cache-dir --upgrade pip wheel && \
     python -m pip install --no-cache-dir "setuptools==80.10.2" && \
     python -m pip install --no-cache-dir \
         dirsearch \
+        dnsrecon \
         git-dumper \
         requests \
         shodan \

@@ -1,0 +1,13 @@
+# keyhack validation templates for keyhack_validate() (scans/js_scans.sh).
+# Format: <label matching secrets.txt>|<curl command, {key} substituted with
+# the matched secret value>. Only labels that actually exist in secrets.txt
+# AND whose validation-check semantics are well-documented are listed here —
+# accuracy matters, these make live calls against third-party APIs.
+#
+# Interpretation of the resulting HTTP status is left to keyhack_validate(),
+# not encoded here, since it differs per provider (see that function).
+STRIPE_LIVE_SECRET|curl -s -o /dev/null -w '%{http_code}' -u {key}: https://api.stripe.com/v1/charges?limit=1
+SENDGRID_KEY|curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer {key}" https://api.sendgrid.com/v3/user/account
+GITHUB_TOKEN|curl -s -o /dev/null -w '%{http_code}' -H "Authorization: token {key}" https://api.github.com/user
+GITLAB_TOKEN|curl -s -o /dev/null -w '%{http_code}' -H "PRIVATE-TOKEN: {key}" https://gitlab.com/api/v4/user
+MAILGUN_KEY|curl -s -o /dev/null -w '%{http_code}' -u api:{key} https://api.mailgun.net/v3/domains

@@ -9,6 +9,7 @@
 #   * get_user_agent                                        #
 #   * dig_safe                                              #
 #   * dig_timeout                                           #
+#   * log_source_error                                      #
 #                                                           #
 #############################################################
 
@@ -51,6 +52,7 @@ reset_vars(){
     unset webapp_discovery_check
     unset webapp_enum_check
     unset webapp_scan_check
+    unset webapp_xss_confirm_check
     unset webapp_port_detect
     unset webapp_wordlists
     unset report_up_check
@@ -59,6 +61,8 @@ reset_vars(){
     unset dry_run_check
     unset vhost_check_check
     unset args_count
+    unset watch_check
+    unset recon_replay_args
 }
 
 # scan_js_secrets and scan_js_params moved to scans/js_scans.sh.
@@ -158,10 +162,23 @@ run_summary(){
     echo -e "\t\t      * Web apps:          ${n_webapps}"
     echo -e "\t\t      * Nuclei findings:   ${n_findings}"
     echo -e "\t\t      * Duration:          $((SECONDS / 60))m $((SECONDS % 60))s"
-    printf "Run complete: %s | %s subdomains | %s alive | %s webapps | %s findings | %dm%ds" \
-        "${summary_target}" "${n_found}" "${n_alive}" "${n_webapps}" "${n_findings}" \
-        "$((SECONDS / 60))" "$((SECONDS % 60))" \
-        | notify "${notify_options[@]}" -id "${notify_recon_channel}" > /dev/null 2>&1
+
+    # A run that found nothing at all reads identically to a clean run in
+    # this channel — same neutral tone, operator has to read the numbers
+    # to notice. Zero subdomains AND zero alive hosts is as likely to mean
+    # "wrong domain / broken DNS in the container / expired API key" as
+    # "target genuinely has no footprint," so it earns a distinct message
+    # instead of blending into every other "Run complete: ..." line.
+    if [[ "${n_found}" -eq 0 && "${n_alive}" -eq 0 ]]; then
+        printf "Run complete but found NOTHING: %s — check target reachability/config (%dm%ds)" \
+            "${summary_target}" "$((SECONDS / 60))" "$((SECONDS % 60))" \
+            | notify "${notify_options[@]}" -id "${notify_recon_channel}" > /dev/null 2>&1
+    else
+        printf "Run complete: %s | %s subdomains | %s alive | %s webapps | %s findings | %dm%ds" \
+            "${summary_target}" "${n_found}" "${n_alive}" "${n_webapps}" "${n_findings}" \
+            "$((SECONDS / 60))" "$((SECONDS % 60))" \
+            | notify "${notify_options[@]}" -id "${notify_recon_channel}" > /dev/null 2>&1
+    fi
 }
 
 # vhost_dedupe_fingerprint_clusters — drop hits that are really a shared
@@ -227,6 +244,31 @@ get_user_agent(){
     # can carry section headers like "# === Desktop ===" without ever
     # producing them as a chosen UA.
     grep -Ev '^[[:space:]]*(#|$)' "${user_agent_file}" | shuf -n 1
+}
+
+# log_source_error — record that a sources/*.sh API call actually failed
+# (bad/expired key, rate-limit, quota, malformed response), as opposed to
+# the call succeeding with zero results — zero hits is a legitimate
+# outcome for plenty of sources (a small target with no Shodan/HackerOne
+# footprint) and flagging it as a failure would just be noise the
+# operator learns to ignore.
+#
+# Usage: log_source_error <source_name> <reason>
+# Example: log_source_error censys "HTTP 401 — token invalid or expired"
+#
+# Writes to log_execution_file only, never stdout: a paired
+# `echo -ne "Executing X... "` / `echo "Fail!"` used to rely on both
+# writes landing on the same terminal line, which `docker logs`/
+# `docker logs -f` only flushes on a trailing newline — the status line
+# stayed invisible for the whole call, then both appeared at once (fixed
+# in 18dd91f). Keeping this signal in the log file sidesteps that
+# entirely: the log isn't something an operator tails for live progress,
+# so there's no flush-timing constraint to get wrong here.
+log_source_error(){
+    local source_name="$1"
+    local reason="$2"
+    [[ -z "${source_name}" || -z "${reason}" ]] && return 0
+    echo "[source-error] ${source_name}: ${reason}" >> "${log_execution_file}"
 }
 
 # Safe wrapper for dig with timeout

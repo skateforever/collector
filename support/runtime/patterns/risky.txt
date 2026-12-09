@@ -1,0 +1,16 @@
+# Risky-content patterns for webapp_risky_content_scan (functions/webapp_discovery.sh).
+# Unlike secrets.txt/pii.txt (scanned against downloaded JS), these are
+# matched against the raw HTTP response BODY of each alive URL — signals
+# that a response itself is leaking debug/error detail, not that it
+# contains a credential.
+# Format: <label>|<ERE regex>
+# Lines starting with # and blank lines are ignored.
+LARAVEL_DEBUG|Whoops\\[A-Za-z]+\\[A-Za-z]*Error
+PYTHON_TRACEBACK|Traceback \(most recent call last\)
+PHP_MYSQL_ERROR|Warning: mysql_
+PHP_FATAL_ERROR|Fatal error:.*on line [0-9]+
+DIRECTORY_LISTING|<title>Index of /</title>
+DJANGO_DEBUG|DEBUG = True
+RAILS_DEBUG|APP_DEBUG=true
+ASPNET_STACKTRACE|Server Error in.*Application
+EXPOSED_STACKTRACE|at [A-Za-z0-9_.$]+\([A-Za-z0-9_.]+\.java:[0-9]+\)

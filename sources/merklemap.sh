@@ -18,6 +18,11 @@ merklemap-src(){
             -H "Authorization: Bearer ${merklemap_api_key}" \
             "https://api.merklemap.com/v1/search?query=${domain}&page=${merklemap_page}&type=distance" 2>> "${log_execution_file}")"
         echo "${merklemap_result}" >> "${tmp_dir}/merklemap_output.json"
+        merklemap_error="$(echo "${merklemap_result}" | jq -r '.error // .message // empty' 2>/dev/null)"
+        if [[ -n "${merklemap_error}" ]]; then
+            log_source_error "merklemap" "${merklemap_error}"
+            break
+        fi
         merklemap_has_more="$(echo "${merklemap_result}" | jq -r '.next // .has_more // false' 2>/dev/null)"
         merklemap_count="$(echo "${merklemap_result}" | jq -r '.results | length' 2>/dev/null)"
         [[ "${merklemap_has_more}" == "false" || -z "${merklemap_count}" || "${merklemap_count}" -eq 0 ]] && break

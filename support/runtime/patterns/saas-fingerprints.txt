@@ -1,0 +1,33 @@
+# SaaS misconfiguration fingerprints for webapp_exposure_scan
+# (functions/webapp_discovery.sh), used by:
+#   - item 2.5 (misconfiguration mapper for common SaaS)
+#   - item 2.6 (AEM — Adobe Experience Manager, same file, no scanner of its own)
+#
+# Format: <path>|<response-body-regex>|<service>|<severity>
+# An empty regex means "any HTTP 200 on this path is itself the finding"
+# (status-only check, e.g. a security.txt simply existing). severity is
+# info/medium/high, consumed by the dashboard's severity vocabulary.
+#
+# AEM note (item 2.6): the SSRF-via-DAM-callback angle does NOT fit this
+# simple path+regex format (it needs a callback listener, not a response
+# grep) — intentionally left out, documented here as a known gap rather
+# than forced into this file's shape.
+
+/.well-known/security.txt|||info
+/secure/Dashboard.jspa|Log in - Jira|Jira (unauthenticated)|high
+/wiki/dashboard.action|Log in - Confluence|Confluence (unauthenticated)|high
+/login|Grafana|Grafana login page|info
+/api/health|"database": "ok"|Grafana (health exposed)|info
+/app/kibana|Kibana|Kibana (unauthenticated)|high
+/app/main/|Jenkins|Jenkins (unauthenticated)|high
+/script|Jenkins Script Console|Jenkins Script Console|high
+/_cat/indices|health status index|Elasticsearch (exposed)|high
+/_cluster/health|cluster_name|Elasticsearch cluster health (exposed)|high
+/manager/html|Tomcat Web Application Manager|Tomcat Manager (exposed)|high
+/phpmyadmin/|phpMyAdmin|phpMyAdmin (exposed)|medium
+/.git/config|\[core\]|Exposed .git/config|high
+/server-status|Apache Status|Apache mod_status (exposed)|medium
+# AEM (item 2.6)
+/content/dam|crx|AEM (content/dam exposed)|medium
+/crx/de|CRXDE Lite|AEM CRXDE Lite (unauthenticated)|high
+/libs/granite/core/content/login.html|AEM Sign In|AEM login page|info

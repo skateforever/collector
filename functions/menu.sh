@@ -40,6 +40,7 @@ check_argument(){
     options+=(-l --limit-urls -mu --mcp-up -p --proxy -r --recon -ru --report-up -s --subdomain-brute -sd --shutdown -u --url)
     options+=(-vc --vhost-check -vp --vhost-probe -vpw --vhost-probe-wordlist -wc --webapp-crawler -wd --webapp-discovery -we --webapp-enum -ws --webapp-scan)
     options+=(-wcp --webapp-common-ports -wld --webapp-long-detection -wsd --webapp-short-detection -ww --webapp-wordlists -dr --dry-run)
+    options+=(-wxc --webapp-xss-confirm -w --watch)
     local argument=$2
     local option
     if [[ -z "${argument}" ]]; then
@@ -58,6 +59,53 @@ check_argument(){
 menu(){
     local args=("$@")
     args_count="$#"   # GLOBAL — lido por check_parameter_dependency() em check_execution.sh
+    # recon_replay_args — GLOBAL array, item 3.5's --watch daemon replay
+    # input: every recon-SHAPING flag (and its value, for the ones that
+    # take one), excluding target-selection (-d/-dl/-u/-ed/-el — a watch
+    # cycle always supplies its OWN "-d <domain>" fresh, from the
+    # targets table, never a stale persisted one — replaying -dl here
+    # would also collide with check_execution()'s "only ONE of -d/-dl/-u"
+    # rule once -d is added back) and lifecycle/meta flags that must
+    # never be replayed (-ru/-mu/-sd/-dr/-w itself). A plain token-match
+    # skip isn't enough: several excluded flags (-d, -dl, -u, -ed, -el)
+    # take a following value token that has to be dropped WITH them, or
+    # that value (a domain, a path, a URL) would leak into the replay
+    # array as if it were its own flag. Walk by index, mirroring which
+    # flags below consume one extra token via `shift 2` vs `shift 1`, so
+    # dropping a flag drops exactly the tokens menu() itself would have
+    # consumed for it — not threaded into the real parsing loop below
+    # (that would mean annotating 15+ branches and risking missing one);
+    # this pre-pass only has to agree with menu() on each flag's ARITY,
+    # not duplicate its validation. See _collector_watch_loop (collector)
+    # for how this gets replayed — always via array-expansion into a
+    # real subprocess argv, never `eval`/`sh -c` over a persisted string.
+    recon_replay_args=()
+    local -a _menu_args=("$@")
+    local _i=0 _tok
+    while [[ "${_i}" -lt "${#_menu_args[@]}" ]]; do
+        _tok="${_menu_args[${_i}]}"
+        case "${_tok}" in
+            # Drop the flag AND its value — target-selection, replaced by
+            # the watch loop's own fresh -d <domain>.
+            -d|--domain|-dl|--domain-list|-u|--url|-ed|--exclude-domains|-el|--exclude-domain-list)
+                ((_i += 2))
+                ;;
+            # Drop the flag alone — lifecycle/meta, never replayed.
+            -ru|--report-up|-mu|--mcp-up|-sd|--shutdown|-dr|--dry-run|-w|--watch)
+                ((_i += 1))
+                ;;
+            # Keep the flag AND its value — recon-shaping, takes one token.
+            -l|--limit-urls|-p|--proxy|-s|--subdomain-brute|-vpw|--vhost-probe-wordlist|-ww|--webapp-wordlists)
+                recon_replay_args+=("${_tok}" "${_menu_args[$((_i + 1))]}")
+                ((_i += 2))
+                ;;
+            # Keep the flag alone — recon-shaping, no value.
+            *)
+                recon_replay_args+=("${_tok}")
+                ((_i += 1))
+                ;;
+        esac
+    done
     while [ $# -ne 0 ]; do
         case $1 in
             -d|--domain)
@@ -247,6 +295,10 @@ menu(){
                 webapp_scan_check="yes"
                 shift
                 ;;
+            -wxc|--webapp-xss-confirm)
+                webapp_xss_confirm_check="yes"
+                shift
+                ;;
             -wcp|--webapp-common-ports)
                 webapp_port_detect=("${webapp_http_ports[@]}" "${webapp_tls_ports[@]}")
                 shift
@@ -291,6 +343,18 @@ menu(){
                 ;;
             -dr|--dry-run)
                 dry_run_check="yes"
+                shift
+                ;;
+            -w|--watch)
+                # Pairs with -ru|--report-up (enforced in
+                # check_parameter_conflicts, check_execution.sh): once the
+                # dashboard container is up, periodically re-run recon for
+                # every already-known target (functions/db_usage.sh
+                # persists each one's recon_replay_args into
+                # targets.last_recon_args) instead of requiring the
+                # operator to re-invoke collector-docker every cycle. See
+                # _collector_watch_loop in collector.
+                watch_check="yes"
                 shift
                 ;;
             *)

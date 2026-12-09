@@ -6,6 +6,8 @@
 # And is responsible to get the functions:                                    #
 #                                                                             #
 #   * webapp_alive                                                            #
+#   * webapp_risky_content_scan                                              #
+#   * webapp_exposure_scan                                                   #
 #   * aquatone_screeshot                                                      #
 #                                                                             #
 # get_user_agent moved to functions/utils.sh — it's a generic HTTP helper     #
@@ -151,6 +153,103 @@ webapp_alive(){
         message "${target}" failed
         exit 1
     fi
+}
+
+# webapp_risky_content_scan — scans the HTTP response BODY of each alive
+# URL for generic risk signals (exposed stack traces, debug mode on,
+# verbose framework errors, directory listings) — item 0.5.3. Different
+# corpus from scan_js_secrets/scan_js_params (downloaded JS files): this
+# greps the live response body itself, so it needs its own request loop
+# rather than reusing those. Lives here, not scans/js_scans.sh, because it
+# shares webapp_alive's "loop over alive URLs with curl" shape, not the
+# JS-corpus-scanning shape.
+webapp_risky_content_scan(){
+    local target="$1"
+    local urls_file="$2"
+    local url response_file
+    local -a curl_proxy_args=()
+    [[ -n "${use_proxy}" && "${use_proxy}" == "yes" ]] && curl_proxy_args=(--proxy "${proxy_ip}")
+
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Scanning response bodies for risky content patterns... "
+    if [[ ! -s "${urls_file}" ]]; then
+        log_source_error "webapp_risky_content_scan" "input file missing or empty: ${urls_file}"
+        return 1
+    fi
+    if [[ ! -s "${collector_risky_patterns}" ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Risky content: pattern file missing → ${collector_risky_patterns}"
+        log_source_error "webapp_risky_content_scan" "pattern file missing: ${collector_risky_patterns}"
+        return 1
+    fi
+
+    : > "${report_dir}/webapp_risky_content.txt"
+    while IFS= read -r url; do
+        [[ -z "${url}" ]] && continue
+        response_file="$(mktemp -t collector_risky.XXXXXX)"
+        echo "curl ${curl_options[*]} ${curl_proxy_args[*]} -o ${response_file} \"${url}\"" >> "${log_execution_file}"
+        if ! curl "${curl_options[@]}" "${curl_proxy_args[@]}" -o "${response_file}" "${url}" 2>>"${log_execution_file}"; then
+            log_source_error "webapp_risky_content_scan" "curl failed for ${url}"
+            rm -f "${response_file}"
+            continue
+        fi
+        grep -Eof <(grep -v '^#' "${collector_risky_patterns}" | grep -v '^$' | cut -d'|' -f2) "${response_file}" 2>/dev/null \
+            | sed "s|^|${url}\t|" >> "${report_dir}/webapp_risky_content.txt"
+        rm -f "${response_file}"
+    done < "${urls_file}"
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Risky content scan done → ${report_dir}/webapp_risky_content.txt"
+}
+
+# webapp_exposure_scan — given domains_alive.txt (bare hostnames, same
+# input webapp_alive itself consumes) and a <path|regex|service|severity>
+# fingerprint file, requests https://<host><path> for every (host, path)
+# pair and flags a hit on an empty regex + HTTP 200 (status-only check,
+# e.g. a security.txt simply existing) or a regex match in the response
+# body (signature check). Written narrowly for item 2.5 (SaaS
+# misconfiguration fingerprints) and 2.6 (AEM, as more fingerprint lines
+# in the same file) — it does NOT implement item 1.1's full scope yet (no
+# generic exposure-paths wordlist, no GraphQL introspection helper, no
+# .env/.git/Dockerfile checks). A future session implementing 1.1 can
+# extend this same function with that broader wordlist; this first
+# version only needs to satisfy the saas-fingerprints use case, so every
+# fingerprint row's path must be a literal URL path (leading /), not a
+# bare domain like "api.slack.com/apps" — that shape doesn't fit this
+# function's per-host-path model and was dropped from saas-fingerprints.txt.
+webapp_exposure_scan(){
+    local target="$1"
+    local alive_file="$2"
+    local patterns_file="$3"
+    local host path regex service severity url status body match
+    local -a curl_proxy_args=()
+    [[ -n "${use_proxy}" && "${use_proxy}" == "yes" ]] && curl_proxy_args=(--proxy "${proxy_ip}")
+
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Probing for SaaS misconfiguration fingerprints... "
+    if [[ ! -s "${alive_file}" ]]; then
+        log_source_error "webapp_exposure_scan" "input file missing or empty: ${alive_file}"
+        return 1
+    fi
+    if [[ ! -s "${patterns_file}" ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} SaaS misconfig: pattern file missing → ${patterns_file}"
+        log_source_error "webapp_exposure_scan" "pattern file missing: ${patterns_file}"
+        return 1
+    fi
+
+    : > "${report_dir}/webapp_saas_misconfig.txt"
+    while IFS= read -r host; do
+        [[ -z "${host}" ]] && continue
+        while IFS='|' read -r path regex service severity; do
+            [[ -z "${path}" || "${path}" =~ ^[[:space:]]*# ]] && continue
+            url="https://${host}${path}"
+            echo "curl ${curl_options_fast[*]} ${curl_proxy_args[*]} \"${url}\"" >> "${log_execution_file}"
+            if [[ -z "${regex}" ]]; then
+                status="$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" -o /dev/null -w '%{http_code}' "${url}" 2>>"${log_execution_file}")"
+                [[ "${status}" == "200" ]] && echo -e "${url}\t${service}\t${severity}\tHTTP ${status}" >> "${report_dir}/webapp_saas_misconfig.txt"
+            else
+                body="$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" "${url}" 2>>"${log_execution_file}")"
+                match="$(echo "${body}" | grep -Eo "${regex}" | head -1)"
+                [[ -n "${match}" ]] && echo -e "${url}\t${service}\t${severity}\t${match}" >> "${report_dir}/webapp_saas_misconfig.txt"
+            fi
+        done < "${patterns_file}"
+    done < "${alive_file}"
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} SaaS misconfiguration scan done → ${report_dir}/webapp_saas_misconfig.txt"
 }
 
 aquatone_screenshot(){

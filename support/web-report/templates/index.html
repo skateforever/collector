@@ -49,6 +49,11 @@
   <div class="rounded-lg p-3 sev-info"><div class="text-xs uppercase">Info</div><div class="text-2xl font-bold">{{ totals.findings_info }}</div></div>
 </section>
 
+<section class="bg-white dark:bg-slate-900 rounded-lg shadow p-4 mb-6">
+  <h2 class="font-semibold mb-3">Trend — all targets</h2>
+  <canvas id="global-trend" height="90"></canvas>
+</section>
+
 <section class="bg-white dark:bg-slate-900 rounded-lg shadow overflow-hidden">
   <div class="px-4 py-3 border-b dark:border-slate-700 flex items-center justify-between">
     <h2 class="font-semibold">Targets — latest run</h2>
@@ -87,5 +92,51 @@
     </table>
   </div>
 </section>
+{% endif %}
+
+{% if targets_total > 0 %}
+<script>
+  // Same chart.js setup as target.html's own per-domain trend chart —
+  // see that template's comment for why this is wrapped in
+  // DOMContentLoaded (base.html loads chart.js with `defer`) and why the
+  // `typeof Chart === 'undefined'` guard exists (CDN unreachable).
+  document.addEventListener('DOMContentLoaded', function () {
+    var trendEl = document.getElementById('global-trend');
+    if (typeof Chart === 'undefined') {
+      if (trendEl) {
+        trendEl.insertAdjacentHTML('afterend',
+          '<p class="text-xs text-slate-500 dark:text-slate-400 mt-2">' +
+          'Trend chart unavailable — chart.js could not be loaded from the CDN.</p>');
+      }
+      return;
+    }
+    var chartData = {{ chart|tojson }};
+    var isDark = document.documentElement.classList.contains('dark');
+    var gridColor = isDark ? 'rgba(148, 163, 184, .15)' : 'rgba(100, 116, 139, .15)';
+    var tickColor = isDark ? '#cbd5e1' : '#475569';
+
+    new Chart(trendEl, {
+      type: 'line',
+      data: {
+        labels: chartData.labels,
+        datasets: [
+          {label: 'Subdomains', data: chartData.subdomains, borderColor: '#0ea5e9', tension: .3},
+          {label: 'URLs', data: chartData.webapp_consolidated, borderColor: '#10b981', tension: .3},
+          {label: 'Critical', data: chartData.findings_critical, borderColor: '#dc2626', tension: .3},
+          {label: 'High', data: chartData.findings_high, borderColor: '#f97316', tension: .3},
+          {label: 'JS secrets', data: chartData.js_secrets, borderColor: '#7c3aed', tension: .3},
+        ]
+      },
+      options: {
+        responsive: true,
+        plugins: { legend: { position: 'bottom', labels: { color: tickColor } } },
+        scales: {
+          x: { ticks: { color: tickColor }, grid: { color: gridColor } },
+          y: { beginAtZero: true, ticks: { color: tickColor }, grid: { color: gridColor } }
+        }
+      }
+    });
+  });
+</script>
 {% endif %}
 {% endblock %}

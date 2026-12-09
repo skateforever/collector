@@ -14,9 +14,23 @@ PRAGMA foreign_keys = ON;
 -- One row per target domain. Domain is the natural primary key — every
 -- collector artifact is scoped to a target FQDN.
 CREATE TABLE IF NOT EXISTS targets (
-    domain      TEXT PRIMARY KEY COLLATE NOCASE,
-    first_seen  TEXT NOT NULL DEFAULT (datetime('now')),
-    scope_notes TEXT
+    domain          TEXT PRIMARY KEY COLLATE NOCASE,
+    first_seen      TEXT NOT NULL DEFAULT (datetime('now')),
+    scope_notes     TEXT,
+    -- last_recon_args (item 3.5, --watch daemon): the recon-SHAPING
+    -- flags from this target's most recent invocation (menu.sh's
+    -- recon_replay_args — target-selection and lifecycle/meta flags
+    -- like -ru/-mu/-sd/-dr/-w already excluded there), one per line
+    -- (newline-joined, not a control byte like 0x1E — see db_usage.sh's
+    -- own comment on why that seemed safer at first but isn't: sqlite3's
+    -- CLI re-escapes bytes below 0x20 other than tab/newline on SELECT
+    -- output). NOT the raw "$0 $*" command line — _collector_watch_cycle
+    -- (collector) splits this back into an array and replays it via
+    -- array-expansion into a real "collector -d <domain> <these args>"
+    -- subprocess call, never `eval`/`sh -c` over a persisted string.
+    -- Updated on every run (see functions/db_usage.sh), not just the
+    -- first time a target is seen.
+    last_recon_args TEXT
 );
 
 -- One row per collector execution. Mirrors the columns of
@@ -71,3 +85,56 @@ JOIN (
     FROM recon_runs
     GROUP BY domain
 ) m ON m.domain = r.domain AND (r.run_date || '|' || r.run_id) = m.k;
+
+-- One row per individual finding (nuclei, subdomain takeover, SaaS
+-- misconfig, GraphQL introspection, ...), unlike recon_runs' aggregate
+-- findings_critical/findings_high/... counters. Lets a reader ask
+-- "which runs/domains did this specific template/CVE show up in" or
+-- "when did this finding first appear" without re-parsing every run's
+-- raw artifact files. source names the artifact file the row came from
+-- (e.g. 'nuclei_scan.result', 'domains_takeover.txt') — the same value
+-- app.py's findings() route already stamps into each parsed dict.
+-- first_seen_run_id is populated at ingestion time by db_usage.sh,
+-- carried forward from any earlier row sharing the same
+-- (domain, template, url) identity, so it tracks first appearance
+-- across runs rather than just restating the current run_id.
+CREATE TABLE IF NOT EXISTS findings (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    domain        TEXT    NOT NULL COLLATE NOCASE,
+    run_id        TEXT    NOT NULL,
+    source        TEXT    NOT NULL,   -- 'nuclei_scan.result' | 'domains_takeover.txt' | 'webapp_saas_misconfig.txt' | 'webapp_graphql_introspection.txt'
+    template      TEXT,
+    severity      TEXT,
+    url           TEXT,
+    raw           TEXT,
+    first_seen_run_id TEXT,
+    ingested_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (domain, run_id) REFERENCES recon_runs(domain, run_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_findings_domain   ON findings(domain, severity);
+CREATE INDEX IF NOT EXISTS idx_findings_template ON findings(template);
+
+-- One row per distinct asset (subdomain/IP/webapp URL) ever seen for a
+-- domain, with cross-run identity — unlike the per-run artifact files
+-- (domains_alive.txt, infra_ipv4.txt, webapp_consolidated.txt), which are
+-- just snapshots with no notion of "since when" or "still alive". No
+-- stored status column: "active" vs "stale" is derived at query time by
+-- comparing last_seen_run_id against the domain's current latest_run,
+-- the same spirit as the latest_run VIEW above — avoids a second UPDATE
+-- code path beyond what db_usage.sh already runs for recon_runs.
+-- first_seen_run_id is set once and never touched again; last_seen_run_id
+-- advances every run the asset still appears in (see ingest_assets() in
+-- db_usage.sh for the upsert that enforces this split).
+CREATE TABLE IF NOT EXISTS assets (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    domain            TEXT    NOT NULL COLLATE NOCASE,
+    asset_type        TEXT    NOT NULL,   -- 'subdomain' | 'ip' | 'webapp'
+    value             TEXT    NOT NULL,   -- host/ip/url
+    first_seen_run_id TEXT    NOT NULL,
+    last_seen_run_id  TEXT    NOT NULL,
+    UNIQUE(domain, asset_type, value),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_assets_domain ON assets(domain, asset_type);

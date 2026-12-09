@@ -34,8 +34,6 @@ collector/
 │
 ├── docs/                               documentação estendida (tudo exceto README.md)
 │   ├── TODO.md                         roadmap e backlog de melhorias, com notas de implementação por item
-│   ├── autoar-vs-collector.md          comparação de features contra o AutoAR
-│   ├── autoar-gaps-not-planned.md      features do AutoAR deliberadamente fora de escopo
 │   ├── collector_how_works_en-us.md    espelho em inglês deste arquivo
 │   ├── collector_how_works_pt-br.md    este arquivo
 │   ├── SEQUENCE-DIAGRAM-en-us.md       arquitetura, diagramas de sequência & guia de integração (Mermaid)
@@ -450,6 +448,52 @@ Comportamentos chave controlados por essas variáveis:
 - **Baseline por múltiplas amostras:** uma única amostra não distingue um alvo com resposta padrão estável de um alvo cuja página padrão varia a cada request (token CSRF, timestamp, request-id) — nesse segundo caso, todo candidato pareceria "diferente" da amostra única, gerando avalanche de falso positivo. `vhost_baseline_samples` amostras (host aleatório cada) formam um conjunto; um candidato só é tratado como diferente se não bater com **nenhuma** amostra do conjunto, e mesmo assim é testado de novo (mesma pergunta, mesmo host) antes de ser reportado — um vhost real reproduz a mesma resposta; ruído normalmente não.
 - **Dedup por cluster de fingerprint:** o handler "vhost não existe" de um alvo às vezes retorna a página byte-idêntica para qualquer `Host` plausível — estável, então passa pela baseline+reprodutibilidade pra *todo* candidato, mas é uma página genérica, não dezenas de aplicações reais. `vhost_dedupe_fingerprint_clusters()` (`functions/utils.sh`) descarta todo hit que compartilha uma tupla (IP, porta, fingerprint) atingida por `vhost_fingerprint_cluster_min` ou mais hostnames candidatos distintos — dois ou três vhosts reais legitimamente servindo conteúdo idêntico (aliases do mesmo app) acontece por acaso; dezenas de entradas de wordlist caindo nos mesmos bytes exatos não.
 - **Modo ffuf:** configurar `vhost_use_ffuf=yes` substitui o loop Bash do probe por uma única invocação de `ffuf` por par (IP, porta) — ordens de magnitude mais rápido para wordlists grandes. O `-fs` recebe a lista de tamanhos de todas as amostras de baseline (separados por vírgula), e cada candidato que passar o filtro do ffuf ainda é reverificado (tamanho + hash + reprodutibilidade) antes de entrar no resultado. Cai no loop Bash se `ffuf` não estiver no PATH.
+
+### 5.8. Fluxo progressivo e retomada por etapa
+
+Esta seção não introduz nenhum artefato ou regra nova — é um resumo de referência rápida que reúne, em duas tabelas e uma lista, combinações de flags já documentadas em prosa nas seções 5.0-5.7 acima. Onde algo já foi explicado em detalhe ali, o texto abaixo aponta de volta em vez de repetir.
+
+**A. Do comando mais simples ao mais completo**
+
+Cada linha adiciona exatamente uma capacidade sobre a anterior. Confirme a ordem real das chamadas em `functions/domains_recon.sh` antes de assumir que uma flag nova muda a ordem de uma existente — ela não muda, só insere uma chamada extra no ponto já documentado no passo 9 do fluxo em §3.
+
+| Comando | O que adiciona sobre a linha anterior | Funções/artefatos novos |
+|---|---|---|
+| `collector-docker -d example.com --recon` | Ponto de partida: recon puro de perímetro | `subdomains_recon`, `joining_subdomains`, `diff_domains`, `organizing_subdomains`, `infra_data`, `takeover_scan`, `asn_sweep`+`ptr_sweep`, `nmap_scan`, `shodan_scan`, `s3_bucket_scan` → `domains_found.txt`, `domains_alive.txt`, `infra_*.txt`, `domains_takeover.txt` |
+| `... --webapp-discovery --webapp-short-detection` | Descoberta de app web viva na lista curta de portas | `webapp_alive`, `webapp_risky_content_scan`, `webapp_exposure_scan`, `graphql_introspection_scan`, `build_consolidated_urls`, `webapp_tech` → `webapp_consolidated.txt` |
+| `... --vhost-check --vhost-probe --vhost-probe-wordlist <arquivo>` | Descoberta de vhosts (duas flags independentes, ambas aqui) | `vhost_check`, `vhost_probe` → `vhost_subdomains_strong/weak.txt`, `vhost_probe_hits.txt`, `etc_hosts_file.txt` (realimenta `build_consolidated_urls`) |
+| `... --webapp-enum --webapp-wordlists <arquivo>` | Brute-force de diretórios/arquivos + screenshots | `webapp_enum`, `robots_txt`, `sitemap_xml`, `aquatone_screenshot`, `git_rebuild` (se houver `.git/` exposto) → `webapp/enum/`, `robots_urls.txt`, `sitemap_urls.txt`, `webapp/aquatone/` |
+| `... --webapp-crawler` | Crawler de JS, mineração de parâmetros, reflexão | `crawler_js` (+ `beautify_js_files`/`deobfuscate_js_files`/`scan_js_api`/`scan_js_secrets`), `crawler_params` (+ `scan_js_params`), `extract_internal_packages`, `dependency_confusion_scan`, `webapp_reflection_scan`, `spider_src` → `webapp/javascript/`, `webapp_js_secrets.txt`, `webapp_js_params.txt`, `webapp_js_api*`, `webapp_reflection_candidates.txt` |
+| `... --webapp-xss-confirm` | **Exploração ativa, opt-in**: confirma com dalfox/sqlmap os candidatos que `webapp_reflection_scan` já sinalizou — não escaneia o corpus inteiro de novo | `webapp_xss_confirm` (dalfox), `webapp_sqli_confirm` (sqlmap) → `webapp_xss_confirmed.txt`, `webapp_sqli_confirmed.txt` |
+| `... --webapp-scan` | Scan de vulnerabilidades contra o consolidado | `nuclei_scan`, `nuclei_scan_by_stack` → `scan/nuclei/nuclei_scan.result`, `nuclei_web_fuzzing.result` |
+| `collector-docker --report-up --watch` (sem flag de alvo; cada alvo já conhecido precisa ter rodado ao menos uma vez antes, com qualquer subconjunto das linhas acima) | Deixa o dashboard no ar e passa a re-rodar recon periodicamente para **todo** alvo já presente na tabela `targets`, reaproveitando a combinação de flags recon-shaping do último run de cada um (persistida em `targets.last_recon_args`) — sem precisar reinvocar `collector-docker` a cada ciclo | `start_web_report`, `_collector_watch_loop_start` → `_collector_watch_cycle` (a cada `watch_interval_hours`, default 24h em `conf.d/operation.conf`) dispara `collector -d <alvo> <últimas flags>` por alvo |
+
+A última linha é a combinação mais completa em outro sentido: não soma mais uma etapa de scan, soma a automação de repetir qualquer uma das etapas acima indefinidamente, sem operador presente.
+
+**B. Retomando por etapa — "já fiz X, agora só quero Y"**
+
+Toda reutilização abaixo depende do `recon_YYYYMMDD/` (ou `url_YYYYMMDD/`) mais recente contra o mesmo alvo — `create_directory_structure` escolhe automaticamente o mais recente que tenha `domains_alive.txt` (veja §3, passo 7). As mensagens de erro citadas são o texto literal de `check_parameter_dependency()` em `functions/check_execution.sh`.
+
+| Quero fazer | Comando | Depende de | Erro se faltar |
+|---|---|---|---|
+| Já rodei `-r`, agora só quero `-wd` | `collector-docker -d example.com --webapp-discovery --webapp-short-detection` | `domains_alive.txt` de um `-r` anterior | *"The -wd\|--webapp-discovery option requires -r\|--recon to discover alive domains first. Run with -r\|--recon to generate domains_alive.txt, then run web application discovery."* |
+| Já tenho `-wd`, agora só quero `-wc` | `collector-docker -d example.com --webapp-crawler` | `webapp_consolidated.txt` de um `-wd` anterior | *"The -wc\|--webapp-crawler option requires -wd\|--webapp-discovery to discover web applications first. Run with -wd\|--webapp-discovery (and -wsd, -wld, or -wcp) to generate webapp_consolidated.txt, then run crawler."* |
+| Só quero `-ws` (nuclei) contra as URLs já existentes | `collector-docker -d example.com --webapp-scan` | `webapp_consolidated.txt` de um `-wd` anterior | *"The -ws\|--webapp-scan option requires -wd\|--webapp-discovery to discover web applications first. Run with -wd\|--webapp-discovery (and -wsd, -wld, or -wcp) to generate webapp_consolidated.txt, then run scan."* |
+| Só quero `-we` (fuzzing de diretórios/arquivos) isolado | `collector-docker -d example.com --webapp-enum --webapp-wordlists /opt/collector/wordlists/common.txt` | `webapp_consolidated.txt` de um `-wd` anterior **e** `-ww` na própria chamada | *"The -we\|--webapp-enum option requires -wd\|--webapp-discovery to discover web applications first..."* (sem `webapp_consolidated.txt`) ou *"The -we\|--webapp-enum option requires at least one wordlist for directory and file discovery. Add -ww\|--webapp-wordlists /path/to/wordlist to specify wordlists for enumeration."* (sem `-ww`) |
+| Só quero o dashboard no ar contra resultados existentes, sem recon novo | `collector-docker --report-up` | um `collector-results` existente em `support/database/` | mensagem de `run_web_report`: *"${tag}: ${collector_db_name} not found at ${db}."* seguida de *"no scan has completed on this outputs dir, so there is nothing to render."* (veja §5.5) |
+| Só quero o servidor MCP, sem recon | `collector-docker --mcp-up` | `collector_mcp_transport="streamable-http"` em `conf.d/operation.conf` (default é `"stdio"`) | *"${tag}: collector_mcp_transport is '${collector_mcp_transport}', not 'streamable-http'."* seguida da dica para ajustar o config (veja §5.6) |
+| `-sd\|--shutdown` isolado | `collector-docker --shutdown` | nada — encerra o que estiver no ar (dashboard e/ou MCP), é no-op para o que já estiver parado | combinar com qualquer outra flag é rejeitado: *"-sd\|--shutdown must be used alone, with no other parameters."* (checado tanto pelo `collector-docker` no host quanto pelo `collector` dentro do container — veja §5.5) |
+| Só validar a configuração, sem gerar tráfego | — | ver **§5.1** (`-dr\|--dry-run`) — não repetido aqui | — |
+
+**C. Regras de dependência entre flags — referência rápida**
+
+- `-wd|--webapp-discovery` exige `-r|--recon` (ou um `domains_alive.txt` de um `-r` anterior) **e** um modo de detecção de porta: `-wsd`, `-wld` ou `-wcp`.
+- `-wc|--webapp-crawler`, `-ws|--webapp-scan` e `-we|--webapp-enum` exigem `-wd|--webapp-discovery` (ou um `webapp_consolidated.txt` de um `-wd` anterior); `-we` exige também `-ww|--webapp-wordlists`.
+- `-vc|--vhost-check` e `-vp|--vhost-probe` exigem `-wd|--webapp-discovery`; `-vp` exige também `-vpw|--vhost-probe-wordlist`. São independentes entre si — use uma ou as duas.
+- `-wxc|--webapp-xss-confirm` só dispara combinada com `-wc|--webapp-crawler` — sem crawler não há `webapp_reflection_candidates.txt` para confirmar, então a flag simplesmente não tem efeito sozinha (não há uma checagem dedicada rejeitando a combinação; o gate real é `webapp_xss_confirm_check` só ser consultado dentro dos blocos de crawler em `functions/domains_recon.sh`).
+- `-w|--watch` só é aceito combinado com `-ru|--report-up` **sem** nenhuma flag de alvo (`-d`/`-dl`/`-u`) — qualquer outra combinação é rejeitada: *"The -w\|--watch option requires -ru\|--report-up — a watch cycle is only useful while the dashboard container stays up to run it."*
+- `-ru|--report-up` e `-mu|--mcp-up` sozinhos (sem flag de alvo) não disparam nenhum recon — apenas sobem o serviço correspondente contra o que já existe em `support/database/`.
+- `-sd|--shutdown` precisa ser usado isolado — qualquer outra flag junto é rejeitada com erro de uso, verificado tanto no `collector-docker` (host) quanto no `collector` (dentro do container).
 
 ## 6. Mais detalhes
 
