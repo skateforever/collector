@@ -159,10 +159,23 @@ run_summary(){
     echo -e "\t\t      * Web apps:          ${n_webapps}"
     echo -e "\t\t      * Nuclei findings:   ${n_findings}"
     echo -e "\t\t      * Duration:          $((SECONDS / 60))m $((SECONDS % 60))s"
-    printf "Run complete: %s | %s subdomains | %s alive | %s webapps | %s findings | %dm%ds" \
-        "${summary_target}" "${n_found}" "${n_alive}" "${n_webapps}" "${n_findings}" \
-        "$((SECONDS / 60))" "$((SECONDS % 60))" \
-        | notify "${notify_options[@]}" -id "${notify_recon_channel}" > /dev/null 2>&1
+
+    # A run that found nothing at all reads identically to a clean run in
+    # this channel — same neutral tone, operator has to read the numbers
+    # to notice. Zero subdomains AND zero alive hosts is as likely to mean
+    # "wrong domain / broken DNS in the container / expired API key" as
+    # "target genuinely has no footprint," so it earns a distinct message
+    # instead of blending into every other "Run complete: ..." line.
+    if [[ "${n_found}" -eq 0 && "${n_alive}" -eq 0 ]]; then
+        printf "Run complete but found NOTHING: %s — check target reachability/config (%dm%ds)" \
+            "${summary_target}" "$((SECONDS / 60))" "$((SECONDS % 60))" \
+            | notify "${notify_options[@]}" -id "${notify_recon_channel}" > /dev/null 2>&1
+    else
+        printf "Run complete: %s | %s subdomains | %s alive | %s webapps | %s findings | %dm%ds" \
+            "${summary_target}" "${n_found}" "${n_alive}" "${n_webapps}" "${n_findings}" \
+            "$((SECONDS / 60))" "$((SECONDS % 60))" \
+            | notify "${notify_options[@]}" -id "${notify_recon_channel}" > /dev/null 2>&1
+    fi
 }
 
 # vhost_dedupe_fingerprint_clusters — drop hits that are really a shared
