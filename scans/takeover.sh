@@ -15,7 +15,11 @@
 # Confidence:                                               #
 #   STRONG  -> CNAME points to known provider AND           #
 #              (nuclei matched OR active resource check     #
-#              confirms NoSuchBucket/NXDOMAIN apex)         #
+#              confirms NoSuchBucket/NXDOMAIN apex), OR a   #
+#              Cloudflare-proxied host (no CNAME visible —  #
+#              Cloudflare's own anycast A records) whose    #
+#              edge serves "Error 1016"/"Origin DNS error"  #
+#              (provider tag: cloudflare-1016)              #
 #   MEDIUM  -> CNAME -> known provider, no active           #
 #              confirmation (review manually)               #
 #   WEAK    -> only nuclei/subzy/subjack reported (no CNAME #
@@ -143,6 +147,28 @@ takeover_confirm_s3(){
     return 1
 }
 
+# Active confirmation for CF-1016 (dangling origin behind a Cloudflare
+# edge). A hostname proxied through Cloudflare (DNS served by Cloudflare's
+# anycast network) resolves via public DNS to Cloudflare's own A records,
+# not a CNAME to the real origin — takeover_cname_chain() above would
+# never see this case, since there's no CNAME to follow at all. When the
+# origin record configured on Cloudflare's side is gone/misconfigured,
+# Cloudflare's edge itself serves "Error 1016"/"Origin DNS error" instead
+# of proxying to anything — a provider-agnostic signal (no S3/Heroku/etc.
+# fingerprint involved) that's sufficient confirmation on its own, so no
+# IP-range pre-filter is needed before probing.
+takeover_confirm_cf1016(){
+    local vhost="$1"
+    local body proto
+    for proto in https http; do
+        body="$(curl "${curl_options_fast[@]}" "${proto}://${vhost}/" 2>> "${log_execution_file}")"
+        if echo "${body}" | grep -Eq 'Error 1016|Origin DNS error'; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 takeover_scan(){
     local target="${1:-${domain}}"
     local input_file="${2:-${report_dir}/domains_without_resolution.txt}"
@@ -218,10 +244,19 @@ takeover_scan(){
         [[ -z "${fqdn}" ]] && continue
         chain="$(takeover_cname_chain "${fqdn}")"
         final_cname="${chain##* -> }"
-        # if there is no CNAME, chain == fqdn — only counts as takeover if
-        # there is an apex NXDOMAIN of the domain itself (rare orphan NS case)
-        # OR if nuclei/subzy/subjack reported it
+        # if there is no CNAME, chain == fqdn — this is also the shape a
+        # Cloudflare-proxied hostname takes (Cloudflare serves its own
+        # anycast A records, not a CNAME to the origin), so check CF-1016
+        # before falling back to the generic apex/scanner-hit heuristics
+        # below — it's a direct confirmation, not a heuristic, and
+        # provider-specific (cloudflare-1016) rather than "unknown".
         if [[ "${chain}" == "${fqdn}" ]]; then
+            if takeover_confirm_cf1016 "${fqdn}"; then
+                printf '%s\t%s\t%s\t%s\t%s\n' \
+                    "${fqdn}" "${chain}" "cloudflare-1016" "STRONG" "Error 1016/Origin DNS error" >> "${output_file}"
+                ((critical_findings += 1))
+                continue
+            fi
             apex_dead=""
             takeover_apex_nxdomain "${fqdn}" && apex_dead="apex_nxdomain"
             # check if any scanner mentioned this host

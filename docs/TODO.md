@@ -122,36 +122,28 @@ cai em severity="unknown" sem quebrar o parse), espelhada em
 template — `findings.html`/`_findings_table.html` já iteravam uma lista
 genérica de dicts com essas chaves.
 
-#### 0.3. CF-1016 (dangling DNS record atrás de borda Cloudflare)
+#### 0.3. ~~CF-1016 (dangling DNS record atrás de borda Cloudflare)~~ **done**
 
-`takeover_scan()` (`scans/takeover.sh`) já cobre takeover genérico por CNAME
-→ provider conhecido via `takeover_fingerprints`/`takeover_match_provider`,
-mas não tem fingerprint específico para a variante onde o CNAME aponta para
-um recurso Cloudflare que não existe mais — a borda da Cloudflare responde
-com o erro 1016 em vez de resolver para o recurso certo, uma classe de
-takeover que não depende de provider terceiro (S3, Heroku, etc.), só da
-própria Cloudflare como CDN.
+Um host atrás de uma borda Cloudflare proxied não tem CNAME visível
+publicamente (resolve direto para os A records anycast da própria
+Cloudflare) — `takeover_cname_chain()` nunca enxergava esse caso
+(`chain == fqdn`, mesmo shape que "sem CNAME nenhum"), então essa classe de
+takeover (origem apontada no painel da Cloudflare não existe mais; a borda
+responde com o erro 1016 em vez de proxyar pro recurso certo) caía só no
+fallback genérico de apex/scanner-hit, nunca era identificada como sua
+própria categoria.
 
-Novo branch de detecção dentro do loop principal de `takeover_scan()` (não
-uma função irmã): para cada `fqdn` cujo `final_cname` bate num apex
-`*.cloudflare.com`/range de IP Cloudflare conhecido, uma request HTTP extra
-checando o corpo de resposta por `Error 1016`/`Origin DNS error`:
-
-```bash
-# dentro do loop de takeover_scan(), depois do match de provider conhecido
-takeover_confirm_cf1016(){
-    local vhost="$1"
-    local body
-    body="$(curl "${curl_options_fast[@]}" "https://${vhost}/" 2>> "${log_execution_file}")"
-    echo "${body}" | grep -Eq 'Error 1016|Origin DNS error'
-}
-```
-
-Resultado entra no mesmo `domains_takeover.txt` (mesmo formato TAB já
-existente), com `provider=cloudflare-1016` na coluna `provider`.
-
-**Esforço: baixo.** É mais um branch de detecção dentro de uma função que já
-existe, não um scanner novo.
+Nova função `takeover_confirm_cf1016()` (mesmo arquivo, mesmo padrão de
+`takeover_confirm_s3()`: recebe o vhost, tenta https depois http, grep no
+corpo por `Error 1016`/`Origin DNS error`). Checada dentro do branch
+`chain == fqdn` do loop principal de `takeover_scan()`, antes do fallback
+de `apex_nxdomain`/scanner-hit — é confirmação direta, não heurística, por
+isso tem prioridade e não precisa de filtro de range de IP antes de
+probar. Resultado entra no mesmo `domains_takeover.txt` (mesmo formato TAB
+já existente), `provider=cloudflare-1016`, `confidence=STRONG` (sinal
+inequívoco, sem meio-termo MEDIUM aqui). `_TAKEOVER_SEVERITY` (`app.py`/
+`collector-mcp.py`) já mapeia STRONG→high — zero mudança de dashboard
+necessária.
 
 ### Etapa 0.5 — ruleset de regex: secrets/params
 
