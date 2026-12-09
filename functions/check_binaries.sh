@@ -13,8 +13,8 @@ check_binaries(){
     ls_bin_path="$(type -P ls)"
 
     count=0
-    for binary in amass aquatone censys-subdomain-finder.py curl diff dig dirsearch dnssearch \
-        ffuf getJS git-dumper gobuster host html2text httpx jq js-beautify katana massdns nmap notify nuclei \
+    for binary in amass aquatone censys-subdomain-finder.py curl diff dig dirsearch dnsrecon dnssearch \
+        ffuf gau getJS git-dumper gobuster host html2text httpx jq js-beautify katana massdns nmap notify nuclei \
         python3 shodan subfinder subjack sublist3r subzy tlsx urlfinder waybackurls whois; do
         if ! command -v "${binary}" > /dev/null 2>&1 ; then
             echo -e "The ${red}${binary} does not exist${reset} on the system!"

@@ -35,7 +35,7 @@ emails_recon function:</br>
 * ~~lampary~~ done (lampyre)
 * ~~snov~~ done
 
-In the future use dnsrecon, gau, massdns, sublist3r and others tools to get more subdomains and others information.</br>
+~~In the future use dnsrecon, gau, massdns, sublist3r and others tools to get more subdomains and others information.~~ **done — sublist3r/subfinder já existiam; massdns já era usado como resolver em `organizing_subdomains()` (`functions/files.sh`), não como fonte de descoberta, então não precisava de `sources/*.sh` próprio. Faltavam só `dnsrecon` (`sources/dnsrecon.sh`, brute-force só com `-t brt`, mesmo gate `dns_wordlists` de `bruteforce.sh` — std/AXFR/crt.sh/Bing/Yandex ficaram de fora por já serem cobertos por `zonetransfer.sh`/`crt.sh`/`bing.sh`) e `gau` (`sources/gau.sh`, mesmo molde de `waybackurls.sh`, com `--subs` pra pegar subdomínios também, não só o domínio raiz). Ambos sourced em `functions/domains_sources.sh`, saída consolidada em `domains_found.tmp` dentro de `joining_subdomains()` (`functions/files.sh`) do mesmo jeito que amass/gobuster/dnssearch (dnsrecon) e waybackurls (gau) já faziam. Falha real (exit != 0) vai pro `log_execution_file` via `log_source_error()`, nunca resultado vazio. `dnsrecon`/`gau` adicionados a `functions/check_binaries.sh` e aos três Dockerfiles (pip/go install).**</br>
 
 https://synapsint.com/api.php
 https://github.com/Vyntral/god-eye

@@ -13,7 +13,7 @@
 #############################################################
 
 joining_subdomains(){
-    local subdomain chaos_root f file files_amass files_gobuster_dns files_dnssearch excluded_domain
+    local subdomain chaos_root f file files_amass files_gobuster_dns files_dnssearch files_dnsrecon excluded_domain
     echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Putting all domain search results in one file... "
     if [ -d "${tmp_dir}" ] && [ -d "${report_dir}" ]; then
         if [ -s "${tmp_dir}/alienvault_output.json" ]; then
@@ -200,6 +200,15 @@ joining_subdomains(){
         if [ -s "${tmp_dir}/waybackurls_output.tmp" ]; then
             echo "Parsing waybackurls" >> "${log_execution_file}"
             awk -F'/' '{print $3}' "${tmp_dir}/waybackurls_output.tmp" \
+                | awk -F'?' '{print $1}' \
+                | sed 's/:[0-9]*$//g' \
+                | grep -E "^.*\.${domain}" \
+                | sort -u >> "${tmp_dir}/domains_found.tmp" 2>> "${log_execution_file}"
+        fi
+
+        if [ -s "${tmp_dir}/gau_output.tmp" ]; then
+            echo "Parsing gau" >> "${log_execution_file}"
+            awk -F'/' '{print $3}' "${tmp_dir}/gau_output.tmp" \
                 | awk -F'?' '{print $1}' \
                 | sed 's/:[0-9]*$//g' \
                 | grep -E "^.*\.${domain}" \
@@ -499,6 +508,20 @@ joining_subdomains(){
                 file="${tmp_dir}"/"${f}"
                 if [[ -s "${file}" ]]; then
                     awk '{print $1}' "${file}" \
+                        | tr '[:upper:]' '[:lower:]' \
+                        | grep -E "^.*\.${domain}" \
+                        | sort -u >> "${tmp_dir}/domains_found.tmp" \
+                        2>> "${log_execution_file}"
+                fi
+                unset file
+            done
+
+            echo "Parsing dnsrecon brute" >> "${log_execution_file}"
+            mapfile -t files_dnsrecon < <(find "${tmp_dir}" -maxdepth 1 -name "dnsrecon_output_*.json" -printf '%f\n' 2>/dev/null)
+            for f in "${files_dnsrecon[@]}"; do
+                file="${tmp_dir}"/"${f}"
+                if [[ -s "${file}" ]]; then
+                    jq -r '.[] | select(.name != null) | .name' "${file}" 2>/dev/null \
                         | tr '[:upper:]' '[:lower:]' \
                         | grep -E "^.*\.${domain}" \
                         | sort -u >> "${tmp_dir}/domains_found.tmp" \

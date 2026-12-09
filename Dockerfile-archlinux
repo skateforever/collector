@@ -31,6 +31,7 @@ RUN go install github.com/projectdiscovery/tlsx/cmd/tlsx@latest && \
     go install github.com/projectdiscovery/notify/cmd/notify@latest && \
     go install github.com/projectdiscovery/urlfinder/cmd/urlfinder@latest && \
     go install github.com/tomnomnom/waybackurls@latest && \
+    go install github.com/lc/gau/v2/cmd/gau@latest && \
     go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest && \
     go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest && \
     go install github.com/projectdiscovery/httpx/cmd/httpx@latest && \
@@ -121,6 +122,7 @@ RUN python -m pip install --no-cache-dir --upgrade pip wheel && \
     python -m pip install --no-cache-dir "setuptools==80.10.2" && \
     python -m pip install --no-cache-dir \
         dirsearch \
+        dnsrecon \
         git-dumper \
         requests \
         shodan \
