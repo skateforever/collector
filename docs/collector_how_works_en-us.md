@@ -449,6 +449,52 @@ Key behaviors controlled by these variables:
 - **Fingerprint-cluster dedup:** a target's "no such vhost" handler sometimes returns the exact same byte-identical page for every plausible-looking `Host` header — stable, so it clears the baseline+reproducibility bar for *every* candidate, but it's one generic page, not dozens of real applications. `vhost_dedupe_fingerprint_clusters()` (`functions/utils.sh`) drops every hit sharing an (IP, port, fingerprint) tuple hit by `vhost_fingerprint_cluster_min` or more distinct candidate hostnames — two or three real vhosts legitimately serving identical content (aliases of the same app) happens by chance; dozens of unrelated wordlist entries landing on the exact same bytes doesn't.
 - **ffuf mode:** setting `vhost_use_ffuf=yes` replaces the Bash-loop probe with a single `ffuf` invocation per (IP, port) pair — orders of magnitude faster for large wordlists. `-fs` gets the comma-separated size list from every baseline sample, and each candidate that clears ffuf's filter is still re-verified (size + hash + reproducibility) before making it into the result. Falls back to the Bash loop if `ffuf` is not in PATH.
 
+### 5.8. Progressive flow and resuming by stage
+
+This section doesn't introduce any new artifact or rule — it's a quick-reference summary that gathers, into two tables and a list, flag combinations already documented in prose in §5.0-5.7 above. Where something was already explained in detail there, the text below points back instead of repeating it.
+
+**A. From the simplest command to the most complete**
+
+Each row adds exactly one capability on top of the previous one. Confirm the real call order in `functions/domains_recon.sh` before assuming a new flag reorders an existing one — it doesn't; it only inserts one extra call at the point already documented at step 9 of the flow in §3.
+
+| Command | What it adds over the previous row | New functions/artifacts |
+|---|---|---|
+| `collector-docker -d example.com --recon` | Starting point: pure perimeter recon | `subdomains_recon`, `joining_subdomains`, `diff_domains`, `organizing_subdomains`, `infra_data`, `takeover_scan`, `asn_sweep`+`ptr_sweep`, `nmap_scan`, `shodan_scan`, `s3_bucket_scan` → `domains_found.txt`, `domains_alive.txt`, `infra_*.txt`, `domains_takeover.txt` |
+| `... --webapp-discovery --webapp-short-detection` | Discovery of live web apps on the short port list | `webapp_alive`, `webapp_risky_content_scan`, `webapp_exposure_scan`, `graphql_introspection_scan`, `build_consolidated_urls`, `webapp_tech` → `webapp_consolidated.txt` |
+| `... --vhost-check --vhost-probe --vhost-probe-wordlist <file>` | Vhost discovery (two independent flags, both here) | `vhost_check`, `vhost_probe` → `vhost_subdomains_strong/weak.txt`, `vhost_probe_hits.txt`, `etc_hosts_file.txt` (feeds back into `build_consolidated_urls`) |
+| `... --webapp-enum --webapp-wordlists <file>` | Directory/file brute-force + screenshots | `webapp_enum`, `robots_txt`, `sitemap_xml`, `aquatone_screenshot`, `git_rebuild` (if any `.git/` is exposed) → `webapp/enum/`, `robots_urls.txt`, `sitemap_urls.txt`, `webapp/aquatone/` |
+| `... --webapp-crawler` | JS crawler, parameter mining, reflection scan | `crawler_js` (+ `beautify_js_files`/`deobfuscate_js_files`/`scan_js_api`/`scan_js_secrets`), `crawler_params` (+ `scan_js_params`), `extract_internal_packages`, `dependency_confusion_scan`, `webapp_reflection_scan`, `spider_src` → `webapp/javascript/`, `webapp_js_secrets.txt`, `webapp_js_params.txt`, `webapp_js_api*`, `webapp_reflection_candidates.txt` |
+| `... --webapp-xss-confirm` | **Active exploitation, opt-in**: confirms with dalfox/sqlmap the candidates `webapp_reflection_scan` already flagged — doesn't re-scan the whole corpus | `webapp_xss_confirm` (dalfox), `webapp_sqli_confirm` (sqlmap) → `webapp_xss_confirmed.txt`, `webapp_sqli_confirmed.txt` |
+| `... --webapp-scan` | Vulnerability scan against the consolidated list | `nuclei_scan`, `nuclei_scan_by_stack` → `scan/nuclei/nuclei_scan.result`, `nuclei_web_fuzzing.result` |
+| `collector-docker --report-up --watch` (no target flag; every already-known target needs to have run at least once before, with any subset of the rows above) | Keeps the dashboard up and starts periodically re-running recon for **every** target already present in the `targets` table, reusing each target's own recon-shaping flags from its last run (persisted in `targets.last_recon_args`) — no need to re-invoke `collector-docker` every cycle | `start_web_report`, `_collector_watch_loop_start` → `_collector_watch_cycle` (every `watch_interval_hours`, default 24h in `conf.d/operation.conf`) fires `collector -d <target> <last flags>` per target |
+
+The last row is the most complete combination in a different sense: it doesn't add one more scan stage, it adds automating the repetition of any of the stages above indefinitely, with no operator present.
+
+**B. Resuming by stage — "I already did X, now I just want Y"**
+
+Every reuse below depends on the most recent `recon_YYYYMMDD/` (or `url_YYYYMMDD/`) against the same target — `create_directory_structure` automatically picks the most recent one that has a `domains_alive.txt` (see §3, step 7). The error messages quoted are the literal text from `check_parameter_dependency()` in `functions/check_execution.sh`.
+
+| I want to | Command | Depends on | Error if missing |
+|---|---|---|---|
+| Already ran `-r`, now just want `-wd` | `collector-docker -d example.com --webapp-discovery --webapp-short-detection` | `domains_alive.txt` from a previous `-r` | *"The -wd\|--webapp-discovery option requires -r\|--recon to discover alive domains first. Run with -r\|--recon to generate domains_alive.txt, then run web application discovery."* |
+| Already have `-wd`, now just want `-wc` | `collector-docker -d example.com --webapp-crawler` | `webapp_consolidated.txt` from a previous `-wd` | *"The -wc\|--webapp-crawler option requires -wd\|--webapp-discovery to discover web applications first. Run with -wd\|--webapp-discovery (and -wsd, -wld, or -wcp) to generate webapp_consolidated.txt, then run crawler."* |
+| Just want `-ws` (nuclei) against existing URLs | `collector-docker -d example.com --webapp-scan` | `webapp_consolidated.txt` from a previous `-wd` | *"The -ws\|--webapp-scan option requires -wd\|--webapp-discovery to discover web applications first. Run with -wd\|--webapp-discovery (and -wsd, -wld, or -wcp) to generate webapp_consolidated.txt, then run scan."* |
+| Just want `-we` (directory/file fuzzing) in isolation | `collector-docker -d example.com --webapp-enum --webapp-wordlists /opt/collector/wordlists/common.txt` | `webapp_consolidated.txt` from a previous `-wd` **and** `-ww` on the same invocation | *"The -we\|--webapp-enum option requires -wd\|--webapp-discovery to discover web applications first..."* (missing `webapp_consolidated.txt`) or *"The -we\|--webapp-enum option requires at least one wordlist for directory and file discovery. Add -ww\|--webapp-wordlists /path/to/wordlist to specify wordlists for enumeration."* (missing `-ww`) |
+| Just want the dashboard up against existing results, no new recon | `collector-docker --report-up` | an existing `collector-results` under `support/database/` | `run_web_report`'s message: *"${tag}: ${collector_db_name} not found at ${db}."* followed by *"no scan has completed on this outputs dir, so there is nothing to render."* (see §5.5) |
+| Just want the MCP server, no recon | `collector-docker --mcp-up` | `collector_mcp_transport="streamable-http"` in `conf.d/operation.conf` (default is `"stdio"`) | *"${tag}: collector_mcp_transport is '${collector_mcp_transport}', not 'streamable-http'."* followed by the hint to fix the config (see §5.6) |
+| `-sd\|--shutdown` used alone | `collector-docker --shutdown` | nothing — it stops whatever is up (dashboard and/or MCP), a no-op for whatever is already stopped | combining it with any other flag is rejected: *"-sd\|--shutdown must be used alone, with no other parameters."* (checked both by `collector-docker` on the host and by `collector` inside the container — see §5.5) |
+| Just validate config, no traffic generated | — | see **§5.1** (`-dr\|--dry-run`) — not repeated here | — |
+
+**C. Flag dependency rules — quick reference**
+
+- `-wd|--webapp-discovery` requires `-r|--recon` (or a `domains_alive.txt` from a previous `-r`) **and** a port-detection mode: `-wsd`, `-wld`, or `-wcp`.
+- `-wc|--webapp-crawler`, `-ws|--webapp-scan`, and `-we|--webapp-enum` require `-wd|--webapp-discovery` (or a `webapp_consolidated.txt` from a previous `-wd`); `-we` also requires `-ww|--webapp-wordlists`.
+- `-vc|--vhost-check` and `-vp|--vhost-probe` require `-wd|--webapp-discovery`; `-vp` also requires `-vpw|--vhost-probe-wordlist`. The two are independent of each other — use either or both.
+- `-wxc|--webapp-xss-confirm` only fires when paired with `-wc|--webapp-crawler` — without the crawler there's no `webapp_reflection_candidates.txt` to confirm, so the flag simply has no effect on its own (there's no dedicated check rejecting the combination; the real gate is that `webapp_xss_confirm_check` is only consulted inside the crawler blocks in `functions/domains_recon.sh`).
+- `-w|--watch` is only accepted paired with `-ru|--report-up` **and** no target flag (`-d`/`-dl`/`-u`) at all — any other combination is rejected: *"The -w\|--watch option requires -ru\|--report-up — a watch cycle is only useful while the dashboard container stays up to run it."*
+- `-ru|--report-up` and `-mu|--mcp-up` alone (no target flag) trigger no recon at all — they only bring up the corresponding service against whatever already exists in `support/database/`.
+- `-sd|--shutdown` must be used alone — any other flag alongside it is rejected with a usage error, checked both by `collector-docker` (host) and by `collector` (inside the container).
+
 ## 6. Further details
 
 For the full reference of every flag, the wrapper's environment variables (`COLLECTOR_IMAGE`, `OUTPUTS_DIR`, `WORDLISTS_DIR`, `DATABASE_DIR`, `CONF_D_DIR`, `WEB_REPORT_HOST_ADDRESS`, `WEB_REPORT_HOST_PORT`, `MCP_HOST_ADDRESS`, `MCP_HOST_PORT`, `NOTIFY_CONFIG`), the `conf.d/*.conf` parameters (timeouts, threads, port lists, API keys, Cloudflare quick-tunnel options), the cron/systemd templates, the `projectdiscovery/notify` integration, the SQLite schema and ready-made queries, **see the `README.md` in the collector repository**.
