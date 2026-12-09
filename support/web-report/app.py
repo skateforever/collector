@@ -177,6 +177,7 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "infra_blocks":                {"file": "infra_blocks.txt",                 "label": "Netblocks",                 "hint": "raw"},
     # Web
     "webapp_consolidated":         {"file": "webapp_consolidated.txt",          "label": "Consolidated URLs",         "hint": "url"},
+    "webapp_params":               {"file": "webapp_params.txt",                "label": "URLs with parameters",      "hint": "url"},
     "robots_urls":                 {"file": "robots_urls.txt",                  "label": "robots.txt URLs",           "hint": "url"},
     "vhosts_strong":               {"file": "etc_hosts_file.txt",               "label": "vhosts (/etc/hosts)",       "hint": "host"},
     # Recon

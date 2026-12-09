@@ -295,6 +295,7 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "infra_as":                      {"file": "infra_as.txt",                 "label": "AS / BGP info"},
     "infra_blocks":                  {"file": "infra_blocks.txt",             "label": "Netblocks"},
     "webapp_consolidated":           {"file": "webapp_consolidated.txt",      "label": "Consolidated URLs"},
+    "webapp_params":                 {"file": "webapp_params.txt",            "label": "URLs with parameters"},
     "robots_urls":                   {"file": "robots_urls.txt",              "label": "robots.txt URLs"},
     "vhosts_strong":                 {"file": "etc_hosts_file.txt",           "label": "vhosts (/etc/hosts)"},
     "emails":                        {"file": "email_recon.txt",              "label": "Emails"},

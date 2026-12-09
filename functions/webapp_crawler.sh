@@ -139,11 +139,13 @@ crawler_params(){
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Please, especify just 1 file to get URL from."
         echo -e "Please, especify just 1 file to get URL from." | notify "${notify_options[@]}" -id "${notify_recon_channel}" > /dev/null 2>&1
         message "${target}" failed
+        log_source_error "crawler_params" "called with wrong arg count or empty/missing urls_file (${urls_file})"
         return 1
     fi
 
     if [ ! -d "${webapp_params_dir}" ]; then
         # echo "Fail!"
+        log_source_error "crawler_params" "webapp_params_dir missing (${webapp_params_dir}), directory structure not created"
         return 1
     fi
 
@@ -170,6 +172,17 @@ crawler_params(){
     done < "${urls_file}"
 
     # echo "Done!"
+
+    # Consolidate every non-empty per-URL .params file into one flat report
+    # file, same "many per-item files -> one aggregate under ${report_dir}/"
+    # pattern webapp_js_secrets.txt/webapp_js_params.txt already use — until
+    # now webapp_params_dir's contents only existed scattered on disk, with
+    # no single file to point a dashboard entry at and no way to tell at a
+    # glance whether crawling actually found any parameterized URLs.
+    : > "${report_dir}/webapp_params.txt"
+    find "${webapp_params_dir}" -name '*.params' -size +0c -print0 2>/dev/null \
+        | xargs -0 -r cat >> "${report_dir}/webapp_params.txt"
+    [[ -s "${report_dir}/webapp_params.txt" ]] && sort -u -o "${report_dir}/webapp_params.txt" "${report_dir}/webapp_params.txt"
 
     # Post-process: flag parameter names / DOM sinks in the JS that
     # crawler_js already downloaded — SQLi/XSS/SSRF/XXE/CMD/etc candidates.
