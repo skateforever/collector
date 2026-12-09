@@ -26,7 +26,7 @@ Improve crawler_js:</br>
 * ~~sitemap~~ **done — sitemap_xml() expands sitemapindex/urlset recursively into sitemap_urls.txt.**
 
 webapp_params function;</br>
-nmap_scan function;</br>
+~~nmap_scan function~~ **done — era silencioso nos dois caminhos de falha: `infra_ipv4.txt` ausente/vazio não deixava rastro (idêntico a "rodou e não achou nada"), e um nmap com exit code != 0 (lista de alvos inválida, opção incompatível, scan type sem permissão de raw socket) também não deixava rastro — só um `nmap_scan.txt` vazio/parcial. `log_source_error()` (mesmo helper do item anterior) cobre os dois casos agora, só no `log_execution_file`. Também passou a gravar `-oG nmap_scan.gnmap` ao lado do `-oN nmap_scan.txt` já existente (saída grepável, uma linha por host) — sem mudar o conteúdo/formato do arquivo que a dashboard já lê, só adiciona um sibling mais fácil de parsear numa ingestão futura (item 2.1). Não mexi nos dois profiles mortos em `conf.d/functions.conf` (`nmap_default_options`/`nmap_furtive_options`, comentados, sem nada que os leia hoje) — trocar de profile não tem nenhum ponto de entrada (flag de CLI ou config lida em runtime) no pipeline atual, então ligar isso seria inventar uma feature sem demanda real; deixei como está.**</br>
 Improve the nuclei options in scans/nuclei.sh;</br>
 emails_recon function:</br>
 
