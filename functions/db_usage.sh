@@ -362,6 +362,17 @@ db_usage(){
         fi
     done
 
+    # Same migration reasoning as above, for targets (item 3.5's
+    # last_recon_args) — a brand-new DB already has this column via
+    # CREATE TABLE IF NOT EXISTS; an existing targets table from before
+    # this item needs it added explicitly.
+    for new_col in last_recon_args; do
+        has_col="$(sqlite3 "${db}" "SELECT COUNT(*) FROM pragma_table_info('targets') WHERE name='${new_col}';" 2>>"${log_execution_file}")"
+        if [[ "${has_col}" == "0" ]]; then
+            sqlite3 "${db}" "ALTER TABLE targets ADD COLUMN ${new_col} TEXT;" 2>>"${log_execution_file}"
+        fi
+    done
+
     # Pull this run's row out of the CSV. The latest row in the file is
     # always the run we just finished — record_history appends.
     local run_id
@@ -402,10 +413,38 @@ db_usage(){
     } > "${stage}"
 
     local target_safe="${target//\'/\'\'}"
+
+    # last_recon_args (item 3.5): recon_replay_args is the GLOBAL array
+    # menu.sh builds on every invocation (target-selection and
+    # lifecycle/meta flags already excluded there — see its own comment
+    # for why). Joined with newline (one arg per line) — NOT an ASCII
+    # control byte like 0x1E/0x1F, which seemed like the obvious
+    # "unlikely to collide with real data" choice at first but turned
+    # out to be actively wrong: sqlite3's own CLI re-escapes bytes below
+    # 0x20 (other than tab/newline) as a literal two-character "^X" caret
+    # sequence on SELECT output (confirmed empirically — `SELECT
+    # char(30)` prints back as the two bytes `^^`, not the original
+    # single 0x1E byte), silently corrupting the value on the way back
+    # OUT, even though the byte round-trips fine through INSERT/storage
+    # itself. Newline isn't re-escaped by sqlite3's CLI (confirmed the
+    # same way) and a CLI arg containing a literal embedded newline isn't
+    # a realistic case here. Empty when menu() never ran with any
+    # recon-shaping flags — stored as an empty string (sql_escape passes
+    # an empty input through as-is), which the watch cycle's own query
+    # (collector) already filters out via "!= ''" rather than attempting
+    # a replay with zero args.
+    local last_recon_args_joined last_recon_args_safe
+    last_recon_args_joined="$(printf '%s\n' "${recon_replay_args[@]}")"
+    last_recon_args_safe="$(sql_escape "${last_recon_args_joined}")"
+
     sqlite3 "${db}" 2>> "${log_execution_file}" <<SQL
 .bail on
 BEGIN IMMEDIATE;
 INSERT OR IGNORE INTO targets(domain) VALUES ('${target_safe}');
+-- Refresh last_recon_args on every run, not just the first time this
+-- target is seen — INSERT OR IGNORE above only covers the brand-new-row
+-- case, an UPDATE is the only way to keep it current across re-runs.
+UPDATE targets SET last_recon_args = '${last_recon_args_safe}' WHERE domain = '${target_safe}';
 
 -- Stage table mirrors the CSV payload columns ONLY (30 cols). Cloning
 -- recon_runs verbatim used to pull in \`ingested_at\` too, leaving the

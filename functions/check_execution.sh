@@ -127,6 +127,18 @@ check_parameter_conflicts(){
         echo -e "The -vp|--vhost-probe option requires -wd|--webapp-discovery to work.\n"
         usage
     fi
+
+    # -w|--watch (item 3.5) only means anything once the dashboard
+    # container is actually staying up — _collector_watch_loop (collector)
+    # is only ever started alongside _collector_hold_for_dashboard, which
+    # itself no-ops without report_up_check=yes. Reject the combination
+    # outright instead of silently accepting a flag that would never do
+    # anything, same posture as -sd|--shutdown's own "must be used alone"
+    # check right below in collector.
+    if [[ "${watch_check}" == "yes" && "${report_up_check}" != "yes" ]]; then
+        echo -e "The -w|--watch option requires -ru|--report-up — a watch cycle is only useful while the dashboard container stays up to run it.\n"
+        usage
+    fi
 }
 
 check_parameter_dependency(){

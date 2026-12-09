@@ -61,6 +61,8 @@ reset_vars(){
     unset dry_run_check
     unset vhost_check_check
     unset args_count
+    unset watch_check
+    unset recon_replay_args
 }
 
 # scan_js_secrets and scan_js_params moved to scans/js_scans.sh.

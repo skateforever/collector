@@ -14,9 +14,23 @@ PRAGMA foreign_keys = ON;
 -- One row per target domain. Domain is the natural primary key — every
 -- collector artifact is scoped to a target FQDN.
 CREATE TABLE IF NOT EXISTS targets (
-    domain      TEXT PRIMARY KEY COLLATE NOCASE,
-    first_seen  TEXT NOT NULL DEFAULT (datetime('now')),
-    scope_notes TEXT
+    domain          TEXT PRIMARY KEY COLLATE NOCASE,
+    first_seen      TEXT NOT NULL DEFAULT (datetime('now')),
+    scope_notes     TEXT,
+    -- last_recon_args (item 3.5, --watch daemon): the recon-SHAPING
+    -- flags from this target's most recent invocation (menu.sh's
+    -- recon_replay_args — target-selection and lifecycle/meta flags
+    -- like -ru/-mu/-sd/-dr/-w already excluded there), one per line
+    -- (newline-joined, not a control byte like 0x1E — see db_usage.sh's
+    -- own comment on why that seemed safer at first but isn't: sqlite3's
+    -- CLI re-escapes bytes below 0x20 other than tab/newline on SELECT
+    -- output). NOT the raw "$0 $*" command line — _collector_watch_cycle
+    -- (collector) splits this back into an array and replays it via
+    -- array-expansion into a real "collector -d <domain> <these args>"
+    -- subprocess call, never `eval`/`sh -c` over a persisted string.
+    -- Updated on every run (see functions/db_usage.sh), not just the
+    -- first time a target is seen.
+    last_recon_args TEXT
 );
 
 -- One row per collector execution. Mirrors the columns of

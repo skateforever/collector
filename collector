@@ -361,6 +361,101 @@ _collector_hold_for_mcp_server(){
     fi
 }
 
+# _collector_watch_loop_start / _collector_watch_cycle (item 3.5) — native
+# continuous-monitoring mode. Only ever started alongside
+# _collector_hold_for_dashboard (same "-ru --watch, no target" branch
+# below), so it shares that branch's lifetime: forked as its own
+# background job, left for cleanup_global's existing generic child sweep
+# (top of this file) to SIGTERM on any exit path — no separate
+# stop/pidfile bookkeeping needed, that sweep already signals every
+# direct child of $$ except the recognized dashboard/MCP pids.
+#
+# SAFETY NOTE on why this does NOT `eval` a persisted command line (the
+# approach TODO.md's own draft for this item flagged as its riskiest
+# part): collector_command_line ("$0 $*", the FULL original invocation,
+# captured once near the top of this file) is never stored or replayed
+# here. Re-running that verbatim later — inside a watch cycle, not a
+# fresh `collector <args>` invocation — would risk re-triggering
+# whatever --report-up/--mcp-up/--watch flags happened to be part of
+# THAT original command too, double-starting a service already running
+# (or hitting --shutdown's "must be used alone" rejection, or worse).
+# Instead, functions/menu.sh builds recon_replay_args per invocation: an
+# explicit, flag-arity-aware WHITELIST of only the recon-SHAPING tokens
+# (target selection and every lifecycle/meta flag excluded by
+# construction — see its own comment). functions/db_usage.sh persists
+# that array (newline-joined, one element per line) into
+# targets.last_recon_args, kept fresh on every run via UPDATE, not just
+# the first time a target is seen. A watch cycle reads it back via
+# mapfile, which gives a real bash array, and passes that array's
+# elements as literal argv entries to a freshly invoked
+# "${collector_path}/collector" subprocess — never through
+# `eval`/`sh -c`/string re-interpretation of any kind. The subprocess
+# goes through collector's own normal dispatch (menu → check_execution →
+# collector_acquire_lock → domains_recon), so it gets the SAME per-target
+# flock that already prevents a manually-triggered run from overlapping
+# a watch-triggered one — collector_acquire_lock() calls `exit 1` on a
+# held lock, so a slow previous cycle (or a concurrent manual run)
+# simply makes that one failed subprocess call a no-op, not a stuck/
+# doubled recon. diff_artifacts/notify already fire inside every normal
+# recon flow (functions/domains_recon.sh), so a watch-triggered run gets
+# the SAME change-detection/notification for free — no separate logic
+# needed here for "don't spam notify when nothing changed".
+_collector_watch_cycle(){
+    [[ -s "${collector_db}" ]] || return 0
+    # Two queries, not one: domains first (plain single-column list, one
+    # per line — a domain can't contain a newline), then THIS target's
+    # last_recon_args on its own, fetched separately per domain. A single
+    # combined query can't cleanly separate "end of this target's args"
+    # from "start of the next target's row" once BOTH the inter-target
+    # row boundary and the intra-args element boundary are newlines (see
+    # db_usage.sh's own comment for why newline, not a control byte, is
+    # what actually survives sqlite3's CLI output unmangled) — querying
+    # one target's args at a time sidesteps that ambiguity entirely:
+    # `readarray` on a single value's output has only one newline-meaning
+    # to resolve, not two.
+    local -a _watch_domains=()
+    mapfile -t _watch_domains < <(sqlite3 "${collector_db}" \
+        "SELECT domain FROM targets WHERE last_recon_args IS NOT NULL AND last_recon_args != '';" \
+        2>> "${log_execution_file}")
+    local _watch_domain
+    for _watch_domain in "${_watch_domains[@]}"; do
+        [[ -z "${_watch_domain}" ]] && continue
+        local _watch_domain_safe="${_watch_domain//\'/\'\'}"
+        local -a _watch_replay_args=()
+        mapfile -t _watch_replay_args < <(sqlite3 "${collector_db}" \
+            "SELECT last_recon_args FROM targets WHERE domain = '${_watch_domain_safe}';" \
+            2>> "${log_execution_file}")
+        [[ "${#_watch_replay_args[@]}" -eq 0 ]] && continue
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} watch: re-running recon for ${_watch_domain}"
+        "${collector_path}/collector" -d "${_watch_domain}" "${_watch_replay_args[@]}" >> "${log_execution_file}" 2>&1
+    done
+}
+
+_collector_watch_loop(){
+    local interval_seconds=$(( ${watch_interval_hours:-24} * 3600 ))
+    local _dashboard_pid
+    _dashboard_pid="$(cat "$(web_report_pidfile)" 2>/dev/null)"
+    # Same reasoning as _collector_hold_for_dashboard's own loop just
+    # above: `sleep N &; wait $!` (not a plain blocking `sleep N`) stays
+    # interruptible by a trapped signal instead of riding out the full
+    # interval — this process isn't PID 1, but it's still a direct child
+    # of the top-level shell those traps/cleanup_global apply to.
+    while [[ -n "${_dashboard_pid}" ]] && kill -0 "${_dashboard_pid}" 2>/dev/null; do
+        sleep "${interval_seconds}" &
+        wait $! 2>/dev/null
+        # Re-check after a (possibly many-hour) sleep — the dashboard may
+        # have been stopped while this was sleeping; don't run a cycle
+        # just to immediately loop back into a dead-pid exit.
+        kill -0 "${_dashboard_pid}" 2>/dev/null || break
+        _collector_watch_cycle
+    done
+}
+
+_collector_watch_loop_start(){
+    [[ "${watch_check:-}" == "yes" ]] || return 0
+    _collector_watch_loop &
+}
+
 # --shutdown / --report-up (alone) short-circuit every step below
 # (target validation, lock acquisition, directory creation, recon). The
 # web-report Flask app is strictly read-only over the existing outputs/,
@@ -410,7 +505,21 @@ if [[ "${shutdown_check}" == "yes" ]]; then
     exit 0
 fi
 
-if [[ "${report_up_check}" == "yes" && "${mcp_up_check}" == "yes" && -z "${domain_check}${domainlist_check}${url_check}" ]]; then
+# -w|--watch (item 3.5) only means anything once the dashboard container
+# is staying up — _collector_watch_loop below is only ever started
+# alongside _collector_hold_for_dashboard, which itself no-ops without
+# report_up_check=yes. Validated HERE, before every early-dispatch branch
+# below (including the --report-up-alone one two blocks down, which exits
+# via check_execution/check_parameter_conflicts never running at all) —
+# same reasoning as --shutdown's own inline "must be used alone" check
+# right above: a flag combination that can never do anything useful
+# should be rejected before dispatch, not silently accepted.
+if [[ "${watch_check}" == "yes" && "${report_up_check}" != "yes" ]]; then
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} -w|--watch requires -ru|--report-up — a watch cycle is only useful while the dashboard container stays up to run it."
+    usage
+fi
+
+if [[ "${report_up_check}" == "yes" && ( "${mcp_up_check}" == "yes" || "${watch_check}" == "yes" ) && -z "${domain_check}${domainlist_check}${url_check}" ]]; then
     # Both alone, no target: start BOTH in the background (never exec
     # either one into PID 1 here) and hold this shell open until both are
     # stopped — same pattern the combined-with-recon dispatch already
@@ -420,8 +529,17 @@ if [[ "${report_up_check}" == "yes" && "${mcp_up_check}" == "yes" && -z "${domai
     # start_mcp_server_foreground below) — there's no way to exec two
     # programs into the same PID, so running both requires the
     # background+hold shape regardless of how --shutdown stops them later.
+    #
+    # -w|--watch (item 3.5) joins this same branch (not just the
+    # mcp_up_check one) for the identical reason: start_web_report_foreground
+    # below `exec`s into gunicorn and never returns, so a watch loop could
+    # never start there even without --mcp-up. The validation above already
+    # rejected --watch without --report-up, so reaching here with
+    # watch_check=yes always means report_up_check=yes too — the dashboard
+    # background-mode branch is exactly the one --watch needs to attach to.
     start_web_report
-    start_mcp_server
+    [[ "${mcp_up_check}" == "yes" ]] && start_mcp_server
+    _collector_watch_loop_start
     _collector_hold_for_dashboard
     _collector_hold_for_mcp_server
     exit 0
