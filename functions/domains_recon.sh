@@ -172,6 +172,8 @@ domains_recon(){
         [[ "${recon_check}" == "no" || -z "${recon_check}" ]]; then
           crawler_js "${domain}" "${report_dir}/webapp_consolidated.txt"
           crawler_params "${domain}" "${report_dir}/webapp_consolidated.txt"
+          extract_internal_packages
+          dependency_confusion_scan
           webapp_reflection_scan "${report_dir}/webapp_consolidated.txt"
           if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
               webapp_xss_confirm
@@ -222,6 +224,13 @@ domains_recon(){
     # Only recon discovery (domain and subdomains)
     if [[ "${recon_check}" == "yes" ]]; then
         subdomains_recon
+        # github_secrets_scan()/github_wordlist_build() (item 1.8) consume
+        # ${tmp_dir}/github_output.json, which github-src() (sourced inside
+        # subdomains_recon() above) just populated — must run right after,
+        # before joining_subdomains() moves on to the next stage. Both
+        # names call the same combined clone-scan-wordlist pass internally
+        # (one clone per repo, not two), so only one needs to run here.
+        github_secrets_scan
         joining_subdomains
         diff_domains
         if [[ -s "${report_dir}/domains_diff.txt" ]]; then
@@ -393,6 +402,8 @@ domains_recon(){
             else
                 crawler_js "${domain}" "${report_dir}/webapp_consolidated.txt"
                 crawler_params "${domain}" "${report_dir}/webapp_consolidated.txt"
+                extract_internal_packages
+                dependency_confusion_scan
                 webapp_reflection_scan "${report_dir}/webapp_consolidated.txt"
                 if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
                     webapp_xss_confirm
@@ -469,6 +480,11 @@ domains_recon(){
                 if [[ "${webapp_crawler_check}" == "yes" ]]; then
                     crawler_js "${domain}" "${current_urls_file}"
                     crawler_params "${domain}" "${current_urls_file}"
+                    webapp_reflection_scan "${current_urls_file}"
+                    if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
+                        webapp_xss_confirm
+                        webapp_sqli_confirm
+                    fi
                 fi
                 if [[ "${webapp_scan_check}" == "yes" ]]; then
 		    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Initializing the web application scan..."
@@ -478,6 +494,15 @@ domains_recon(){
                 fi
             fi
         done
+        # Single pass over the whole accumulated webapp_js_dir once the loop
+        # above is done crawling every URL-list file — crawler_js downloads
+        # cumulatively across iterations, so running extract/scan per
+        # iteration (like webapp_reflection_scan above, which is scoped to
+        # one URL file) would just re-scan the same growing JS corpus.
+        if [[ "${webapp_crawler_check}" == "yes" ]]; then
+            extract_internal_packages
+            dependency_confusion_scan
+        fi
         git_rebuild
     fi
     diff_artifacts

@@ -185,6 +185,7 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "js_secrets":                  {"file": "webapp_js_secrets.txt",            "label": "JS secrets",                "hint": "comment"},
     "js_params":                   {"file": "webapp_js_params.txt",             "label": "JS params (DOM sinks)",     "hint": "comment"},
     "risky_content":               {"file": "webapp_risky_content.txt",         "label": "Risky response content",   "hint": "comment"},
+    "reflection":                  {"file": "webapp_reflection_candidates.txt", "label": "Reflected parameter candidates", "hint": "url"},
 }
 
 

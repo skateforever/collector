@@ -374,80 +374,40 @@ template.
 
 #### 1.1. Exposição de artefatos sensíveis (Swagger/OpenAPI/GraphQL, `.git`, Docker)
 
-O collector já tem `git_rebuild` (detecta `.git/config` exposto e faz dump)
-e já reconstrói OpenAPI a partir de JS (`js_api_extractor.py`) — mas não tem
-uma varredura **direta** por paths conhecidos de exposição: `/swagger.json`,
-`/swagger-ui/`, `/openapi.json`, `/graphql` (introspection ligada), `/.env`,
-`/docker-compose.yml`, `/Dockerfile`, `/.aws/credentials`, etc.
+**Escopo original revisado:** a varredura direta por paths estáticos
+(`/swagger.json`, `/.env`, `/docker-compose.yml`, `/Dockerfile`,
+`/.aws/credentials` etc.) é largamente redundante com o que
+`webapp_enum()` (dirsearch/gobuster/ffuf) já faz hoje — um dir-buster já
+reporta "esse path respondeu não-404" pra qualquer nome que esteja na
+wordlist do operador, sem distinção adicional. Um checker dedicado só pra
+esses paths estáticos agrega pouco alem do que a escolha de wordlist do
+operador já determina. Por isso esse escopo (wordlist fixa de exposição +
+`.git`/Docker/`.env`) foi abandonado — não entra como item de backlog.
 
-```
-support/runtime/wordlists/exposure-paths.txt    (lista fixa, uma path por linha)
-functions/webapp_discovery.sh                   (nova função no arquivo existente)
-```
-```bash
-# support/runtime/wordlists/exposure-paths.txt
-/swagger.json
-/swagger-ui/
-/openapi.json
-/openapi.yaml
-/.env
-/docker-compose.yml
-/Dockerfile
-/.aws/credentials
-/graphql
-```
-```bash
-webapp_exposure_scan(){
-    local target="$1"
-    local alive_file="$2"          # domains_alive.txt — mesmo input de webapp_alive
-    local host path url status size
-    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Probing for exposed artifacts (Swagger/env/Docker/GraphQL)... "
-    [[ -s "${alive_file}" ]] || { echo "Fail!"; return 1; }
-    : > "${report_dir}/webapp_exposure.txt"
-    while IFS= read -r host; do
-        while IFS= read -r path; do
-            url="https://${host}${path}"
-            read -r status size <<< "$(curl "${curl_options_fast[@]}" -s -o /dev/null -w '%{http_code} %{size_download}' "${url}")"
-            [[ "${status}" == "200" ]] && echo -e "${url}\t${status}\t${size}" >> "${report_dir}/webapp_exposure.txt"
-        done < "${collector_exposure_paths}"
-    done < "${alive_file}"
-    echo "Done!"
-}
+~~GraphQL introspection~~ **done** — essa é a única parte original de 1.1
+que genuinamente não cabe num dir-buster: precisa de POST com corpo JSON
+(`{"query":"query{__schema{types{name}}}"}`), não de uma lista de paths
+pra GET. Implementado como scanner próprio, `scans/graphql_introspection.sh`
+(`graphql_introspection_scan()`) — não como mais uma função em
+`functions/webapp_discovery.sh` (que já ganhou `webapp_risky_content_scan()`
+e `webapp_exposure_scan()` via itens 0.5.3/2.5/2.6 nesta mesma rodada) nem
+como fingerprint em `saas-fingerprints.txt` (2.5/2.6's `webapp_exposure_scan()`
+é um prober GET+regex-no-corpo por natureza; introspection não cabe nesse
+molde `path|regex|service|severity`). Sourced em `collector` junto dos
+outros scanners, chamado em `domains_recon.sh` no mesmo ponto onde
+`webapp_alive`/`webapp_risky_content_scan`/`webapp_exposure_scan` já rodam
+(ambos os dois gates existentes). Saída: `webapp_graphql_introspection.txt`
+(TAB: `url\tintrospection-enabled`), mesclada em `/targets/<domain>/<run_id>/findings`
+via `parse_graphql_introspection()` (mesmo shape de `parse_nuclei()`/
+`parse_takeover()`/`parse_saas_misconfig()`, severidade fixa `high`),
+espelhada em `collector-mcp.py`.
 
-graphql_introspection_check(){
-    # Separate function, not folded into the loop above: introspection
-    # needs a POST body, every other path in the list is a plain GET —
-    # keeping them apart avoids a conditional branch per-path inside
-    # the hot loop above.
-    local url="$1"
-    local introspection_query='{"query":"query{__schema{types{name}}}"}'
-    curl "${curl_options_fast[@]}" -s -X POST -H "Content-Type: application/json" \
-        -d "${introspection_query}" "${url}/graphql" | grep -q '"__schema"'
-}
-```
-`conf.d/functions.conf`:
-```bash
-collector_exposure_paths="${collector_path}/support/runtime/wordlists/exposure-paths.txt"
-```
-- Chamada em `domains_recon.sh`, mesmo ponto onde `webapp_alive` já roda
-  (precisa do mesmo `domains_alive.txt`).
-- GraphQL introspection: se `/graphql` responde 200 a uma query de
-  introspecção básica, marcar como achado de alta severidade (introspection
-  exposta facilita todo o resto).
-- Dashboard: `"exposure": {"file": "webapp_exposure.txt", "label": "Exposed artifacts", "hint": "url"}`.
-- **Esforço: baixo-médio.** É um loop de curl contra uma wordlist fixa de
-  paths, mesmo padrão que `robots_urls`/`vhost_probe` já usam.
-
-Extensão: varredura de servidores MCP (Model Context Protocol) expostos no
-próprio target — categoria de achado nova, consequência direta do MCP ter se
-tornado comum em infraestrutura de produto. Mais entradas em
-`exposure-paths.txt` (`/mcp`, `/.well-known/mcp.json`, portas padrão de SDKs
-comuns) cobrem a parte de path fixo; além disso, um handshake JSON-RPC básico
-(`initialize`) via POST, checando `"jsonrpc"` na resposta, cobre a
-confirmação. Mesma função (`webapp_exposure_scan()`), não um scanner
-irmão — desde que o handshake caiba num POST de corpo fixo dentro do mesmo
-loop; se precisar de mais do que isso, vira function irmã em vez de entrar no
-loop principal. Esforço: baixo-médio.
+Extensão de servidores MCP (Model Context Protocol) expostos, mencionada
+na versão anterior deste item, **continua aberta** — não foi implementada
+nesta rodada. Diferente de GraphQL, que é uma categoria de exposição já
+conhecida e específica, MCP exposure é uma categoria de achado nova; juntar
+os dois no mesmo scanner pareceu escopo maior do que "introspection
+GraphQL" sozinho merece. Fica como follow-up a decidir separadamente.
 
 #### 1.2. Backup file discovery com múltiplas estratégias de nome
 
