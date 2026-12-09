@@ -671,6 +671,161 @@ github_wordlist_build(){
 acumulando em `tmp_dir` entre runs) é o trabalho real; `scan_js_secrets` em
 si precisa de zero mudança.
 
+#### 1.9. Security headers check (HSTS, CSP, X-Frame-Options, X-Content-Type-Options)
+
+Nenhum equivalente hoje. Cabeçalhos de segurança ausentes por subdomínio vivo
+— sinal de baixo custo, alto volume (praticamente todo host tem alguma
+lacuna) que serve de triagem rápida de postura de segurança.
+
+```
+functions/webapp_discovery.sh      (função nova, mesmo arquivo de webapp_alive)
+```
+```bash
+webapp_security_headers_scan(){
+    local alive_file="$1"          # domains_alive.txt
+    local url headers missing
+    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Checking security headers... "
+    : > "${report_dir}/webapp_security_headers.txt"
+    while IFS= read -r url; do
+        headers="$(curl "${curl_options_fast[@]}" -s -I "https://${url}")"
+        missing=""
+        echo "${headers}" | grep -qi "strict-transport-security" || missing+="HSTS,"
+        echo "${headers}" | grep -qi "content-security-policy"    || missing+="CSP,"
+        echo "${headers}" | grep -qi "x-frame-options"            || missing+="X-Frame-Options,"
+        echo "${headers}" | grep -qi "x-content-type-options"     || missing+="X-Content-Type-Options,"
+        [[ -n "${missing}" ]] && echo -e "${url}\t${missing%,}" >> "${report_dir}/webapp_security_headers.txt"
+    done < "${alive_file}"
+    echo "Done!"
+}
+```
+- Chamada em `domains_recon.sh`, mesmo ponto onde `webapp_alive` já roda.
+- Dashboard: `"security_headers": {"file": "webapp_security_headers.txt", "label": "Missing security headers", "hint": "host"}`.
+- **Esforço: baixo.** Loop de curl + grep contra um cabeçalho HTTP já obtido em toda
+  outra chamada — a única decisão real é quais headers valem o ruído (começar pelos 4
+  mais comuns evita listar HPKP/Expect-CT, já obsoletos).
+
+#### 1.10. Open Redirect: confirmação ativa, não só candidato
+
+`support/runtime/patterns/params.txt`'s `OPEN_REDIRECT` já marca candidato via grep em
+JS baixado (passivo) — mas nunca testa se o redirect de fato acontece. Mesmo
+princípio de "candidato → confirmação" já usado pelo item 1.3 (reflection scanning) e
+1.5 (XSS/SQLi confirm).
+
+```
+functions/webapp_crawler.sh      (função nova, mesmo arquivo de webapp_reflection_scan — item 1.3)
+```
+```bash
+webapp_open_redirect_confirm(){
+    local urls_file="$1"            # webapp_consolidated.txt (urls com query string)
+    local marker="https://c0llector-redirect-probe.invalid/"
+    local url param probe_url location
+    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Confirming open redirect candidates... "
+    : > "${report_dir}/webapp_open_redirect_confirmed.txt"
+    while IFS= read -r url; do
+        [[ "${url}" == *"?"* ]] || continue
+        for param in $(echo "${url}" | grep -oP '(?<=[?&])(url|redirect|next|return|dest|continue)(?==)'); do
+            probe_url="$(echo "${url}" | sed "s/${param}=[^&]*/${param}=$(printf '%s' "${marker}" | sed 's/[&/\]/\\&/g')/")"
+            location="$(curl "${curl_options_fast[@]}" -s -o /dev/null -w '%{redirect_url}' "${probe_url}")"
+            [[ "${location}" == "${marker}"* ]] && echo -e "${url}\t${param}" >> "${report_dir}/webapp_open_redirect_confirmed.txt"
+        done
+    done < "${urls_file}"
+    echo "Done!"
+}
+```
+- Lista de nomes de parâmetro (`url`, `redirect`, `next`, etc.) fica em
+  `conf.d/functions.conf` (`collector_open_redirect_params`), não hardcoded.
+- Dashboard: `"open_redirect": {"file": "webapp_open_redirect_confirmed.txt", "label": "Confirmed open redirects", "hint": "url"}`.
+- **Esforço: médio.** A lógica de confirmação é simples (um curl + comparação de
+  `%{redirect_url}`); o cuidado real é a lista de nomes de parâmetro não virar uma
+  wordlist gigante testada contra todo parâmetro de toda URL — restringir a nomes
+  plausíveis mantém o custo de request baixo.
+
+#### 1.11. CORS misconfiguration (origin wildcard + credentials)
+
+Nenhum equivalente hoje. Checagem simples e de alto valor: enviar um `Origin`
+arbitrário e verificar se a resposta reflete esse origin em
+`Access-Control-Allow-Origin` junto com `Access-Control-Allow-Credentials: true` —
+combinação clássica de CORS mal configurado que permite roubo de sessão
+cross-origin.
+
+```
+functions/webapp_discovery.sh      (função nova, mesmo arquivo de 1.9)
+```
+```bash
+webapp_cors_scan(){
+    local alive_file="$1"
+    local url probe_origin headers
+    probe_origin="https://c0llector-cors-probe.invalid"
+    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Checking CORS misconfiguration... "
+    : > "${report_dir}/webapp_cors_findings.txt"
+    while IFS= read -r url; do
+        headers="$(curl "${curl_options_fast[@]}" -s -I -H "Origin: ${probe_origin}" "https://${url}")"
+        if echo "${headers}" | grep -qi "access-control-allow-origin: ${probe_origin}"; then
+            if echo "${headers}" | grep -qi "access-control-allow-credentials: *true"; then
+                echo -e "${url}\treflects-origin-with-credentials" >> "${report_dir}/webapp_cors_findings.txt"
+            else
+                echo -e "${url}\treflects-origin" >> "${report_dir}/webapp_cors_findings.txt"
+            fi
+        fi
+    done < "${alive_file}"
+    echo "Done!"
+}
+```
+- Dashboard: `"cors": {"file": "webapp_cors_findings.txt", "label": "CORS misconfiguration", "hint": "host"}`.
+- **Esforço: baixo.** Mesma forma de 1.9 — um request extra com header forjado por
+  host vivo, sem nenhum scanner novo.
+
+#### 1.12. Dangerous HTTP methods (PUT, DELETE, TRACE habilitados)
+
+Nenhum equivalente hoje. `OPTIONS` revela quais métodos o servidor aceita — presença
+de `PUT`/`DELETE`/`TRACE` sem autenticação é achado de triagem rápida.
+
+```
+functions/webapp_discovery.sh      (função nova, mesmo arquivo de 1.9/1.11)
+```
+```bash
+webapp_http_methods_scan(){
+    local alive_file="$1"
+    local url allowed
+    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Checking dangerous HTTP methods... "
+    : > "${report_dir}/webapp_dangerous_methods.txt"
+    while IFS= read -r url; do
+        allowed="$(curl "${curl_options_fast[@]}" -s -X OPTIONS -o /dev/null -D - "https://${url}" | grep -i '^allow:')"
+        echo "${allowed}" | grep -qiE 'PUT|DELETE|TRACE' && echo -e "${url}\t${allowed#*: }" >> "${report_dir}/webapp_dangerous_methods.txt"
+    done < "${alive_file}"
+    echo "Done!"
+}
+```
+- Dashboard: `"http_methods": {"file": "webapp_dangerous_methods.txt", "label": "Dangerous HTTP methods enabled", "hint": "host"}`.
+- **Esforço: baixo.** Request `OPTIONS` + grep no header `Allow` — nenhuma lógica
+  nova, mesmo padrão de 1.9.
+
+#### 1.13. Surfacar detecção de WAF como achado, não só como filtro interno
+
+`webapp_waf_regex` (`conf.d/functions.conf`) já existe e já roda dentro de
+`functions/webapp_discovery.sh` — mas hoje só serve para **excluir** URLs
+WAF-protegidas de `webapp_urls.txt` (provavelmente pra evitar poluir a lista de
+alvos de scan ativo com hosts que vão bloquear a maioria das requests). O dado
+"esse host está atrás de WAF X" nunca é reportado — é descartado depois de usado
+como filtro.
+
+```
+functions/webapp_discovery.sh      (mesma função que já roda o grep de webapp_waf_regex)
+```
+```bash
+# dentro do loop que já existe em functions/webapp_discovery.sh (linha ~100):
+if curl "${curl_options[@]}" "${curl_proxy_args[@]}" -H "User-agent: ${user_agent}" "${url}" 2>/dev/null \
+    | grep -qiE "${webapp_waf_regex}"; then
+    echo -e "${url}\tWAF detected" >> "${report_dir}/webapp_waf_detected.txt"   # linha nova
+else
+    echo "${url}"
+fi
+```
+- Dashboard: `"waf_detected": {"file": "webapp_waf_detected.txt", "label": "WAF detected (excluded from active scan)", "hint": "host"}`.
+- **Esforço: baixo.** Uma linha extra dentro de um `if` que já existe e já faz
+  exatamente essa checagem — hoje o resultado positivo é simplesmente descartado, só
+  precisa de um `echo` pra um arquivo novo no lugar onde já é descartado.
+
 ### Etapa 2 — infraestrutura: dados que já existem e podem virar sinal melhor
 
 #### 2.1. ~~Esquema do banco: granularidade por achado, não só contagem agregada (pré-requisito de boa parte da Etapa 3)~~ **done — tabela `findings` nova em `collector-results.sql` (CREATE TABLE IF NOT EXISTS, cobre DB novo e existente sem migração extra). `ingest_findings()` em `functions/db_usage.sh` popula uma linha por achado das 4 fontes reais já existentes (nuclei_scan.result, nuclei_web_fuzzing.result, domains_takeover.txt, webapp_saas_misconfig.txt, webapp_graphql_introspection.txt — TODO.md original só previa nuclei+takeover; saas-misconfig/graphql-introspection já existiam por 2.5/2.6/1.1 quando este item foi implementado), com parser bash/awk próprio por fonte espelhando (não compartilhando código com) os parsers Python já existentes em `app.py`. Idempotente por `(domain, run_id, source)` via DELETE antes do INSERT — re-ingerir o mesmo run_id não duplica linha. `first_seen_run_id` carrega o run_id mais antigo entre linhas com o mesmo `(domain, template, url)`, não só repete o run atual — testado de ponta a ponta com dados sintéticos das 4 fontes, confirmando parsing correto, idempotência e o carry-forward do first_seen_run_id entre dois runs.**
@@ -880,6 +1035,46 @@ feature própria.
 
 **Esforço: baixo**, condicionado a 2.5 já existir (reaproveita a função, só
 adiciona linhas de fingerprint).
+
+#### 2.7. Rotular provider de nuvem a partir do ASN/CNAME já coletado
+
+`sources/asn-sweep.sh` já coleta ASN por IP, mas não classifica isso em "AWS",
+"Cloudflare", "Azure", etc. — fica como número de ASN cru, exigindo lookup manual do
+operador.
+
+```
+support/runtime/patterns/asn-to-provider.txt     (mapa simples: <substring do nome do ASN>|<provider>)
+functions/infra.sh                                (função nova, consome infra_as.txt já existente)
+```
+```
+# asn-to-provider.txt
+AMAZON|AWS
+CLOUDFLARENET|Cloudflare
+MICROSOFT-CORP|Azure
+GOOGLE|GCP
+DIGITALOCEAN|DigitalOcean
+HEROKU|Heroku
+```
+```bash
+infra_cloud_provider_label(){
+    local as_file="${report_dir}/infra_as.txt"     # já existe, coletado por infra_as()
+    [[ -s "${as_file}" ]] || return 0
+    : > "${report_dir}/infra_cloud_providers.txt"
+    while IFS='|' read -r fragment provider; do
+        [[ -z "${fragment}" || "${fragment}" =~ ^[[:space:]]*# ]] && continue
+        grep -i "${fragment}" "${as_file}" | while IFS= read -r line; do
+            echo -e "${line}\t${provider}" >> "${report_dir}/infra_cloud_providers.txt"
+        done
+    done < "${collector_asn_provider_map}"
+}
+```
+- Chamada em `domains_recon.sh`, logo depois de `infra_as` já rodar — zero scan novo,
+  é só rotulagem de dado que já existe em disco.
+- Dashboard: `"cloud_providers": {"file": "infra_cloud_providers.txt", "label": "Cloud provider by ASN", "hint": "raw"}`.
+- **Esforço: baixo.** Mesmo espírito do item 2.2 (AS/Netblock enrichment) — leitura +
+  formatação de arquivo que já existe, sem scan novo. A curadoria do mapa
+  ASN→provider é o único trabalho real, e pode começar pequeno (5-10 providers mais
+  comuns).
 
 ### Etapa 3 — dashboard: do incremental ao estrutural
 
