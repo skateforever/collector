@@ -685,3 +685,89 @@ keyhack_validate(){
         return 0
     done < "${templates_file}"
 }
+
+# extract_internal_packages — item 1.7, step 1. A separate pass over the JS
+# corpus crawler_js already downloaded (webapp_js_dir), run after crawler_js
+# finishes, rather than a line injected into its own download loop — same
+# input scan_js_secrets/scan_js_params already scan, so this reads files
+# that already exist on disk instead of hooking into crawler_js's live
+# fetch path.
+#
+# Greps for require()/import references to a private npm scope
+# (@<company>/<package>) — the common convention for an internal/private
+# package name — and writes each unique package name found to
+# webapp_internal_packages.txt. This alone isn't a finding; it's just the
+# candidate list dependency_confusion_scan() below checks against the
+# public registry.
+#
+# Args:
+#   $1 - scan_dir (default: ${webapp_js_dir})
+#   $2 - out_file (default: ${report_dir}/webapp_internal_packages.txt)
+extract_internal_packages(){
+    local scan_dir="${1:-${webapp_js_dir}}"
+    local out_file="${2:-${report_dir}/webapp_internal_packages.txt}"
+
+    [[ -d "${scan_dir}" ]] || return 0
+
+    : > "${out_file}"
+    grep -rEhoi --include='*.js' --exclude='*.beautify.js' \
+        '(require\(|from)[[:space:]]*['\''"]@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*' \
+        "${scan_dir}" 2>/dev/null \
+        | grep -Eo '@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*' \
+        | sort -u >> "${out_file}"
+
+    if [[ -s "${out_file}" ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Dependency confusion: $(wc -l < "${out_file}" | tr -d ' ') internal package name(s) found → ${out_file}"
+    fi
+}
+
+# dependency_confusion_scan — item 1.7, step 2. For each internal package
+# name extract_internal_packages() found, checks whether that exact name is
+# UNCLAIMED on the public npm registry (HTTP 404) — if so, someone could
+# publish a malicious package under that name publicly, and a misconfigured
+# build might resolve to it instead of the intended private package.
+#
+# Args:
+#   $1 - packages_file (default: ${report_dir}/webapp_internal_packages.txt)
+#   $2 - out_file (default: ${report_dir}/dependency_confusion_candidates.txt)
+dependency_confusion_scan(){
+    local packages_file="${1:-${report_dir}/webapp_internal_packages.txt}"
+    local out_file="${2:-${report_dir}/dependency_confusion_candidates.txt}"
+    local package_name status total
+
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Checking internal package names against the public npm registry... "
+
+    if [[ ! -s "${packages_file}" ]]; then
+        # No internal package names found is a normal, common outcome
+        # (most JS corpora reference zero private-scope packages) — not
+        # a failure, so nothing gets logged here.
+        return 0
+    fi
+
+    : > "${out_file}"
+    total=0
+    while IFS= read -r package_name; do
+        [[ -z "${package_name}" ]] && continue
+        echo "curl -s -o /dev/null -w '%{http_code}' \"https://registry.npmjs.org/${package_name}\"" >> "${log_execution_file}"
+        status="$(curl -s --connect-timeout 10 --max-time 20 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/${package_name}" 2>>"${log_execution_file}")"
+        if [[ -z "${status}" ]]; then
+            log_source_error "dependency_confusion_scan" "no HTTP status for ${package_name} (connection failure)"
+            continue
+        fi
+        if [[ "${status}" == "404" ]]; then
+            echo "${package_name}" >> "${out_file}"
+            total=$((total+1))
+        fi
+    done < "${packages_file}"
+
+    if [[ "${total}" -gt 0 ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Dependency confusion: ${total} unclaimed package name(s) → ${out_file}"
+        {
+            echo "Dependency confusion candidates for ${domain}: ${total}"
+            echo "Report: ${out_file}"
+            echo
+            head -n 30 "${out_file}"
+            [[ "${total}" -gt 30 ]] && echo "... ($((total - 30)) more)"
+        } | notify "${notify_options[@]}" -id "${notify_recon_channel}" > /dev/null 2>&1
+    fi
+}
