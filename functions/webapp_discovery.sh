@@ -8,6 +8,9 @@
 #   * webapp_alive                                                            #
 #   * webapp_risky_content_scan                                              #
 #   * webapp_exposure_scan                                                   #
+#   * webapp_security_headers_scan                                           #
+#   * webapp_cors_scan                                                       #
+#   * webapp_http_methods_scan                                               #
 #   * aquatone_screeshot                                                      #
 #                                                                             #
 # get_user_agent moved to functions/utils.sh — it's a generic HTTP helper     #
@@ -96,15 +99,25 @@ webapp_alive(){
         fi
 
         if [[ -s "${tmp_dir}/webapp_urls.tmp" ]]; then
+            # item 1.13: this loop already tested every URL against
+            # webapp_waf_regex to decide whether to exclude it from
+            # webapp_urls.txt (avoids pointing active scanners at a host
+            # that will just block most requests) — but the positive WAF
+            # signal itself used to be discarded right after that
+            # decision. Record it instead of just filtering on it.
+            : > "${report_dir}/webapp_waf_detected.txt"
             while IFS= read -r url; do
                 [[ -z "${url}" ]] && continue
                 user_agent="$(get_user_agent)"
-                if ! curl "${curl_options[@]}" "${curl_proxy_args[@]}" -H "User-agent: ${user_agent}" "${url}" 2>/dev/null | grep -qiE "${webapp_waf_regex}"; then
+                if curl "${curl_options[@]}" "${curl_proxy_args[@]}" -H "User-agent: ${user_agent}" "${url}" 2>/dev/null | grep -qiE "${webapp_waf_regex}"; then
+                    echo -e "${url}\tWAF detected" >> "${report_dir}/webapp_waf_detected.txt"
+                else
                     echo "${url}"
                 fi
             done < <(sort -u "${tmp_dir}/webapp_urls.tmp") > "${report_dir}/webapp_urls.txt"
             sed -i -E 's|^(http://.+):80$|\1|; s|^(https://.+):443$|\1|' "${report_dir}/webapp_urls.txt"
             sort -u -o "${report_dir}/webapp_urls.txt" "${report_dir}/webapp_urls.txt"
+            [[ -s "${report_dir}/webapp_waf_detected.txt" ]] && sort -u -o "${report_dir}/webapp_waf_detected.txt" "${report_dir}/webapp_waf_detected.txt"
         fi
 
         # No unalias needed: we no longer create aliases.
@@ -250,6 +263,114 @@ webapp_exposure_scan(){
         done < "${patterns_file}"
     done < "${alive_file}"
     echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} SaaS misconfiguration scan done → ${report_dir}/webapp_saas_misconfig.txt"
+}
+
+# webapp_security_headers_scan — item 1.9. Checks 4 commonly-missing
+# security response headers (HSTS, CSP, X-Frame-Options,
+# X-Content-Type-Options) per alive host. A missing header is a
+# legitimate, common finding (not an error); only a genuine connection
+# failure goes through log_source_error().
+webapp_security_headers_scan(){
+    local target="$1"
+    local alive_file="$2"
+    local host url headers missing
+    local -a curl_proxy_args=()
+    [[ -n "${use_proxy}" && "${use_proxy}" == "yes" ]] && curl_proxy_args=(--proxy "${proxy_ip}")
+
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Checking security headers... "
+    if [[ ! -s "${alive_file}" ]]; then
+        log_source_error "webapp_security_headers_scan" "input file missing or empty: ${alive_file}"
+        return 1
+    fi
+
+    : > "${report_dir}/webapp_security_headers.txt"
+    while IFS= read -r host; do
+        [[ -z "${host}" ]] && continue
+        url="https://${host}"
+        echo "curl ${curl_options_fast[*]} ${curl_proxy_args[*]} -I \"${url}\"" >> "${log_execution_file}"
+        if ! headers="$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" -I "${url}" 2>>"${log_execution_file}")"; then
+            log_source_error "webapp_security_headers_scan" "curl failed for ${url}"
+            continue
+        fi
+        missing=""
+        echo "${headers}" | grep -qi "strict-transport-security" || missing+="HSTS,"
+        echo "${headers}" | grep -qi "content-security-policy"    || missing+="CSP,"
+        echo "${headers}" | grep -qi "x-frame-options"            || missing+="X-Frame-Options,"
+        echo "${headers}" | grep -qi "x-content-type-options"     || missing+="X-Content-Type-Options,"
+        [[ -n "${missing}" ]] && echo -e "${url}\t${missing%,}" >> "${report_dir}/webapp_security_headers.txt"
+    done < "${alive_file}"
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Security headers scan done → ${report_dir}/webapp_security_headers.txt"
+}
+
+# webapp_cors_scan — item 1.11. Sends a forged Origin header and checks
+# whether the response reflects it back in Access-Control-Allow-Origin
+# combined with Access-Control-Allow-Credentials: true — the classic
+# cross-origin-session-theft CORS misconfiguration.
+webapp_cors_scan(){
+    local target="$1"
+    local alive_file="$2"
+    local host url probe_origin headers
+    local -a curl_proxy_args=()
+    [[ -n "${use_proxy}" && "${use_proxy}" == "yes" ]] && curl_proxy_args=(--proxy "${proxy_ip}")
+    probe_origin="https://c0llector-cors-probe.invalid"
+
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Checking CORS misconfiguration... "
+    if [[ ! -s "${alive_file}" ]]; then
+        log_source_error "webapp_cors_scan" "input file missing or empty: ${alive_file}"
+        return 1
+    fi
+
+    : > "${report_dir}/webapp_cors_findings.txt"
+    while IFS= read -r host; do
+        [[ -z "${host}" ]] && continue
+        url="https://${host}"
+        echo "curl ${curl_options_fast[*]} ${curl_proxy_args[*]} -I -H \"Origin: ${probe_origin}\" \"${url}\"" >> "${log_execution_file}"
+        if ! headers="$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" -I -H "Origin: ${probe_origin}" "${url}" 2>>"${log_execution_file}")"; then
+            log_source_error "webapp_cors_scan" "curl failed for ${url}"
+            continue
+        fi
+        if echo "${headers}" | grep -qi "access-control-allow-origin: ${probe_origin}"; then
+            if echo "${headers}" | grep -qi "access-control-allow-credentials: *true"; then
+                echo -e "${url}\treflects-origin-with-credentials" >> "${report_dir}/webapp_cors_findings.txt"
+            else
+                echo -e "${url}\treflects-origin" >> "${report_dir}/webapp_cors_findings.txt"
+            fi
+        fi
+    done < "${alive_file}"
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} CORS scan done → ${report_dir}/webapp_cors_findings.txt"
+}
+
+# webapp_http_methods_scan — item 1.12. OPTIONS reveals which methods a
+# host accepts; PUT/DELETE/TRACE enabled without auth is a quick-triage
+# finding. An empty Allow header (common — plenty of servers don't
+# answer OPTIONS meaningfully) is a normal negative result, not logged
+# as an error; only the curl call itself failing is.
+webapp_http_methods_scan(){
+    local target="$1"
+    local alive_file="$2"
+    local host url allowed
+    local -a curl_proxy_args=()
+    [[ -n "${use_proxy}" && "${use_proxy}" == "yes" ]] && curl_proxy_args=(--proxy "${proxy_ip}")
+
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Checking dangerous HTTP methods... "
+    if [[ ! -s "${alive_file}" ]]; then
+        log_source_error "webapp_http_methods_scan" "input file missing or empty: ${alive_file}"
+        return 1
+    fi
+
+    : > "${report_dir}/webapp_dangerous_methods.txt"
+    while IFS= read -r host; do
+        [[ -z "${host}" ]] && continue
+        url="https://${host}"
+        echo "curl ${curl_options_fast[*]} ${curl_proxy_args[*]} -X OPTIONS -D - \"${url}\"" >> "${log_execution_file}"
+        if ! allowed="$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" -X OPTIONS -o /dev/null -D - "${url}" 2>>"${log_execution_file}")"; then
+            log_source_error "webapp_http_methods_scan" "curl failed for ${url}"
+            continue
+        fi
+        allowed="$(echo "${allowed}" | grep -i '^allow:')"
+        echo "${allowed}" | grep -qiE 'PUT|DELETE|TRACE' && echo -e "${url}\t${allowed#*: }" >> "${report_dir}/webapp_dangerous_methods.txt"
+    done < "${alive_file}"
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Dangerous HTTP methods scan done → ${report_dir}/webapp_dangerous_methods.txt"
 }
 
 aquatone_screenshot(){
