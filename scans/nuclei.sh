@@ -13,7 +13,6 @@ nuclei_scan(){
     local target="$1"
     local urls_file="$2"
     local url
-    local url
     echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Executing nuclei scan... "
     if [ "$#" != 2 ] || [ ! -s "${urls_file}" ]; then
         # echo "Fail!"
@@ -24,8 +23,20 @@ nuclei_scan(){
     else
         if [ -s "${urls_file}" ]; then
             if [ -d "${report_dir}" ] && [ -d "${nuclei_dir}" ]; then
-                nuclei -no-color -silent -update > /dev/null 2>&1
-                nuclei -no-color -silent -update-templates > /dev/null 2>&1
+                nuclei -no-color -silent -update > /dev/null 2>> "${log_execution_file}"
+                local nuclei_update_exit="$?"
+                nuclei -no-color -silent -update-templates > /dev/null 2>> "${log_execution_file}"
+                local nuclei_update_templates_exit="$?"
+                # A failed update means the scan below still runs, but
+                # against whatever templates were already on disk (stale,
+                # or missing entirely on a fresh container with no network
+                # at update time) — that's a real, silent gap today: both
+                # commands threw stderr away entirely, so there was no way
+                # to tell "ran the latest templates" from "network/update
+                # failed and ran with whatever was already there".
+                if [[ "${nuclei_update_exit}" -ne 0 || "${nuclei_update_templates_exit}" -ne 0 ]]; then
+                    log_source_error "nuclei" "template update failed (-update exit ${nuclei_update_exit}, -update-templates exit ${nuclei_update_templates_exit}), scan proceeded with existing templates — see log for details"
+                fi
                 local -a nucleinpids=()
                 while IFS= read -r url; do
                     unset user_agent
