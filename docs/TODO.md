@@ -39,7 +39,7 @@ emails_recon function:</br>
 
 ~~https://synapsint.com/api.php~~ **done — `sources/synapsint.sh`, mesmo molde de `chaos.sh`/`fullhunt.sh`: `GET /subdomains/<domain>` com header `X-API-KEY`, resposta `{"Subdomains": [...]}`. Sourced em `functions/domains_sources.sh` (ordem alfabética, depois de `sublist3r.sh`), parseado em `joining_subdomains()` (`functions/files.sh`) direto pro `domains_found.tmp`. Só o endpoint de subdomínio foi implementado — os outros 18 endpoints da API (DNS, reverse-IP, ASN, WHOIS, WAF, leak de email, CVE, etc.) são categorias de achado diferentes, ficam de fora deste item. Falha real (HTTP 4xx/5xx) vai pro `log_execution_file` via `log_source_error()`, nunca resultado vazio. O segundo link (`github.com/Vyntral/god-eye`) foi removido — confirmado via API do GitHub que essa conta não tem nenhum repositório público, link morto sem nada pra implementar.**</br>
 
-`run_summary()` (`functions/utils.sh`) already notifies unconditionally every run with the same tone regardless of result; add a conditional branch — when `n_found -eq 0 && n_alive -eq 0`, send a differently-toned message ("Run complete but found NOTHING — check target reachability/config") instead of the normal summary line;</br>
+~~`run_summary()` (`functions/utils.sh`) already notifies unconditionally every run with the same tone regardless of result; add a conditional branch — when `n_found -eq 0 && n_alive -eq 0`, send a differently-toned message ("Run complete but found NOTHING — check target reachability/config") instead of the normal summary line~~ **done — zero subdomínio achado E zero vivo mandava a mesma linha neutra "Run complete: ..." de um run saudável, só com números zerados — o operador só notava a diferença lendo os números com atenção, mesmo sendo um sinal tão forte quanto achar algo (pode ser domínio errado, DNS do container quebrado, API key expirada). Agora `run_summary()` manda "Run complete but found NOTHING: <target> — check target reachability/config (XmYs)" nesse caso específico, reusando as mesmas variáveis (`n_found`/`n_alive`) que a função já calculava — sem emoji/marcador novo, já que nenhum outro `notify` do projeto decora a mensagem (severidade é roteada por canal, não por texto).**</br>
 
 ---
 
@@ -155,7 +155,7 @@ linhas) — 73 linhas totais — são tudo que `scan_js_secrets`/`scan_js_params
 mudança de código — é só volume e curadoria de padrão, não uma reescrita de
 scanner.
 
-#### 0.5.1. Importar um ruleset público de secret-detection (maior ganho, menor esforço)
+#### 0.5.1. ~~Importar um ruleset público de secret-detection (maior ganho, menor esforço)~~ **done — `support/runtime/scripts/import_secret_rules.py` baixa o ruleset público do gitleaks (`gitleaks.toml`, 221 regras), filtra pra ERE-compatível (sem lookahead/lookbehind/named-group/inline-flags `(?i)` — confirmado contra GNU grep real, não um grep PCRE-aware de dev machine) e emite 25 regras em `secrets-imported.txt`. `collector_secrets_patterns` (`conf.d/operation.conf`) virou array (`secrets.txt` + `secrets-imported.txt` + `pii.txt`); `scan_js_secrets()` concatena os arquivos existentes do array antes do loop de grep, em vez de tratar como path único.**
 
 Rulesets públicos de secret-detection (TruffleHog, gitleaks, etc.) publicam
 suas regras como dados abertos (regex puro por detector, não código
@@ -221,7 +221,7 @@ if __name__ == "__main__":
   validar que nenhum padrão novo é patologicamente lento (catastrophic
   backtracking em `grep -E` é possível mesmo em ERE).
 
-#### 0.5.2. Padrões de PII (não só secret técnico)
+#### 0.5.2. ~~Padrões de PII (não só secret técnico)~~ **done — `support/runtime/patterns/pii.txt` (CPF, CNPJ, CEP, telefone BR, cartão de crédito, SSN US), regex verificadas contra GNU grep real e testadas com exemplo sintético por padrão. Entrou no array `collector_secrets_patterns` (0.5.1) — mesmo `scan_js_secrets()`, zero scanner novo.**
 
 Hoje não existe cobertura de PII (CPF/CNPJ, CEP, telefone, cartão de
 crédito) como "achado dentro de JS/arquivo exposto" — e-mail já é coberto
@@ -252,7 +252,7 @@ collector_secrets_patterns=(
   um arquivo de patterns.
 - **Esforço: baixo.** É curadoria de regex, puramente aditivo.
 
-#### 0.5.3. Risky content — padrões de risco além de secret/PII
+#### 0.5.3. ~~Risky content — padrões de risco além de secret/PII~~ **done — `support/runtime/patterns/risky.txt` (debug mode Laravel/Django/Rails, stack trace Python/Java, erro verboso PHP/MySQL, listagem de diretório), regex verificadas contra GNU grep real. `webapp_risky_content_scan()` nova em `functions/webapp_discovery.sh` (mesmo arquivo de `webapp_alive`), chamada em `functions/domains_recon.sh` no mesmo gate de `webapp_alive`. Saída `webapp_risky_content.txt`, entrada `risky_content` em `ARTIFACT_KINDS`/`collector-mcp.py`.**
 
 Sinais de risco mais genéricos (stack traces expostos, debug mode ligado,
 mensagens de erro verbosas de framework, paths internos revelados, etc.) não
@@ -318,7 +318,7 @@ destino pelo índice do array de patterns que casou.
   dos kinds já cadastrados — nenhuma rota nova de verdade, só mais entradas
   no dict existente.
 
-#### 0.5.5. `jwt_analyze()`: decode + confusão de algoritmo RS256→HS256 + crack por wordlist
+#### 0.5.5. ~~`jwt_analyze()`: decode + confusão de algoritmo RS256→HS256 + crack por wordlist~~ **done — `jwt_analyze()` (`scans/js_scans.sh`) decodifica header/payload via base64url puro, roda sobre cada match `JWT` que `scan_js_secrets()` já encontra. Para HS256, crackeia via `support/runtime/wordlists/jwt-common-secrets.txt` (secrets fracos/default conhecidos, HMAC-SHA256 por candidato via `openssl`, lógica validada contra um token de teste real). Para RS256/ES256, sonda paths comuns de JWKS no próprio domínio — encontrar o JWKS já é o achado (chave pública reaproveitável como secret HS256); o passo de re-assinatura/verificação em si fica documentado como gap explícito (exige conversão JWK→PEM, fora do que vale a pena implementar em bash puro), não fingido como resultado positivo. Saída em `webapp_jwt_findings.txt`.**
 
 O collector já **detecta** JWT como secret (`JWT|eyJ...` em
 `support/runtime/patterns/secrets.txt`), mas nunca faz nada com o token
@@ -347,7 +347,7 @@ candidato, parar no primeiro match); a parte de confusão de algoritmo exige
 achar a chave pública (JWKS) do mesmo alvo primeiro, que é um passo de
 descoberta a mais.
 
-#### 0.5.6. `keyhack_validate()`: confirmar se uma API key vazada já encontrada ainda está ativa
+#### 0.5.6. ~~`keyhack_validate()`: confirmar se uma API key vazada já encontrada ainda está ativa~~ **done — `keyhack_validate()` (`scans/js_scans.sh`) + `support/runtime/patterns/keyhack-templates.txt` (Stripe, SendGrid, GitHub, GitLab, Mailgun — só labels reais já presentes em `secrets.txt`, com chamada de validação verificada por provider). Roda sobre cada match de `scan_js_secrets()` cujo label tem template. Gated por `collector_keyhack_validate="no"` (`conf.d/functions.conf`, default off) — faz chamada autenticada ao vivo contra API de terceiro usando a key encontrada, mesmo princípio de cautela do opt-in já descrito no item 1.5 (dalfox/sqlmap).**
 
 Hoje, quando `scan_js_secrets`/o import de ruleset (item 0.5.1) encontram uma
 key (Stripe, AWS, SendGrid, etc.), o collector só reporta a string — não
@@ -882,7 +882,7 @@ s3_bucket_suffixes=("" "-backup" "-prod" "-assets" "-dev" "-staging")
   lista de sufixos/prefixos pequena e configurável via
   `conf.d/functions.conf`.
 
-#### 2.5. Misconfiguration mapper para SaaS comuns (fingerprint HTTP)
+#### 2.5. ~~Misconfiguration mapper para SaaS comuns (fingerprint HTTP)~~ **done — `webapp_exposure_scan()` nova em `functions/webapp_discovery.sh` (versão mínima, escopo estrito pra essa fingerprint — não o 1.1 completo: sem wordlist genérica de exposição, sem GraphQL introspection, sem checks de `.env`/`.git`/Dockerfile; comentário no código documenta isso pra quem implementar 1.1 depois). `support/runtime/patterns/saas-fingerprints.txt` com 14 fingerprints reais (security.txt, Jira, Confluence, Grafana (x2), Kibana, Jenkins (x2), Elasticsearch (x2), Tomcat, phpMyAdmin, `.git/config`, Apache mod_status). Achados com severidade entram nos findings via `parse_saas_misconfig()` (mesmo shape de `parse_takeover()`/`parse_nuclei()`, zero mudança de template), espelhado em `collector-mcp.py`.**
 
 Fingerprints de resposta HTTP pra serviços SaaS mal configurados (workspace
 Slack aberto, instância Jira sem auth, etc.) — mesma estrutura de 1.1
@@ -904,7 +904,7 @@ api.slack.com/apps|Open Workspace|Slack|medium
   curar o fingerprint set (comece pequeno: 10-15 serviços mais comuns,
   cresça depois).
 
-#### 2.6. Scanner AEM (Adobe Experience Manager) — extensão de 2.5, não scanner próprio
+#### 2.6. ~~Scanner AEM (Adobe Experience Manager) — extensão de 2.5, não scanner próprio~~ **done — 3 fingerprints AEM (`/content/dam`, `/crx/de`, `/libs/granite/core/content/login.html`) adicionadas em `saas-fingerprints.txt`, mesmo scanner de 2.5. SSRF via callback do DAM documentado como caveat explícito no header do arquivo, não implementado (não cabe no formato path+regex).**
 
 Produto de nicho (CMS corporativo), mas com superfície de ataque bem
 documentada (`/content/dam`, `/crx/de`,

@@ -69,6 +69,8 @@
 #   * scan_js_api          (reconstruct API calls: method / url / body)
 #   * scan_js_secrets      (API keys / tokens / credentials)
 #   * scan_js_params       (parameter names + injection sinks)
+#   * jwt_analyze          (decode/confusion-test/crack a single JWT)
+#   * keyhack_validate     (check whether a found API key is still active)
 #                                                           #
 #############################################################
 
@@ -375,13 +377,25 @@ scan_js_api(){
 scan_js_secrets(){
     local scan_dir="${1:-${webapp_js_dir}}"
     local out_file="${2:-${report_dir}/webapp_js_secrets.txt}"
-    local patterns_file="${collector_secrets_patterns}"
+    # collector_secrets_patterns is an array (secrets.txt + secrets-imported.txt
+    # + pii.txt — see conf.d/operation.conf) since 0.5.1/0.5.2: concatenate
+    # every existing file in it before the read loop below, instead of
+    # treating it as one path. A missing file in the array (e.g.
+    # secrets-imported.txt before import_secret_rules.py has ever been run)
+    # is skipped, not fatal — only an empty concatenation is.
+    local patterns_file f
+    patterns_file="$(mktemp -t collector_secrets_patterns.XXXXXX)"
+    for f in "${collector_secrets_patterns[@]}"; do
+        [[ -s "${f}" ]] && cat "${f}" >> "${patterns_file}"
+    done
     local label regex hits line total
     local channel="${notify_high_channel:-${notify_recon_channel}}"
 
-    [[ ! -d "${scan_dir}" ]] && return 0
+    [[ ! -d "${scan_dir}" ]] && { rm -f "${patterns_file}"; return 0; }
     if [[ ! -s "${patterns_file}" ]]; then
-        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} JS secrets: pattern file missing → ${patterns_file}"
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} JS secrets: no pattern file found in collector_secrets_patterns (${collector_secrets_patterns[*]})"
+        log_source_error "scan_js_secrets" "no pattern file found in collector_secrets_patterns (${collector_secrets_patterns[*]})"
+        rm -f "${patterns_file}"
         return 1
     fi
 
@@ -389,7 +403,7 @@ scan_js_secrets(){
     {
         echo "# JS secret-scan report for ${domain}"
         echo "# scan_dir: ${scan_dir}"
-        echo "# patterns: ${patterns_file}"
+        echo "# patterns: ${collector_secrets_patterns[*]}"
         echo "# date: $(date +"%Y-%m-%d %H:%M:%S")"
         echo "# format: <label>:<file>:<line>:<match>"
         echo
@@ -409,6 +423,31 @@ scan_js_secrets(){
             total=$((total+1))
         done <<< "${hits}"
     done < "${patterns_file}"
+    rm -f "${patterns_file}"
+
+    # Post-process matches already found above: jwt_analyze (0.5.5) picks
+    # up every JWT-labeled hit, keyhack_validate (0.5.6) checks every hit
+    # whose label has a template registered — both are no-ops on a label
+    # they don't recognize/apply to, so this single pass over out_file's
+    # own lines is enough, no second grep over the JS corpus.
+    if [[ "${total}" -gt 0 ]]; then
+        local secret_line secret_label secret_rest secret_file secret_lineno secret_match
+        while IFS= read -r secret_line; do
+            [[ -z "${secret_line}" || "${secret_line}" =~ ^[[:space:]]*# ]] && continue
+            secret_label="${secret_line%%:*}"
+            secret_rest="${secret_line#*:}"
+            secret_file="${secret_rest%%:*}"
+            secret_rest="${secret_rest#*:}"
+            secret_lineno="${secret_rest%%:*}"
+            secret_match="${secret_rest#*:}"
+            [[ -z "${secret_match}" ]] && continue
+
+            if [[ "${secret_label}" == "JWT" ]]; then
+                jwt_analyze "${secret_match}"
+            fi
+            keyhack_validate "${secret_label}" "${secret_match}"
+        done < "${out_file}"
+    fi
 
     if [[ "${total}" -gt 0 ]]; then
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} JS secrets: ${total} candidate(s) flagged → ${out_file}"
@@ -488,4 +527,161 @@ scan_js_params(){
             [[ "${total}" -gt 30 ]] && echo "... ($((total - 30)) more)"
         } | notify "${notify_options[@]}" -id "${channel}" > /dev/null 2>&1
     fi
+}
+
+# _jwt_b64url_decode — decode a single base64url segment (no external lib:
+# base64 -d needs standard-alphabet, padded input, so translate -_ back to
+# +/ and pad to a multiple of 4 first). Printed to stdout; caller redirects.
+_jwt_b64url_decode(){
+    local seg="$1"
+    local pad=$(( (4 - ${#seg} % 4) % 4 ))
+    seg="${seg//-/+}"
+    seg="${seg//_/\/}"
+    printf '%s%s' "${seg}" "$(printf '=%.0s' $(seq 1 "${pad}") 2>/dev/null)" | base64 -d 2>/dev/null
+}
+
+# jwt_analyze — item 0.5.5. Takes one JWT (as found by scan_js_secrets'
+# JWT|... pattern row) and tries to turn "we found a token" into "here's
+# what's wrong with it":
+#   1. Decode header+payload (pure bash+base64, no JWT library) to read alg.
+#   2. alg=RS256/ES256: look for the same host's own JWKS (the public key
+#      an attacker would reuse as an HS256 secret in an algorithm-confusion
+#      attack) at a small set of common well-known paths. Finding a JWKS at
+#      all is itself the finding here — actually forging a working HS256
+#      signature from it needs a JSON Web Key -> PEM conversion this
+#      function doesn't implement (real crypto-library territory, not a
+#      proportionate addition to a bash scanner); this is documented below,
+#      not silently skipped, so the gap is explicit rather than a quiet
+#      false negative.
+#   3. alg=HS256: crack against collector_jwt_wordlist (short, curated —
+#      hundreds of known-weak defaults, not millions of candidates),
+#      computing HMAC-SHA256 per candidate via openssl and stopping at the
+#      first signature match.
+#
+# Args:
+#   $1 - the JWT itself (header.payload.signature)
+#   $2 - output file (default: ${report_dir}/webapp_jwt_findings.txt)
+# Output: appends one TAB-separated line per analyzed token:
+#   <token truncated>\t<alg>\t<vulnerável-a>\t<secret-se-crackeado>
+jwt_analyze(){
+    local token="$1"
+    local out_file="${2:-${report_dir}/webapp_jwt_findings.txt}"
+    local header_b64 payload_b64 signature_b64 header_json alg
+    local truncated vulneravel="none" secret_found=""
+
+    [[ -z "${token}" ]] && return 0
+    IFS='.' read -r header_b64 payload_b64 signature_b64 <<< "${token}"
+    [[ -z "${header_b64}" || -z "${payload_b64}" || -z "${signature_b64}" ]] && return 0
+
+    header_json="$(_jwt_b64url_decode "${header_b64}")"
+    [[ -z "${header_json}" ]] && return 0
+    alg="$(echo "${header_json}" | jq -r '.alg // empty' 2>/dev/null)"
+    [[ -z "${alg}" ]] && return 0
+
+    truncated="${token:0:40}...${token: -10}"
+
+    case "${alg}" in
+        RS256|ES256)
+            local jwks_path jwks_host jwks_url jwks_status found_jwks=""
+            # header_b64's signing host isn't known from the token alone —
+            # the caller (scan_js_secrets, scanning JS already scoped to
+            # ${domain}) only ever hands us tokens found under this run's
+            # own target, so probe against the recon's own domain.
+            local -a jwks_probe_paths=("/.well-known/jwks.json" "/jwks.json" "/.well-known/openid-configuration/jwks" "/oauth/jwks")
+            for jwks_path in "${jwks_probe_paths[@]}"; do
+                jwks_url="https://${domain}${jwks_path}"
+                jwks_status="$(curl "${curl_options_fast[@]}" -o /dev/null -w '%{http_code}' "${jwks_url}" 2>>"${log_execution_file}")"
+                if [[ "${jwks_status}" == "200" ]]; then
+                    found_jwks="${jwks_url}"
+                    break
+                elif [[ "${jwks_status}" =~ ^5[0-9]{2}$ ]]; then
+                    log_source_error "jwt_analyze" "JWKS probe ${jwks_url} returned HTTP ${jwks_status}"
+                fi
+            done
+            if [[ -n "${found_jwks}" ]]; then
+                # Found the public key material an algorithm-confusion attack
+                # would reuse as an HS256 secret — flagging this as the
+                # vulnerability signal. Actually forging+verifying the HS256
+                # re-signature needs JWK->PEM conversion (modulus/exponent to
+                # a usable RSA/EC public key), which is real crypto-library
+                # work, not a proportionate bash addition here — recorded as
+                # a documented gap, not a silent skip.
+                vulneravel="algorithm-confusion-candidate (JWKS exposed at ${found_jwks}, re-sign/verify not automated)"
+            fi
+            ;;
+        HS256)
+            local wordlist="${collector_jwt_wordlist}"
+            if [[ ! -s "${wordlist}" ]]; then
+                log_source_error "jwt_analyze" "wordlist missing: ${wordlist}"
+            else
+                local candidate candidate_sig signing_input
+                signing_input="${header_b64}.${payload_b64}"
+                while IFS= read -r candidate; do
+                    [[ -z "${candidate}" || "${candidate}" =~ ^[[:space:]]*# ]] && continue
+                    candidate_sig="$(printf '%s' "${signing_input}" \
+                        | openssl dgst -sha256 -hmac "${candidate}" -binary 2>/dev/null \
+                        | base64 | tr '+/' '-_' | tr -d '=')"
+                    if [[ "${candidate_sig}" == "${signature_b64}" ]]; then
+                        vulneravel="weak-hs256-secret"
+                        secret_found="${candidate}"
+                        break
+                    fi
+                done < "${wordlist}"
+            fi
+            ;;
+        *)
+            # alg none/unknown — nothing this function knows how to attack.
+            ;;
+    esac
+
+    printf '%s\t%s\t%s\t%s\n' "${truncated}" "${alg}" "${vulneravel}" "${secret_found}" >> "${out_file}"
+}
+
+# keyhack_validate — item 0.5.6. Given a secret already found by
+# scan_js_secrets (label + value), checks collector_keyhack_templates for a
+# curl template registered under that same label and, if one exists, runs
+# it to see whether the key is still live. This makes a LIVE authenticated
+# call against a third-party provider using a credential found during
+# recon — strictly more intrusive than passive detection — so it's gated
+# behind collector_keyhack_validate ("no" by default, conf.d/functions.conf),
+# same opt-in caution principle as item 1.5's dalfox/sqlmap step.
+#
+# Args:
+#   $1 - secret label (must match a label in secrets.txt AND in
+#        collector_keyhack_templates to do anything)
+#   $2 - the secret value itself
+#   $3 - output file (default: ${report_dir}/webapp_keyhack_results.txt)
+# Output: appends one TAB-separated line per validated key:
+#   <label>\t<key truncated>\t<status>
+keyhack_validate(){
+    local label="$1"
+    local key="$2"
+    local out_file="${3:-${report_dir}/webapp_keyhack_results.txt}"
+    local templates_file="${collector_keyhack_templates}"
+    local tpl_label tpl_cmd cmd http_status key_truncated verdict
+
+    [[ -z "${label}" || -z "${key}" ]] && return 0
+    [[ "${collector_keyhack_validate}" == "yes" ]] || return 0
+    [[ -s "${templates_file}" ]] || { log_source_error "keyhack_validate" "templates file missing: ${templates_file}"; return 1; }
+
+    while IFS='|' read -r tpl_label tpl_cmd; do
+        [[ -z "${tpl_label}" || "${tpl_label}" =~ ^[[:space:]]*# || -z "${tpl_cmd}" ]] && continue
+        [[ "${tpl_label}" == "${label}" ]] || continue
+
+        cmd="${tpl_cmd//\{key\}/${key}}"
+        echo "${cmd}" >> "${log_execution_file}"
+        http_status="$(eval "${cmd}" 2>>"${log_execution_file}")"
+        key_truncated="${key:0:8}...${key: -4}"
+
+        case "${http_status}" in
+            200|201|204) verdict="active" ;;
+            401|403) verdict="invalid-or-revoked" ;;
+            429) verdict="rate-limited (inconclusive)" ;;
+            "") log_source_error "keyhack_validate" "${label}: request failed, no HTTP status" ; verdict="request-failed" ;;
+            *) verdict="unexpected HTTP ${http_status}" ;;
+        esac
+
+        printf '%s\t%s\t%s\n' "${label}" "${key_truncated}" "${verdict}" >> "${out_file}"
+        return 0
+    done < "${templates_file}"
 }
