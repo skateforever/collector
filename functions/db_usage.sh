@@ -146,6 +146,30 @@ _ingest_graphql_introspection_line(){
     _findings_insert "${db}" "${f_domain}" "${f_run_id}" "${f_source}" "${template}" "${severity}" "${url}" "${line}"
 }
 
+# s3_buckets_found.txt: TAB "bucket status" — status is public-read or
+# exists-private (a 404 is never written to this file, so every row is
+# already a finding); public-read is the severity-bearing case.
+_ingest_s3_bucket_scan_line(){
+    local db="$1" f_domain="$2" f_run_id="$3" f_source="$4" line="$5"
+    local bucket status template severity url
+    IFS=$'\t' read -r bucket status <<< "${line}"
+    if [[ -z "${status}" ]]; then
+        template="s3-bucket-unknown"
+        severity="unknown"
+        url="${line}"
+    else
+        url="${bucket}.s3.amazonaws.com"
+        if [[ "${status}" == "public-read" ]]; then
+            template="s3-bucket-public-read"
+            severity="high"
+        else
+            template="s3-bucket-exists-private"
+            severity="info"
+        fi
+    fi
+    _findings_insert "${db}" "${f_domain}" "${f_run_id}" "${f_source}" "${template}" "${severity}" "${url}" "${line}"
+}
+
 # ingest_findings — populate the findings table for the current run from
 # every known finding-artifact file that exists on disk for it. Each
 # source is idempotent per (domain, run_id, source): its old rows (if
@@ -193,6 +217,15 @@ ingest_findings(){
         while IFS= read -r line; do
             [[ -z "${line}" ]] && continue
             _ingest_graphql_introspection_line "${db}" "${f_domain}" "${f_run_id}" "${source}" "${line}"
+        done < "${report_dir}/${source}"
+    fi
+
+    source="s3_buckets_found.txt"
+    if [[ -s "${report_dir}/${source}" ]]; then
+        sqlite3 "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
+        while IFS= read -r line; do
+            [[ -z "${line}" ]] && continue
+            _ingest_s3_bucket_scan_line "${db}" "${f_domain}" "${f_run_id}" "${source}" "${line}"
         done < "${report_dir}/${source}"
     fi
 }

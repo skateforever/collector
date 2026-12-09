@@ -76,7 +76,7 @@ done
 # Source the scanners (network + web) — these are called by
 # domains_recon / url_recon, which were already sourced above, so the
 # function definitions must land in the shell before either runs.
-for scan in acunetix.sh nmap.sh nuclei.sh shodan.sh js_scans.sh takeover.sh graphql_introspection.sh; do
+for scan in acunetix.sh nmap.sh nuclei.sh shodan.sh js_scans.sh takeover.sh graphql_introspection.sh s3_bucket_scan.sh; do
     scan_file="${collector_path}/scans/${scan}"
     if [ -s "${scan_file}" ]; then
         source "${scan_file}"

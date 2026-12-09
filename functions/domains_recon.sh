@@ -206,6 +206,7 @@ domains_recon(){
           echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Initializing the web application scan..."
 	  echo -e "\t\t    ${red}Warning:${reset} It can take a long time to execute the scan functions!"
           nuclei_scan "${domain}" "${report_dir}/webapp_consolidated.txt"
+          nuclei_scan_by_stack "${domain}" "${report_dir}/webapp_consolidated.txt"
           #acunetix_scan "${domain}" "${report_dir}/webapp_consolidated.txt"
           diff_artifacts
           build_llm_prompt
@@ -290,6 +291,7 @@ domains_recon(){
 
         nmap_scan
         shodan_scan
+        s3_bucket_scan "${domain}"
         if [[ "${webapp_discovery_check}" == "yes" ]]; then
             webapp_alive "${domain}" "${report_dir}/domains_alive.txt"
             # All three scan the same domains_alive.txt webapp_alive just
@@ -449,6 +451,7 @@ domains_recon(){
 	    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Initializing the web application scan..."
 	    echo -e "\t\t    ${red}Warning:${reset} It can take a long time to execute the scan functions!"
             nuclei_scan "${domain}" "${report_dir}/webapp_consolidated.txt"
+            nuclei_scan_by_stack "${domain}" "${report_dir}/webapp_consolidated.txt"
             #acunetix_scan "${domain}" "${report_dir}/webapp_consolidated.txt"
         fi
         # start_web_report before message() — see the ordering note in
@@ -490,6 +493,7 @@ domains_recon(){
 		    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Initializing the web application scan..."
 		    echo -e "\t\t    ${red}Warning:${reset} It can take a long time to execute the scan functions!"
                     nuclei_scan "${domain}" "${current_urls_file}"
+                    nuclei_scan_by_stack "${domain}" "${current_urls_file}"
                     #acunetix_scan "${domain}" "${current_urls_file}"
                 fi
             fi

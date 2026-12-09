@@ -294,6 +294,7 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "ips":                           {"file": "infra_ipv4.txt",               "label": "IPs"},
     "infra_as":                      {"file": "infra_as.txt",                 "label": "AS / BGP info"},
     "infra_blocks":                  {"file": "infra_blocks.txt",             "label": "Netblocks"},
+    "s3_buckets":                    {"file": "s3_buckets_found.txt",         "label": "S3 buckets found"},
     "webapp_consolidated":           {"file": "webapp_consolidated.txt",      "label": "Consolidated URLs"},
     "webapp_params":                 {"file": "webapp_params.txt",            "label": "URLs with parameters"},
     "robots_urls":                   {"file": "robots_urls.txt",              "label": "robots.txt URLs"},
@@ -437,6 +438,36 @@ def parse_graphql_introspection(path: Path) -> list[dict]:
                 "severity": "high",
                 "url": url,
                 "extras": finding,
+                "raw": line,
+            })
+    return out
+
+
+# Same whitelist/parser duplication rationale as parse_takeover above —
+# see app.py's own parse_s3_bucket_scan for the full comment.
+# s3_buckets_found.txt (s3_bucket_scan(), item 2.4) is TAB-separated:
+# bucket status, where status is public-read or exists-private (a 404 is
+# never written here at all, so every row is already a finding).
+def parse_s3_bucket_scan(path: Path) -> list[dict]:
+    out: list[dict] = []
+    if not path.is_file():
+        return out
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 2:
+                out.append({"template": "s3-bucket-unknown", "proto": "http", "severity": "unknown", "url": line, "extras": "", "raw": line})
+                continue
+            bucket, status = parts
+            out.append({
+                "template": "s3-bucket-public-read" if status == "public-read" else "s3-bucket-exists-private",
+                "proto": "http",
+                "severity": "high" if status == "public-read" else "info",
+                "url": f"{bucket}.s3.amazonaws.com",
+                "extras": status,
                 "raw": line,
             })
     return out
@@ -711,8 +742,9 @@ def get_findings(
     """Get nuclei findings for a run (merges nuclei_scan.result and
     nuclei_web_fuzzing.result) plus subdomain-takeover candidates from
     domains_takeover.txt, SaaS misconfiguration hits from
-    webapp_saas_misconfig.txt, and GraphQL introspection exposure from
-    webapp_graphql_introspection.txt, sorted critical-first. `severity`
+    webapp_saas_misconfig.txt, GraphQL introspection exposure from
+    webapp_graphql_introspection.txt, and public S3 buckets from
+    s3_buckets_found.txt, sorted critical-first. `severity`
     filters to a subset (e.g. ["critical", "high"]); `q` does a
     case-insensitive substring match against the template id and URL.
     Omit run_id for the domain's latest run. Returns {run_id, findings,
@@ -739,6 +771,11 @@ def get_findings(
     graphql_introspection_path = safe_report_path(run["report_dir"], "webapp_graphql_introspection.txt")
     for f in parse_graphql_introspection(graphql_introspection_path):
         f["source"] = "webapp_graphql_introspection.txt"
+        findings_all.append(f)
+
+    s3_bucket_path = safe_report_path(run["report_dir"], "s3_buckets_found.txt")
+    for f in parse_s3_bucket_scan(s3_bucket_path):
+        f["source"] = "s3_buckets_found.txt"
         findings_all.append(f)
 
     sev_filter = {s.lower() for s in (severity or []) if s}

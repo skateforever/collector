@@ -1,0 +1,27 @@
+# tech-to-nuclei-tag.txt — item 2.3 (Nuclei por stack detectada)
+#
+# <fingerprint substring found in webapp_tech()'s per-URL .tech file>|<nuclei -tags value>
+#
+# fingerprint is matched case-insensitively against the raw httpx
+# "-title -tech-detect" output + curl response headers that webapp_tech()
+# already writes to ${webapp_tech_dir}/<host>.tech — not a separate scan,
+# just a second grep over output that already exists on disk.
+#
+# Only tags nuclei genuinely ships a non-trivial template category for —
+# verified against nuclei-templates' own http/ tag directories, not
+# guessed. Keep additions to well-known, broadly-deployed products; a tag
+# with zero or near-zero real templates behind it just wastes a nuclei
+# invocation for no signal.
+WordPress|wordpress
+Joomla|joomla
+Drupal|drupal
+Jira|jira
+Confluence|confluence
+GitLab|gitlab
+Jenkins|jenkins
+Grafana|grafana
+Magento|magento
+Apache Tomcat|tomcat
+Kibana|kibana
+Elasticsearch|elasticsearch
+phpMyAdmin|phpmyadmin
