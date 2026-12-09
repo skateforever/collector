@@ -301,6 +301,7 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "emails":                        {"file": "email_recon.txt",              "label": "Emails"},
     "js_secrets":                    {"file": "webapp_js_secrets.txt",        "label": "JS secrets", "skip_comments": True},
     "js_params":                     {"file": "webapp_js_params.txt",         "label": "JS params (DOM sinks)", "skip_comments": True},
+    "risky_content":                 {"file": "webapp_risky_content.txt",     "label": "Risky response content"},
 }
 
 # Same whitelist as app.py's RAW_FILES.
@@ -373,6 +374,66 @@ def parse_takeover(path: Path) -> list[dict]:
                 "severity": _TAKEOVER_SEVERITY.get(confidence, "info"),
                 "url": vhost,
                 "extras": cname_chain,
+                "raw": line,
+            })
+    return out
+
+
+# Same whitelist/parser duplication rationale as parse_takeover above —
+# see app.py's own parse_saas_misconfig for the full comment.
+# webapp_saas_misconfig.txt (webapp_exposure_scan(), items 2.5/2.6) is
+# TAB-separated: url service severity match-or-status.
+def parse_saas_misconfig(path: Path) -> list[dict]:
+    out: list[dict] = []
+    if not path.is_file():
+        return out
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 4:
+                out.append({"template": "saas-misconfig-unknown", "proto": "http", "severity": "unknown", "url": line, "extras": "", "raw": line})
+                continue
+            url, service, severity, match = parts
+            out.append({
+                "template": f"saas-misconfig-{service}",
+                "proto": "http",
+                "severity": severity if severity in ("info", "low", "medium", "high", "critical") else "unknown",
+                "url": url,
+                "extras": match,
+                "raw": line,
+            })
+    return out
+
+
+# Same whitelist/parser duplication rationale as parse_takeover above —
+# see app.py's own parse_graphql_introspection for the full comment.
+# webapp_graphql_introspection.txt (graphql_introspection_scan(), item 1.1)
+# is TAB-separated: url finding. Every row is a finding (scanner only
+# writes a line when introspection is confirmed enabled) — severity is
+# hardcoded high.
+def parse_graphql_introspection(path: Path) -> list[dict]:
+    out: list[dict] = []
+    if not path.is_file():
+        return out
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 2:
+                out.append({"template": "graphql-introspection-unknown", "proto": "http", "severity": "unknown", "url": line, "extras": "", "raw": line})
+                continue
+            url, finding = parts
+            out.append({
+                "template": "graphql-introspection-enabled",
+                "proto": "http",
+                "severity": "high",
+                "url": url,
+                "extras": finding,
                 "raw": line,
             })
     return out
@@ -646,11 +707,13 @@ def get_findings(
 ) -> dict:
     """Get nuclei findings for a run (merges nuclei_scan.result and
     nuclei_web_fuzzing.result) plus subdomain-takeover candidates from
-    domains_takeover.txt, sorted critical-first. `severity` filters
-    to a subset (e.g. ["critical", "high"]); `q` does a case-insensitive
-    substring match against the template id and URL. Omit run_id for
-    the domain's latest run. Returns {run_id, findings, counts (per
-    severity), total, page, pages, per_page}."""
+    domains_takeover.txt, SaaS misconfiguration hits from
+    webapp_saas_misconfig.txt, and GraphQL introspection exposure from
+    webapp_graphql_introspection.txt, sorted critical-first. `severity`
+    filters to a subset (e.g. ["critical", "high"]); `q` does a
+    case-insensitive substring match against the template id and URL.
+    Omit run_id for the domain's latest run. Returns {run_id, findings,
+    counts (per severity), total, page, pages, per_page}."""
     run = resolve_run(domain, run_id)
 
     findings_all: list[dict] = []
@@ -663,6 +726,16 @@ def get_findings(
     takeover_path = safe_report_path(run["report_dir"], "domains_takeover.txt")
     for f in parse_takeover(takeover_path):
         f["source"] = "domains_takeover.txt"
+        findings_all.append(f)
+
+    saas_misconfig_path = safe_report_path(run["report_dir"], "webapp_saas_misconfig.txt")
+    for f in parse_saas_misconfig(saas_misconfig_path):
+        f["source"] = "webapp_saas_misconfig.txt"
+        findings_all.append(f)
+
+    graphql_introspection_path = safe_report_path(run["report_dir"], "webapp_graphql_introspection.txt")
+    for f in parse_graphql_introspection(graphql_introspection_path):
+        f["source"] = "webapp_graphql_introspection.txt"
         findings_all.append(f)
 
     sev_filter = {s.lower() for s in (severity or []) if s}

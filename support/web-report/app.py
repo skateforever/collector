@@ -184,6 +184,7 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "emails":                      {"file": "email_recon.txt",                  "label": "Emails",                    "hint": "host"},
     "js_secrets":                  {"file": "webapp_js_secrets.txt",            "label": "JS secrets",                "hint": "comment"},
     "js_params":                   {"file": "webapp_js_params.txt",             "label": "JS params (DOM sinks)",     "hint": "comment"},
+    "risky_content":               {"file": "webapp_risky_content.txt",         "label": "Risky response content",   "hint": "comment"},
 }
 
 
@@ -276,6 +277,71 @@ def parse_takeover(path: Path) -> list[dict]:
                 "severity": _TAKEOVER_SEVERITY.get(confidence, "info"),
                 "url": vhost,
                 "extras": cname_chain,
+                "raw": line,
+            })
+    return out
+
+
+# webapp_saas_misconfig.txt (webapp_exposure_scan(), items 2.5/2.6) is
+# TAB-separated: url  service  severity  match-or-status. severity is
+# already info/medium/high (saas-fingerprints.txt's own 4th column), no
+# mapping table needed here unlike _TAKEOVER_SEVERITY's STRONG/MEDIUM/WEAK.
+def parse_saas_misconfig(path: Path) -> list[dict]:
+    """Parse webapp_saas_misconfig.txt into the same finding-dict shape
+    parse_nuclei()/parse_takeover() produce, so it merges into the same
+    findings list with zero template changes."""
+    out: list[dict] = []
+    if not path.is_file():
+        return out
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 4:
+                out.append({"template": "saas-misconfig-unknown", "proto": "http", "severity": "unknown", "url": line, "extras": "", "raw": line})
+                continue
+            url, service, severity, match = parts
+            out.append({
+                "template": f"saas-misconfig-{service}",
+                "proto": "http",
+                "severity": severity if severity in ("info", "low", "medium", "high", "critical") else "unknown",
+                "url": url,
+                "extras": match,
+                "raw": line,
+            })
+    return out
+
+
+# webapp_graphql_introspection.txt (graphql_introspection_scan(), item 1.1)
+# is TAB-separated: url  finding. Every row that exists is a finding — the
+# scanner only ever writes a line when introspection is confirmed enabled,
+# so there's no extra field to classify; severity is hardcoded high
+# (introspection exposed facilitates further attack against the schema).
+def parse_graphql_introspection(path: Path) -> list[dict]:
+    """Parse webapp_graphql_introspection.txt into the same finding-dict
+    shape parse_nuclei()/parse_takeover()/parse_saas_misconfig() produce,
+    so it merges into the same findings list with zero template changes."""
+    out: list[dict] = []
+    if not path.is_file():
+        return out
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 2:
+                out.append({"template": "graphql-introspection-unknown", "proto": "http", "severity": "unknown", "url": line, "extras": "", "raw": line})
+                continue
+            url, finding = parts
+            out.append({
+                "template": "graphql-introspection-enabled",
+                "proto": "http",
+                "severity": "high",
+                "url": url,
+                "extras": finding,
                 "raw": line,
             })
     return out
@@ -498,9 +564,11 @@ def artifact(domain: str, run_id: str, kind: str):
 @app.route("/targets/<domain>/<run_id>/findings")
 def findings(domain: str, run_id: str):
     """Nuclei findings (nuclei_scan.result + nuclei_web_fuzzing.result) plus
-    subdomain-takeover candidates (domains_takeover.txt), parsed and merged
-    into one list. Supports filtering by severity (multi-select) and
-    free-text search across template/url."""
+    subdomain-takeover candidates (domains_takeover.txt), SaaS
+    misconfiguration hits (webapp_saas_misconfig.txt) and GraphQL
+    introspection exposure (webapp_graphql_introspection.txt), parsed and
+    merged into one list. Supports filtering by severity (multi-select)
+    and free-text search across template/url."""
     run = _get_run_or_404(domain, run_id)
     base = safe_report_path(run["report_dir"])
 
@@ -515,6 +583,16 @@ def findings(domain: str, run_id: str):
     takeover_path = safe_report_path(run["report_dir"], "domains_takeover.txt")
     for f in parse_takeover(takeover_path):
         f["source"] = "domains_takeover.txt"
+        findings_all.append(f)
+
+    saas_misconfig_path = safe_report_path(run["report_dir"], "webapp_saas_misconfig.txt")
+    for f in parse_saas_misconfig(saas_misconfig_path):
+        f["source"] = "webapp_saas_misconfig.txt"
+        findings_all.append(f)
+
+    graphql_introspection_path = safe_report_path(run["report_dir"], "webapp_graphql_introspection.txt")
+    for f in parse_graphql_introspection(graphql_introspection_path):
+        f["source"] = "webapp_graphql_introspection.txt"
         findings_all.append(f)
 
     # Severity filter — accept ?severity=critical&severity=high...

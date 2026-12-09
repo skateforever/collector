@@ -1,0 +1,12 @@
+# PII patterns for scan_js_secrets (consumed via collector_secrets_patterns
+# in conf.d/operation.conf — same scanner, same <label>|<ERE regex> shape
+# secrets.txt/secrets-imported.txt already use, this file just carries
+# personal-data patterns instead of technical-secret patterns).
+# Format: <label>|<ERE regex>
+# Lines starting with # and blank lines are ignored.
+CPF|[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2}
+CNPJ|[0-9]{2}\.[0-9]{3}\.[0-9]{3}/[0-9]{4}-[0-9]{2}
+CEP|[0-9]{5}-[0-9]{3}
+PHONE_BR|\([0-9]{2}\)[[:space:]]*9?[0-9]{4}-[0-9]{4}
+CREDIT_CARD|[0-9]{4}[[:space:]-]?[0-9]{4}[[:space:]-]?[0-9]{4}[[:space:]-]?[0-9]{4}
+SSN_US|[0-9]{3}-[0-9]{2}-[0-9]{4}

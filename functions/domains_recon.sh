@@ -132,6 +132,9 @@ domains_recon(){
     if [[ "${webapp_discovery_check}" == "yes" ]] && [[ -s "${report_dir}/domains_alive.txt" ]] && \
         [[ "${recon_check}" != "yes" ]]; then
           webapp_alive "${domain}" "${report_dir}/domains_alive.txt"
+          webapp_risky_content_scan "${domain}" "${report_dir}/domains_alive.txt"
+          webapp_exposure_scan "${domain}" "${report_dir}/domains_alive.txt" "${collector_saas_fingerprints}"
+          graphql_introspection_scan "${domain}" "${report_dir}/domains_alive.txt"
           build_consolidated_urls
           webapp_tech "${domain}" "${report_dir}/webapp_consolidated.txt"
           emails_recon
@@ -169,6 +172,11 @@ domains_recon(){
         [[ "${recon_check}" == "no" || -z "${recon_check}" ]]; then
           crawler_js "${domain}" "${report_dir}/webapp_consolidated.txt"
           crawler_params "${domain}" "${report_dir}/webapp_consolidated.txt"
+          webapp_reflection_scan "${report_dir}/webapp_consolidated.txt"
+          if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
+              webapp_xss_confirm
+              webapp_sqli_confirm
+          fi
           source "${collector_path}/sources/spider.sh"
           spider_src "${report_dir}/webapp_consolidated.txt"
           if [[ -s "${tmp_dir}/spider_output.tmp" ]]; then
@@ -275,6 +283,15 @@ domains_recon(){
         shodan_scan
         if [[ "${webapp_discovery_check}" == "yes" ]]; then
             webapp_alive "${domain}" "${report_dir}/domains_alive.txt"
+            # All three scan the same domains_alive.txt webapp_alive just
+            # used — 0.5.3 greps response bodies for generic risk signals,
+            # 2.5/2.6 probe SaaS/AEM misconfiguration fingerprints, 1.1
+            # probes for GraphQL introspection. None depend on
+            # webapp_consolidated.txt (built later, after vhost_check/
+            # vhost_probe), so they run right here, same gate as webapp_alive.
+            webapp_risky_content_scan "${domain}" "${report_dir}/domains_alive.txt"
+            webapp_exposure_scan "${domain}" "${report_dir}/domains_alive.txt" "${collector_saas_fingerprints}"
+            graphql_introspection_scan "${domain}" "${report_dir}/domains_alive.txt"
             if [[ "${vhost_check_check}" == "yes" ]]; then
                 source "${collector_path}/sources/vhost-check.sh"
                 [[ -s "${report_dir}/domains_without_resolution.txt" ]] && [[ -s "${report_dir}/infra_ipv4.txt" ]] && \
@@ -376,6 +393,11 @@ domains_recon(){
             else
                 crawler_js "${domain}" "${report_dir}/webapp_consolidated.txt"
                 crawler_params "${domain}" "${report_dir}/webapp_consolidated.txt"
+                webapp_reflection_scan "${report_dir}/webapp_consolidated.txt"
+                if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
+                    webapp_xss_confirm
+                    webapp_sqli_confirm
+                fi
                 source "${collector_path}/sources/spider.sh"
                 spider_src "${report_dir}/webapp_consolidated.txt"
                 # Merge spider findings into domains_found.txt and resolve new entries
