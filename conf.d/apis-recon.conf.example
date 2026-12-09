@@ -46,6 +46,7 @@ shodan_apikey=""
 shodan_just_scan_main_domain="yes"
 shodan_scan_total=1
 shodan_use="no"
+synapsint_api_key=""
 virustotal_api_key=""
 virustotal_api_url="https://www.virustotal.com/api/v3/domains"
 whoisxmlapi_api_key=""

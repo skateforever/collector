@@ -164,6 +164,13 @@ joining_subdomains(){
                 | sort -u >> "${tmp_dir}/domains_found.tmp" 2>> "${log_execution_file}"
         fi
 
+        if [ -s "${tmp_dir}/synapsint_output.json" ]; then
+            echo "Parsing synapsint" >> "${log_execution_file}"
+            jq -r '.Subdomains[]?' "${tmp_dir}/synapsint_output.json" \
+                | tr '[:upper:]' '[:lower:]' \
+                | sort -u >> "${tmp_dir}/domains_found.tmp" 2>> "${log_execution_file}"
+        fi
+
         if [ -s "${tmp_dir}/tlsx_output.json" ]; then
             echo "Parsing tlsx" >> "${log_execution_file}"
             jq -r '.subject_an[]' "${tmp_dir}/tlsx_output.json" \
