@@ -32,8 +32,7 @@ securitytrails-src(){
             sleep 1
             # echo "Done!"
         else
-            echo "securitytrails: /ping check failed, response was: ${securitytrails_ping_response}" >> "${log_execution_file}"
-            # echo "Fail!"
+            log_source_error "securitytrails" "/ping check failed, response was: ${securitytrails_ping_response}"
         fi
     fi
 }

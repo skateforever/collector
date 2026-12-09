@@ -9,6 +9,7 @@
 #   * get_user_agent                                        #
 #   * dig_safe                                              #
 #   * dig_timeout                                           #
+#   * log_source_error                                      #
 #                                                           #
 #############################################################
 
@@ -227,6 +228,31 @@ get_user_agent(){
     # can carry section headers like "# === Desktop ===" without ever
     # producing them as a chosen UA.
     grep -Ev '^[[:space:]]*(#|$)' "${user_agent_file}" | shuf -n 1
+}
+
+# log_source_error — record that a sources/*.sh API call actually failed
+# (bad/expired key, rate-limit, quota, malformed response), as opposed to
+# the call succeeding with zero results — zero hits is a legitimate
+# outcome for plenty of sources (a small target with no Shodan/HackerOne
+# footprint) and flagging it as a failure would just be noise the
+# operator learns to ignore.
+#
+# Usage: log_source_error <source_name> <reason>
+# Example: log_source_error censys "HTTP 401 — token invalid or expired"
+#
+# Writes to log_execution_file only, never stdout: a paired
+# `echo -ne "Executing X... "` / `echo "Fail!"` used to rely on both
+# writes landing on the same terminal line, which `docker logs`/
+# `docker logs -f` only flushes on a trailing newline — the status line
+# stayed invisible for the whole call, then both appeared at once (fixed
+# in 18dd91f). Keeping this signal in the log file sidesteps that
+# entirely: the log isn't something an operator tails for live progress,
+# so there's no flush-timing constraint to get wrong here.
+log_source_error(){
+    local source_name="$1"
+    local reason="$2"
+    [[ -z "${source_name}" || -z "${reason}" ]] && return 0
+    echo "[source-error] ${source_name}: ${reason}" >> "${log_execution_file}"
 }
 
 # Safe wrapper for dig with timeout

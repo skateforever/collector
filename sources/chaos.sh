@@ -14,10 +14,13 @@ chaos-src(){
     unset user_agent
     user_agent="$(get_user_agent)"
     echo -e "\ncurl ${curl_options[@]} -H \"Authorization: ${chaos_api_key}\" -H \"User-agent: ${user_agent}\" \"https://dns.projectdiscovery.io/dns/${domain}/subdomains\"" >> "${log_execution_file}"
-    curl "${curl_options[@]}" \
+    local chaos_status
+    chaos_status="$(curl "${curl_options[@]}" \
         -H "Authorization: ${chaos_api_key}" \
         -H "User-agent: ${user_agent}" \
-        "https://dns.projectdiscovery.io/dns/${domain}/subdomains" > "${tmp_dir}/chaos_output.json" 2>> "${log_execution_file}"
+        -o "${tmp_dir}/chaos_output.json" -w '%{http_code}' \
+        "https://dns.projectdiscovery.io/dns/${domain}/subdomains" 2>> "${log_execution_file}")"
+    [[ "${chaos_status}" =~ ^(4|5)[0-9]{2}$ ]] && log_source_error "chaos" "HTTP ${chaos_status}"
     # echo "Done!"
     sleep 1
 }

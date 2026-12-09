@@ -37,8 +37,7 @@ censys-src(){
     censys_query="$(echo "${censys_convert_result}" | jq -r '.result[0].converted_query // empty' 2>/dev/null)"
 
     if [[ -z "${censys_query}" ]]; then
-        echo "censys: query conversion failed, response was: ${censys_convert_result}" >> "${log_execution_file}"
-        # echo "Fail!"
+        log_source_error "censys" "query conversion failed, response was: ${censys_convert_result}"
         return 0
     fi
 
