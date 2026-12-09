@@ -305,3 +305,47 @@ webapp_sqli_confirm(){
     done < "${report_dir}/webapp_consolidated.txt"
     # echo "Done!"
 }
+
+# webapp_open_redirect_confirm — item 1.10, sibling of webapp_reflection_scan
+# (1.3): params.txt's OPEN_REDIRECT label only flags a candidate via passive
+# grep against already-downloaded JS, never confirms the redirect actually
+# fires. Only parameter NAMES in collector_open_redirect_params (a short,
+# plausible list, conf.d/functions.conf) are probed — testing every
+# parameter of every URL would blow up request volume for no real gain.
+#
+# Confirmation: substitute the candidate parameter's value with a marker
+# URL pointing at an .invalid TLD (guaranteed unroutable, so a false
+# "redirect" from the probe URL itself resolving is impossible) and check
+# via curl's own %{redirect_url} whether the server's response actually
+# points there — a raw string match on the final redirect target, not a
+# guess from the response body.
+webapp_open_redirect_confirm(){
+    local urls_file="$1"
+    local marker="https://c0llector-redirect-probe.invalid/"
+    local url param probe_url location
+    local -a curl_proxy_args=()
+    [[ -n "${use_proxy}" && "${use_proxy}" == "yes" ]] && curl_proxy_args=(--proxy "${proxy_ip}")
+
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Confirming open redirect candidates... "
+    if [[ ! -s "${urls_file}" ]]; then
+        log_source_error "webapp_open_redirect_confirm" "called with empty/missing urls_file (${urls_file})"
+        return 1
+    fi
+
+    : > "${report_dir}/webapp_open_redirect_confirmed.txt"
+    while IFS= read -r url; do
+        [[ "${url}" == *"?"* ]] || continue
+        for param in $(echo "${url}" | grep -oP '(?<=[?&])[^=&]+'); do
+            # Only test parameter names collector_open_redirect_params
+            # actually lists — same restraint principle as 1.4's
+            # bounded bypass-technique list.
+            printf '%s\n' "${collector_open_redirect_params[@]}" | grep -qxF "${param}" || continue
+            probe_url="$(echo "${url}" | sed "s/${param}=[^&]*/${param}=$(printf '%s' "${marker}" | sed 's/[&/\]/\\&/g')/")"
+            echo "curl ${curl_options_fast[*]} ${curl_proxy_args[*]} -s -o /dev/null -w '%{redirect_url}' \"${probe_url}\"" >> "${log_execution_file}"
+            location="$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" -s -o /dev/null -w '%{redirect_url}' "${probe_url}" 2>>"${log_execution_file}")"
+            [[ "${location}" == "${marker}"* ]] && echo -e "${url}\t${param}" >> "${report_dir}/webapp_open_redirect_confirmed.txt"
+        done
+    done < "${urls_file}"
+    [[ -s "${report_dir}/webapp_open_redirect_confirmed.txt" ]] && sort -u -o "${report_dir}/webapp_open_redirect_confirmed.txt" "${report_dir}/webapp_open_redirect_confirmed.txt"
+    # echo "Done!"
+}

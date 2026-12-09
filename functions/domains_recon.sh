@@ -135,6 +135,9 @@ domains_recon(){
           webapp_risky_content_scan "${domain}" "${report_dir}/domains_alive.txt"
           webapp_exposure_scan "${domain}" "${report_dir}/domains_alive.txt" "${collector_saas_fingerprints}"
           graphql_introspection_scan "${domain}" "${report_dir}/domains_alive.txt"
+          webapp_security_headers_scan "${domain}" "${report_dir}/domains_alive.txt"
+          webapp_cors_scan "${domain}" "${report_dir}/domains_alive.txt"
+          webapp_http_methods_scan "${domain}" "${report_dir}/domains_alive.txt"
           build_consolidated_urls
           webapp_tech "${domain}" "${report_dir}/webapp_consolidated.txt"
           emails_recon
@@ -175,6 +178,7 @@ domains_recon(){
           extract_internal_packages
           dependency_confusion_scan
           webapp_reflection_scan "${report_dir}/webapp_consolidated.txt"
+          webapp_open_redirect_confirm "${report_dir}/webapp_consolidated.txt"
           if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
               webapp_xss_confirm
               webapp_sqli_confirm
@@ -207,6 +211,7 @@ domains_recon(){
 	  echo -e "\t\t    ${red}Warning:${reset} It can take a long time to execute the scan functions!"
           nuclei_scan "${domain}" "${report_dir}/webapp_consolidated.txt"
           nuclei_scan_by_stack "${domain}" "${report_dir}/webapp_consolidated.txt"
+          nuclei_cve_enrich
           #acunetix_scan "${domain}" "${report_dir}/webapp_consolidated.txt"
           diff_artifacts
           build_llm_prompt
@@ -240,6 +245,11 @@ domains_recon(){
             organizing_subdomains "${report_dir}/domains_found.txt"
         fi
         infra_data
+        # Zero new scan, zero network call — infra_as.txt is already fully
+        # written by infra_data() above by this point (asn_sweep/ptr_sweep
+        # below only touch domains_found.txt/infra_ipv4.txt, never
+        # infra_as.txt), so there's no reason to defer this past here.
+        infra_cloud_provider_label
 
         # Subdomain takeover check — runs unconditionally for every --recon,
         # same as infra_data/nmap_scan/shodan_scan above (no dedicated flag,
@@ -303,6 +313,9 @@ domains_recon(){
             webapp_risky_content_scan "${domain}" "${report_dir}/domains_alive.txt"
             webapp_exposure_scan "${domain}" "${report_dir}/domains_alive.txt" "${collector_saas_fingerprints}"
             graphql_introspection_scan "${domain}" "${report_dir}/domains_alive.txt"
+            webapp_security_headers_scan "${domain}" "${report_dir}/domains_alive.txt"
+            webapp_cors_scan "${domain}" "${report_dir}/domains_alive.txt"
+            webapp_http_methods_scan "${domain}" "${report_dir}/domains_alive.txt"
             if [[ "${vhost_check_check}" == "yes" ]]; then
                 source "${collector_path}/sources/vhost-check.sh"
                 [[ -s "${report_dir}/domains_without_resolution.txt" ]] && [[ -s "${report_dir}/infra_ipv4.txt" ]] && \
@@ -407,6 +420,7 @@ domains_recon(){
                 extract_internal_packages
                 dependency_confusion_scan
                 webapp_reflection_scan "${report_dir}/webapp_consolidated.txt"
+                webapp_open_redirect_confirm "${report_dir}/webapp_consolidated.txt"
                 if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
                     webapp_xss_confirm
                     webapp_sqli_confirm
@@ -452,6 +466,7 @@ domains_recon(){
 	    echo -e "\t\t    ${red}Warning:${reset} It can take a long time to execute the scan functions!"
             nuclei_scan "${domain}" "${report_dir}/webapp_consolidated.txt"
             nuclei_scan_by_stack "${domain}" "${report_dir}/webapp_consolidated.txt"
+            nuclei_cve_enrich
             #acunetix_scan "${domain}" "${report_dir}/webapp_consolidated.txt"
         fi
         # start_web_report before message() — see the ordering note in
@@ -484,6 +499,7 @@ domains_recon(){
                     crawler_js "${domain}" "${current_urls_file}"
                     crawler_params "${domain}" "${current_urls_file}"
                     webapp_reflection_scan "${current_urls_file}"
+                    webapp_open_redirect_confirm "${current_urls_file}"
                     if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
                         webapp_xss_confirm
                         webapp_sqli_confirm
@@ -494,6 +510,7 @@ domains_recon(){
 		    echo -e "\t\t    ${red}Warning:${reset} It can take a long time to execute the scan functions!"
                     nuclei_scan "${domain}" "${current_urls_file}"
                     nuclei_scan_by_stack "${domain}" "${current_urls_file}"
+                    nuclei_cve_enrich
                     #acunetix_scan "${domain}" "${current_urls_file}"
                 fi
             fi

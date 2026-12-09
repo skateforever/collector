@@ -294,6 +294,7 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "ips":                           {"file": "infra_ipv4.txt",               "label": "IPs"},
     "infra_as":                      {"file": "infra_as.txt",                 "label": "AS / BGP info"},
     "infra_blocks":                  {"file": "infra_blocks.txt",             "label": "Netblocks"},
+    "cloud_providers":               {"file": "infra_cloud_providers.txt",    "label": "Cloud provider by ASN"},
     "s3_buckets":                    {"file": "s3_buckets_found.txt",         "label": "S3 buckets found"},
     "webapp_consolidated":           {"file": "webapp_consolidated.txt",      "label": "Consolidated URLs"},
     "webapp_params":                 {"file": "webapp_params.txt",            "label": "URLs with parameters"},
@@ -306,6 +307,12 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "reflection":                    {"file": "webapp_reflection_candidates.txt", "label": "Reflected parameter candidates"},
     "bypass_403":                    {"file": "webapp_403_bypass.txt",        "label": "403 bypass hits"},
     "dependency_confusion":          {"file": "dependency_confusion_candidates.txt", "label": "Dependency confusion candidates"},
+    "open_redirect":                 {"file": "webapp_open_redirect_confirmed.txt", "label": "Confirmed open redirects"},
+    "security_headers":              {"file": "webapp_security_headers.txt", "label": "Missing security headers"},
+    "cors":                          {"file": "webapp_cors_findings.txt", "label": "CORS misconfiguration"},
+    "http_methods":                  {"file": "webapp_dangerous_methods.txt", "label": "Dangerous HTTP methods enabled"},
+    "waf_detected":                  {"file": "webapp_waf_detected.txt", "label": "WAF detected (excluded from active scan)"},
+    "cve_enrichment":                {"file": "nuclei_cve_enrichment.txt", "label": "CVE details (NVD)"},
 }
 
 # Same whitelist as app.py's RAW_FILES.

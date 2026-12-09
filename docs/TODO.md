@@ -725,7 +725,7 @@ github_wordlist_build(){
 acumulando em `tmp_dir` entre runs) é o trabalho real; `scan_js_secrets` em
 si precisa de zero mudança.
 
-#### 1.9. Security headers check (HSTS, CSP, X-Frame-Options, X-Content-Type-Options)
+#### 1.9. ~~Security headers check (HSTS, CSP, X-Frame-Options, X-Content-Type-Options)~~ **done — `webapp_security_headers_scan()` nova em `functions/webapp_discovery.sh` (mesmo arquivo de `webapp_alive`), checa os 4 headers via `curl -I` por host vivo. Ausência é resultado normal (não logado como erro); falha real de curl vai por `log_source_error()`. Saída `webapp_security_headers.txt`, entrada `security_headers` em `ARTIFACT_KINDS`/`collector-mcp.py`. Chamada nos 2 call sites onde `webapp_alive` já roda.**
 
 Nenhum equivalente hoje. Cabeçalhos de segurança ausentes por subdomínio vivo
 — sinal de baixo custo, alto volume (praticamente todo host tem alguma
@@ -758,7 +758,7 @@ webapp_security_headers_scan(){
   outra chamada — a única decisão real é quais headers valem o ruído (começar pelos 4
   mais comuns evita listar HPKP/Expect-CT, já obsoletos).
 
-#### 1.10. Open Redirect: confirmação ativa, não só candidato
+#### 1.10. ~~Open Redirect: confirmação ativa, não só candidato~~ **done — `webapp_open_redirect_confirm()` (`functions/webapp_crawler.sh`, irmã de `webapp_reflection_scan()` — 1.3) testa só nomes de parâmetro em `collector_open_redirect_params` (`conf.d/functions.conf`, array curto, não wordlist), substitui o valor por uma URL `.invalid` (impossível resolver de verdade) e confirma via `%{redirect_url}` do próprio curl — comparação de string exata contra o destino real do redirect, não suposição sobre o corpo da resposta. Saída em `webapp_open_redirect_confirmed.txt`, dashboard (`open_redirect` em `ARTIFACT_KINDS`/`collector-mcp.py`), chamada nos mesmos 3 pontos onde `webapp_reflection_scan()` já roda em `functions/domains_recon.sh`.**
 
 `support/runtime/patterns/params.txt`'s `OPEN_REDIRECT` já marca candidato via grep em
 JS baixado (passivo) — mas nunca testa se o redirect de fato acontece. Mesmo
@@ -794,7 +794,7 @@ webapp_open_redirect_confirm(){
   wordlist gigante testada contra todo parâmetro de toda URL — restringir a nomes
   plausíveis mantém o custo de request baixo.
 
-#### 1.11. CORS misconfiguration (origin wildcard + credentials)
+#### 1.11. ~~CORS misconfiguration (origin wildcard + credentials)~~ **done — `webapp_cors_scan()` nova em `functions/webapp_discovery.sh` (mesmo arquivo de 1.9), manda `Origin` forjado e checa reflexão em `Access-Control-Allow-Origin` + `Access-Control-Allow-Credentials: true`. Saída `webapp_cors_findings.txt`, entrada `cors` em `ARTIFACT_KINDS`/`collector-mcp.py`.**
 
 Nenhum equivalente hoje. Checagem simples e de alto valor: enviar um `Origin`
 arbitrário e verificar se a resposta reflete esse origin em
@@ -829,7 +829,7 @@ webapp_cors_scan(){
 - **Esforço: baixo.** Mesma forma de 1.9 — um request extra com header forjado por
   host vivo, sem nenhum scanner novo.
 
-#### 1.12. Dangerous HTTP methods (PUT, DELETE, TRACE habilitados)
+#### 1.12. ~~Dangerous HTTP methods (PUT, DELETE, TRACE habilitados)~~ **done — `webapp_http_methods_scan()` nova em `functions/webapp_discovery.sh` (mesmo arquivo de 1.9/1.11), `curl -X OPTIONS` + grep no header `Allow`. Ausência de `Allow` é resultado comum, não erro. Saída `webapp_dangerous_methods.txt`, entrada `http_methods` em `ARTIFACT_KINDS`/`collector-mcp.py`.**
 
 Nenhum equivalente hoje. `OPTIONS` revela quais métodos o servidor aceita — presença
 de `PUT`/`DELETE`/`TRACE` sem autenticação é achado de triagem rápida.
@@ -854,7 +854,7 @@ webapp_http_methods_scan(){
 - **Esforço: baixo.** Request `OPTIONS` + grep no header `Allow` — nenhuma lógica
   nova, mesmo padrão de 1.9.
 
-#### 1.13. Surfacar detecção de WAF como achado, não só como filtro interno
+#### 1.13. ~~Surfacar detecção de WAF como achado, não só como filtro interno~~ **done — uma linha extra dentro do loop de WAF que já existia em `webapp_alive()` (`functions/webapp_discovery.sh`): quando `webapp_waf_regex` casa, grava `${url}\tWAF detected` em `webapp_waf_detected.txt` em vez de só descartar e excluir a URL de `webapp_urls.txt` (que continua acontecendo, comportamento de filtro inalterado). Entrada `waf_detected` em `ARTIFACT_KINDS`/`collector-mcp.py`.**
 
 `webapp_waf_regex` (`conf.d/functions.conf`) já existe e já roda dentro de
 `functions/webapp_discovery.sh` — mas hoje só serve para **excluir** URLs
@@ -1090,7 +1090,7 @@ feature própria.
 **Esforço: baixo**, condicionado a 2.5 já existir (reaproveita a função, só
 adiciona linhas de fingerprint).
 
-#### 2.7. Rotular provider de nuvem a partir do ASN/CNAME já coletado
+#### 2.7. ~~Rotular provider de nuvem a partir do ASN/CNAME já coletado~~ **done — `infra_cloud_provider_label()` nova em `functions/infra.sh`, chamada logo depois de `infra_data()` em `functions/domains_recon.sh`. `infra_as.txt` confirmado pipe-separated (`whois.cymru.com -v`, campo 7 = AS Name, mesmo formato que `_llm_infra_summary()` do item 2.2 já documenta) — reaproveita exatamente os mesmos 6 substrings (Google/Microsoft/Azure/AWS/Amazon/Cloudflare) que `infra_data()`'s próprio sweep de netblock já usa pra EXCLUIR IP de cloud provider do whois de bloco, agora como mapa de label em vez de filtro de exclusão. `support/runtime/patterns/asn-to-provider.txt` com 12 providers reais (os 6 do item + Akamai/Fastly/OVH/Oracle Cloud/Vultr/Linode). Saída `<ip>\t<as_name>\t<provider>` em `infra_cloud_providers.txt` (não o dump da linha raw do whois — formato mais consistente com os outros arquivos TAB do projeto), dashboard `cloud_providers` em `ARTIFACT_KINDS`/`collector-mcp.py`. Zero rede, zero scan novo — `index(toupper(...))` em awk em vez de regex, pra não quebrar se um provider tiver caractere especial no nome.**
 
 `sources/asn-sweep.sh` já coleta ASN por IP, mas não classifica isso em "AWS",
 "Cloudflare", "Azure", etc. — fica como número de ASN cru, exigindo lookup manual do
@@ -1130,7 +1130,7 @@ infra_cloud_provider_label(){
   ASN→provider é o único trabalho real, e pode começar pequeno (5-10 providers mais
   comuns).
 
-#### 2.8. Enriquecimento de CVE via NVD API (dado determinístico, sem IA embutida)
+#### 2.8. ~~Enriquecimento de CVE via NVD API (dado determinístico, sem IA embutida)~~ **done — `nuclei_cve_enrich()` (`scans/nuclei.sh`) extrai IDs `CVE-YYYY-NNNNN` únicos de `nuclei_scan_file`/`nuclei_web_fuzzing_file` (dedup via `sort -u` antes de consultar), consulta a NVD pública (testado contra a API real com `CVE-2021-44228` — CVSS `10.0` e descrição extraídos corretamente), grava `nuclei_cve_enrichment.txt`. Corrigido um bug real no sketch original: `"${nvd_api_key:+0.6}${nvd_api_key:-6}"` com a key setada produz `"0.6<valor-da-key>"` (lixo), não `"0.6"` — `${var:-default}` só substitui quando a variável está vazia, não quando setada; trocado por um `if` simples. Chamada nos 3 call sites reais de `nuclei_scan_by_stack()` em `domains_recon.sh`. Dashboard: entrada `cve_enrichment` em `ARTIFACT_KINDS`/`collector-mcp.py`.**
 
 O God's Eye faz correlação de CVE via function-calling contra a NVD dentro
 da sua camada de IA local (Ollama) — mas o valor real (CVSS/descrição por
