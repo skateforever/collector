@@ -34,8 +34,6 @@ collector/
 │
 ├── docs/                               extended documentation (everything but README.md)
 │   ├── TODO.md                         roadmap and improvement backlog, with implementation notes per item
-│   ├── autoar-vs-collector.md          feature comparison against AutoAR
-│   ├── autoar-gaps-not-planned.md      AutoAR features intentionally out of scope
 │   ├── collector_how_works_en-us.md    this file
 │   ├── collector_how_works_pt-br.md    Portuguese mirror of this file
 │   ├── SEQUENCE-DIAGRAM-en-us.md       architecture, sequence diagrams & integration guide (Mermaid)

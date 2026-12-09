@@ -18,7 +18,7 @@ curta>**`.
 
 ## Itens pontuais
 
-Improve the sources that uses API and put the "Fail" message when API don't get any result;</br>
+Improve the sources that uses API and put the "Fail" message when API don't get any result — **cuidado:** o `echo "Fail!"`/`echo "Done!"` pareado com um `echo -ne "Executing X... "` anterior já existiu e foi removido de propósito em `18dd91f` ("fix: stop buffering progress lines behind docker logs' per-line flush") — o `docker logs`/`docker logs -f` só libera uma linha ao ver `\n`, então o `-ne` sem newline ficava preso no buffer até o "Done!"/"Fail!" chegar minutos depois, e os dois apareciam de uma vez (ponto cego sob `--report-up`). Qualquer reintrodução de sinal de falha por fonte precisa ser uma única linha autocontida já com `\n` (`echo -e`, não `echo -ne` + uma segunda chamada depois);</br>
 ~~Improve the webapp_enum function to use ffuf to get file or directory;~~ **done — ffuf runs in parallel with gobuster/dirsearch inside webapp_enum().**</br>
 Improve crawler_js:</br>
 ~~JS Desobfuscation~~ **done — beautify_js_files() + deobfuscate_js_files() (js_deobfuscator.py) reverse hex/unicode escapes, base64, Dean Edwards packer and javascript-obfuscator's string-array encoding before scan_js_secrets/scan_js_params run; scan_js_api() (js_api_extractor.py) reconstructs API calls into a text report, an OpenAPI 3.0 YAML and a Postman Collection v2.1.**
@@ -40,6 +40,8 @@ In the future use dnsrecon, gau, massdns, sublist3r and others tools to get more
 https://synapsint.com/api.php
 https://github.com/Vyntral/god-eye
 
+`run_summary()` (`functions/utils.sh`) already notifies unconditionally every run with the same tone regardless of result; add a conditional branch — when `n_found -eq 0 && n_alive -eq 0`, send a differently-toned message ("Run complete but found NOTHING — check target reachability/config") instead of the normal summary line;</br>
+
 ---
 
 ## Backlog estruturado
@@ -50,6 +52,15 @@ propósito: agente de IA autônomo, upload para nuvem, Postgres/multi-user/JWT,
 auditor de APK/IPA/ADB, integração com plataformas de bug bounty, servidor
 MCP próprio como produto, OpenTelemetry — tudo isso é plataforma nova, não
 reforço do que já existe.
+
+Decisão de arquitetura pendente, ainda sem esforço estimado: expor um único
+`POST /trigger` (ou similar) em `support/web-report/app.py` que dispara
+`collector` via subprocess seria a forma mais simples de dar ao dashboard uma
+"API própria" — mas isso introduz execução remota de comando numa aplicação
+hoje estritamente read-only (`mode=ro` no SQLite, `app.py` nunca escreve nem
+executa nada). É mudança de postura de segurança que merece decisão explícita
+antes de qualquer esforço de implementação fazer sentido — por isso não entra
+como item numerado do backlog abaixo.
 
 Ordenado do mais simples ao mais complexo. Cada item é uma etapa isolada,
 pensada pra implementar e validar uma por vez (não é pra fazer tudo de uma
@@ -110,6 +121,37 @@ cai em severity="unknown" sem quebrar o parse), espelhada em
 `get_findings()` do `collector-mcp.py`. Mesma rota, zero mudança de
 template — `findings.html`/`_findings_table.html` já iteravam uma lista
 genérica de dicts com essas chaves.
+
+#### 0.3. CF-1016 (dangling DNS record atrás de borda Cloudflare)
+
+`takeover_scan()` (`scans/takeover.sh`) já cobre takeover genérico por CNAME
+→ provider conhecido via `takeover_fingerprints`/`takeover_match_provider`,
+mas não tem fingerprint específico para a variante onde o CNAME aponta para
+um recurso Cloudflare que não existe mais — a borda da Cloudflare responde
+com o erro 1016 em vez de resolver para o recurso certo, uma classe de
+takeover que não depende de provider terceiro (S3, Heroku, etc.), só da
+própria Cloudflare como CDN.
+
+Novo branch de detecção dentro do loop principal de `takeover_scan()` (não
+uma função irmã): para cada `fqdn` cujo `final_cname` bate num apex
+`*.cloudflare.com`/range de IP Cloudflare conhecido, uma request HTTP extra
+checando o corpo de resposta por `Error 1016`/`Origin DNS error`:
+
+```bash
+# dentro do loop de takeover_scan(), depois do match de provider conhecido
+takeover_confirm_cf1016(){
+    local vhost="$1"
+    local body
+    body="$(curl "${curl_options_fast[@]}" "https://${vhost}/" 2>> "${log_execution_file}")"
+    echo "${body}" | grep -Eq 'Error 1016|Origin DNS error'
+}
+```
+
+Resultado entra no mesmo `domains_takeover.txt` (mesmo formato TAB já
+existente), com `provider=cloudflare-1016` na coluna `provider`.
+
+**Esforço: baixo.** É mais um branch de detecção dentro de uma função que já
+existe, não um scanner novo.
 
 ### Etapa 0.5 — ruleset de regex: secrets/params
 
@@ -285,6 +327,58 @@ destino pelo índice do array de patterns que casou.
   dos kinds já cadastrados — nenhuma rota nova de verdade, só mais entradas
   no dict existente.
 
+#### 0.5.5. `jwt_analyze()`: decode + confusão de algoritmo RS256→HS256 + crack por wordlist
+
+O collector já **detecta** JWT como secret (`JWT|eyJ...` em
+`support/runtime/patterns/secrets.txt`), mas nunca faz nada com o token
+encontrado além de reportar a string crua. Função nova `jwt_analyze()` em
+`scans/js_scans.sh` (mesmo arquivo de `scan_js_secrets`, já que o input é o
+mesmo — tokens já etiquetados `JWT` ali), rodando só sobre esses matches:
+
+```bash
+jwt_analyze(){
+    local token="$1"
+    # 1. decode header+payload (base64 sem lib externa — bash + base64 -d
+    #    já dá pra extrair alg/typ do header)
+    # 2. se alg=RS256/ES256, testar confusão: ressassinar com HS256 usando
+    #    a chave pública (se disponível em algum endpoint JWKS do mesmo
+    #    alvo — passo de descoberta extra, não um lookup fixo)
+    # 3. se alg=HS256, crack por wordlist curta (500-1000 secrets comuns
+    #    via conf.d, não um conjunto de milhões)
+}
+```
+
+Resultado grava em `webapp_jwt_findings.txt` (token truncado | alg |
+vulnerável-a | secret-se-crackeado).
+
+**Esforço: médio** — o crack por wordlist é simples (HMAC-SHA256 por
+candidato, parar no primeiro match); a parte de confusão de algoritmo exige
+achar a chave pública (JWKS) do mesmo alvo primeiro, que é um passo de
+descoberta a mais.
+
+#### 0.5.6. `keyhack_validate()`: confirmar se uma API key vazada já encontrada ainda está ativa
+
+Hoje, quando `scan_js_secrets`/o import de ruleset (item 0.5.1) encontram uma
+key (Stripe, AWS, SendGrid, etc.), o collector só reporta a string — não
+testa se ela ainda está ativa. Arquivo de mapa novo, mesmo estilo de
+`tech-to-nuclei-tag.txt` (item 2.3):
+
+```
+support/runtime/patterns/keyhack-templates.txt
+# <label do secret (bate com secrets.txt)>|<comando curl, com {key} substituído>
+STRIPE_LIVE_SECRET|curl -s -u {key}: https://api.stripe.com/v1/charges -o /dev/null -w '%{http_code}'
+SENDGRID_KEY|curl -s -H "Authorization: Bearer {key}" https://api.sendgrid.com/v3/user/account -o /dev/null -w '%{http_code}'
+```
+
+Função nova `keyhack_validate()` em `scans/js_scans.sh`, rodando só sobre os
+matches já encontrados por `scan_js_secrets` cujo label tem entrada no mapa
+acima — chama o curl correspondente e interpreta o status (200/401/403) como
+ativo/inválido.
+
+**Esforço: médio** — a curadoria de template por tipo de key é o trabalho
+real (como 0.5.1-0.5.3); a função em si é só um `curl` parametrizado por
+template.
+
 ### Etapa 1 — reconhecimento web: lacunas pontuais e autocontidas
 
 #### 1.1. Exposição de artefatos sensíveis (Swagger/OpenAPI/GraphQL, `.git`, Docker)
@@ -352,6 +446,17 @@ collector_exposure_paths="${collector_path}/support/runtime/wordlists/exposure-p
 - Dashboard: `"exposure": {"file": "webapp_exposure.txt", "label": "Exposed artifacts", "hint": "url"}`.
 - **Esforço: baixo-médio.** É um loop de curl contra uma wordlist fixa de
   paths, mesmo padrão que `robots_urls`/`vhost_probe` já usam.
+
+Extensão: varredura de servidores MCP (Model Context Protocol) expostos no
+próprio target — categoria de achado nova, consequência direta do MCP ter se
+tornado comum em infraestrutura de produto. Mais entradas em
+`exposure-paths.txt` (`/mcp`, `/.well-known/mcp.json`, portas padrão de SDKs
+comuns) cobrem a parte de path fixo; além disso, um handshake JSON-RPC básico
+(`initialize`) via POST, checando `"jsonrpc"` na resposta, cobre a
+confirmação. Mesma função (`webapp_exposure_scan()`), não um scanner
+irmão — desde que o handshake caiba num POST de corpo fixo dentro do mesmo
+loop; se precisar de mais do que isso, vira function irmã em vez de entrar no
+loop principal. Esforço: baixo-médio.
 
 #### 1.2. Backup file discovery com múltiplas estratégias de nome
 
@@ -496,6 +601,124 @@ webapp_403_bypass_retry(){
 - **Esforço: médio.** Lista de técnicas de bypass é conhecida e pequena
   (10-15 headers/variações de path); o trabalho real é no loop de re-teste
   e dedup.
+
+#### 1.5. `webapp_xss_confirm()` / confirmação de SQLi via Dalfox/SQLMap (opt-in)
+
+O item 1.3 (reflection scan) para na detecção de candidato — marca que um
+parâmetro é refletido sem encoding, não confirma que é de fato explorável.
+Função `webapp_xss_confirm()` em `functions/webapp_crawler.sh` (mesmo
+arquivo de 1.3), consumindo `webapp_reflection_candidates.txt` como input —
+só URLs/parâmetros já sinalizados como candidato passam pro Dalfox, não todo
+o `webapp_consolidated.txt`:
+
+```bash
+webapp_xss_confirm(){
+    while IFS=$'\t' read -r url param _; do
+        dalfox url "${url}" --param "${param}" --silence >> "${report_dir}/webapp_xss_confirmed.txt"
+    done < "${report_dir}/webapp_reflection_candidates.txt"
+}
+```
+
+Equivalente para SQLi também em `functions/webapp_crawler.sh`, consumindo os
+parâmetros já sinalizados como `SQLi`-shaped pelo pattern set existente
+(`support/runtime/patterns/params.txt`), rodando `sqlmap --batch` contra
+eles.
+
+Precisa ser opt-in via flag própria (ex. `-wxc|--webapp-xss-confirm`), nunca
+automático dentro de `--webapp-scan`. Este é o ÚNICO item de todo o backlog
+que exige adicionar binários novos à imagem Docker (dalfox, sqlmap) — ver
+`functions/check_binaries.sh` (lista `binary` verificada no início da
+execução) pro ponto certo de adicionar os dois.
+
+**Esforço: médio-alto** — mudança de imagem/binário mais o cuidado de
+rate-limit/escopo que rodar ferramenta de exploração automática exige (isso
+é exploração ativa, não detecção passiva).
+
+#### 1.6. Fuzzing recursivo como modo de primeira classe em `webapp_enum()`
+
+O item 1.4 cobre só bypass de 403. Fuzzing **recursivo** — ao encontrar um
+diretório via ffuf, refazer o fuzz dentro dele automaticamente, em
+profundidade, sem o operador precisar reinvocar manualmente. Arquivo:
+`functions/webapp_enum.sh`. Nova config `webapp_fuzz_recursion_depth` em
+`conf.d/functions.conf`.
+
+Recursão: filtra respostas 2xx/3xx do ffuf que parecem diretório (termina em
+`/`, sem extensão de arquivo), realimenta numa segunda chamada de
+`webapp_enum()` com profundidade limitada:
+
+```bash
+# conf.d/functions.conf
+webapp_fuzz_recursion_depth=2
+
+# webapp_enum.sh, depois da chamada de ffuf já existente:
+webapp_enum_recursive(){
+    local base_url="$1" depth="$2"
+    [[ "${depth}" -ge "${webapp_fuzz_recursion_depth}" ]] && return 0
+    grep -E '/$' "${report_dir}/webapp/enum/ffuf_${base_url//[:\/]/_}.json" \
+        | while read -r found_dir; do
+            webapp_enum "${domain}" "${found_dir}"
+            webapp_enum_recursive "${found_dir}" "$((depth + 1))"
+        done
+}
+```
+
+**Esforço: médio** — a lógica de recursão em si é simples; o cuidado real é
+limitar profundidade/tempo total (um alvo com muitos diretórios pode gerar
+fan-out exponencial sem o limite bem calibrado).
+
+#### 1.7. Dependency confusion scanner
+
+Lacuna real, sem equivalente nenhum no collector hoje. Testa se um pacote
+interno (nome de dependência privada encontrado em JS já baixado) tem um
+nome livre num registro público (npm) — se sim, é candidato a dependency
+confusion. Dois passos:
+
+1. Durante `crawler_js`/`scan_js_params` (que já baixa e processa JS),
+   também grepar por `require(['"]`/`import .* from ['"]` com prefixo de
+   escopo privado comum (`@<empresa>/`), gravando
+   `webapp_internal_packages.txt`.
+2. `dependency_confusion_scan()` nova em `scans/js_scans.sh`, consumindo
+   esse arquivo:
+
+```bash
+dependency_confusion_scan(){
+    while IFS= read -r package_name; do
+        status="$(curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/${package_name}")"
+        [[ "${status}" == "404" ]] && echo "${package_name}" >> "${report_dir}/dependency_confusion_candidates.txt"
+    done < "${report_dir}/webapp_internal_packages.txt"
+}
+```
+
+**Esforço: médio** — o passo 1 (achar nome de pacote interno dentro de JS já
+baixado) é o trabalho real; o passo 2 (checar 404 no registro público) é um
+loop de curl trivial.
+
+#### 1.8. GitHub recon: secrets por repo/org + wordlist do código-fonte
+
+`sources/github.sh` já existe (função `github-src`), mas só faz **code
+search** pra achar menções de domínio em repositórios públicos — não
+baixa/varre o conteúdo de repositório em busca de secret, e não constrói
+wordlist a partir do código-fonte da organização. Duas funções novas, mesmo
+arquivo (`sources/github.sh`), reaproveitando o `github_token` já configurado:
+
+```bash
+github_secrets_scan(){
+    # Para cada repo retornado pela code search já existente, git clone
+    # --depth 1 e roda o MESMO scan_js_secrets() já usado em JS baixado —
+    # zero scanner de secret novo, só um corpus de arquivo diferente
+    # (repo clonado em vez de JS baixado do navegador).
+}
+
+github_wordlist_build(){
+    # Dos repos clonados acima, extrai identificadores (nomes de função,
+    # variável, rota) via grep/awk simples e grava um wordlist candidato
+    # — alimenta -ww da mesma forma que qualquer wordlist do operador.
+}
+```
+
+**Esforço: médio** — o clone+limpeza (não deixar repositórios clonados
+acumulando em `tmp_dir` entre runs) é o trabalho real; `scan_js_secrets` em
+si precisa de zero mudança.
 
 ### Etapa 2 — infraestrutura: dados que já existem e podem virar sinal melhor
 
@@ -690,6 +913,23 @@ api.slack.com/apps|Open Workspace|Slack|medium
   curar o fingerprint set (comece pequeno: 10-15 serviços mais comuns,
   cresça depois).
 
+#### 2.6. Scanner AEM (Adobe Experience Manager) — extensão de 2.5, não scanner próprio
+
+Produto de nicho (CMS corporativo), mas com superfície de ataque bem
+documentada (`/content/dam`, `/crx/de`,
+`/libs/granite/core/content/login.html`). Não entra como scanner isolado —
+entra como mais um "produto" dentro do item 2.5 (misconfiguration mapper de
+SaaS): adicionar as assinaturas AEM (paths + regex de resposta) em
+`support/runtime/patterns/saas-fingerprints.txt`, no mesmo formato
+`path|regex|serviço|severidade` que 2.5 já propõe.
+
+Nota: o SSRF via callback do DAM (`.dam` callback) não cabe nesse formato
+simples de path+regex — fica registrado aqui só como caveat, não como
+feature própria.
+
+**Esforço: baixo**, condicionado a 2.5 já existir (reaproveita a função, só
+adiciona linhas de fingerprint).
+
 ### Etapa 3 — dashboard: do incremental ao estrutural
 
 #### 3.1. Página de findings consolidada por achado histórico (ROTA NOVA, depende de 2.1)
@@ -858,21 +1098,99 @@ _collector_watch_loop(){
   esforço extra antes de implementar de verdade.
 - **Esforço: alto.**
 
+### Etapa 4 — attack surface management / asset inventory
+
+Hoje não existe em lugar nenhum do projeto o conceito de um "asset" com
+identidade persistente entre runs (confirmado via grep por "attack
+surface"/"asset inventory"/"ASM" — zero hits). A tabela `targets` é uma
+linha por domínio raiz; `recon_runs` é puro contador agregado por run; os
+artefatos (`domains_alive.txt`, `infra_ipv4.txt`, `webapp_consolidated.txt`)
+são snapshots por run, sem noção de "desde quando esse host existe" ou "ele
+ainda está vivo". A lacuna real não é descoberta — o collector já descobre
+hosts/IPs/webapps/serviços — é identidade persistente cross-run sobre o que
+já é descoberto. Mesmo espírito dos itens 2.1 e 3.1: mais uma visão sobre
+dado que o collector já coleta, não uma plataforma nova, consistente com a
+declaração de fora-de-escopo no topo deste backlog.
+
+#### 4.1. Tabela `assets`: identidade cross-run + lifecycle (depende de 2.1)
+
+Schema novo em `support/runtime/schema/collector-results.sql` (ALTER do
+arquivo existente, não um `.sql` novo), mesmo estilo das tabelas já lá
+(inclusive da VIEW `latest_run` já existente):
+
+```sql
+CREATE TABLE IF NOT EXISTS assets (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    domain          TEXT NOT NULL COLLATE NOCASE,
+    asset_type      TEXT NOT NULL,   -- 'subdomain' | 'ip' | 'webapp'
+    value           TEXT NOT NULL,   -- host/ip/url
+    first_seen_run_id TEXT NOT NULL,
+    last_seen_run_id  TEXT NOT NULL,
+    UNIQUE(domain, asset_type, value),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_assets_domain ON assets(domain, asset_type);
+```
+
+Sem coluna `status` armazenada — "ativo" vs "obsoleto" é derivado em tempo de
+query comparando `last_seen_run_id` com o run mais recente do domínio, mesmo
+espírito da VIEW `latest_run` já existente, evitando mais um caminho de
+UPDATE além do que `db_usage()` já faz.
+
+Populada em `functions/db_usage.sh` (mesmo estilo idempotente já usado contra
+`recon_runs` — `INSERT OR REPLACE`), logo depois do insert existente em
+`recon_runs`: um loop simples de `INSERT INTO assets (...) VALUES (...) ON
+CONFLICT(domain, asset_type, value) DO UPDATE SET last_seen_run_id =
+excluded.last_seen_run_id` por linha de `domains_alive.txt` /
+`infra_ipv4.txt` / `webapp_consolidated.txt` do run atual.
+
+**Esforço: médio** — schema é simples, o cuidado real é a população
+idempotente, igual ao padrão já usado para `recon_runs`.
+
+#### 4.2. Rota `/assets` (cross-target, rota Flask nova — mesma classe de exceção de 3.1/3.4)
+
+Lista todos os assets de todos os domínios, filtrável por
+asset_type/domain/status (ativo/obsoleto — asset já visto antes mas ausente
+do run mais recente). Mesma classe de exceção que 3.1/3.4 já são — os únicos
+dois itens do backlog com rota Flask nova por causa de dado cross-target.
+Reaproveita o mesmo padrão de filtro via `request.args` que a rota de
+findings (`findings()`/`findings_global()`, item 3.1) já usa; template é um
+fork pequeno de um template existente, não escrito do zero.
+
+**Esforço: baixo**, depois que 4.1 existe — mesma classificação de esforço já
+usada para 3.1 ("baixo depois que a tabela existe").
+
+#### 4.3. Exposure score por asset (depende de 2.1 E 4.1)
+
+Agrega, por `value` de asset, a contagem de achados da tabela `findings`
+(item 2.1) casados por url/host, exposto em `/assets`. Pura visão adicional
+sobre dado que já vai existir de 2.1+4.1 — nenhum scanner novo.
+
+**Esforço: baixo**, depende só de 2.1 e 4.1 já existirem.
+
+**Dependências e ordem**: 4.1 não depende de nada novo (só do schema e dos
+artefatos que já existem hoje); 4.2 depende de 4.1; 4.3 depende de 4.1 E 2.1.
+Ordem sugerida: 2.1 → 4.1 → 4.2 → 4.3.
+
 ### Resumo: arquivos novos vs. arquivos só editados
 
 | Tipo | Itens |
 |---|---|
-| **Zero arquivo novo** (só edita existente) | 0.1, 0.2, 2.2, 3.1*, 3.2, 3.3, 3.4* |
-| **1 arquivo de dados novo** (pattern/wordlist/mapa, sem lógica) | 0.5.2, 1.1 (wordlist), 1.4 (wordlist), 2.3 (mapa), 2.5 (fingerprints) |
+| **Zero arquivo novo** (só edita existente) | 0.1, 0.2, 2.2, 3.1*, 3.2, 3.3, 3.4*, 4.2*, 4.3 |
+| **1 arquivo de dados novo** (pattern/wordlist/mapa, sem lógica) | 0.5.2, 0.5.6 (mapa), 1.1 (wordlist), 1.4 (wordlist), 2.3 (mapa), 2.5 (fingerprints), 2.6 (fingerprints) |
 | **1 script novo, função pura sem estado** | 0.5.1, 1.2 |
-| **1 função nova num `.sh` existente** | 0.5.3, 1.1, 1.3, 2.2 |
-| **1 arquivo `.sh` novo** (scanner standalone) | 2.4 |
-| **Schema + função de ingestão** | 2.1 |
+| **1 função nova num `.sh` existente** | 0.3, 0.5.3, 0.5.5, 0.5.6, 1.1, 1.3, 1.5**, 1.6, 1.7, 1.8, 2.2 |
+| **1 arquivo `.sh` novo** (scanner standalone) | 2.4** |
+| **Schema + função de ingestão** | 2.1, 4.1 |
 | **Toca o script `collector` principal** | 3.5 (único) |
 
-\* 3.1 e 3.4 precisam de rota Flask nova — são os únicos dois itens de todo o
-plano onde "mais uma entrada em `ARTIFACT_KINDS`" não é suficiente, porque o
-dado é cross-target, não por-run.
+\* 3.1, 3.4 e 4.2 precisam de rota Flask nova — são os únicos três itens de
+todo o plano onde "mais uma entrada em `ARTIFACT_KINDS`" não é suficiente,
+porque o dado é cross-target, não por-run.
+
+\*\* 1.5 e 2.4 são os únicos dois itens de todo o plano que exigem binário
+novo na imagem Docker (dalfox/sqlmap para 1.5) — ver
+`functions/check_binaries.sh` pro ponto certo de adicionar.
 
 A leitura dessa tabela é o argumento prático de ordem: comece pela primeira
 linha (zero risco de arquitetura, só lógica local) antes de qualquer coisa
@@ -885,6 +1203,7 @@ depende de 1.2), mas a Etapa 3 depende em parte da 2.1 (schema de findings)
 e a 0.1/0.2 são pré-requisito direto da 2.1 (mais fontes de achado pra
 popular a tabela nova). A Etapa 0.5 (regex) é independente de tudo o resto —
 só precisa que `scan_js_secrets`/`scan_js_params` já existam, o que já é o
-caso hoje. Ordem sugerida de ataque: **0.5.1 → 2.1 → (qualquer coisa da
+caso hoje. A Etapa 4 depende da 2.1 (4.1 e 4.3) e é o estágio natural depois
+da Etapa 3. Ordem sugerida de ataque: **0.5.1 → 2.1 → (qualquer coisa da
 Etapa 0.5, 1 e 2 em paralelo) → 3.1/3.2 → o resto da Etapa 3 conforme a
-necessidade real aparecer**.
+necessidade real aparecer → Etapa 4 (4.1→4.2→4.3) depois da 3**.

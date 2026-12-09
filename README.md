@@ -10,7 +10,6 @@ This README covers day-to-day usage. Everything else — the full usage manual, 
 | [`docs/SEQUENCE-DIAGRAM-en-us.md`](docs/SEQUENCE-DIAGRAM-en-us.md) / [`pt-br`](docs/SEQUENCE-DIAGRAM-pt-br.md) | Architecture, sequence diagrams, and a guide for integrating new tools |
 | [`docs/sequence-diagram-en-us.html`](docs/sequence-diagram-en-us.html) / [`pt-br`](docs/sequence-diagram-pt-br.html) | Browser version of the guide above, with inline diagrams |
 | [`docs/TODO.md`](docs/TODO.md) | Roadmap and improvement backlog, with implementation notes per item |
-| [`docs/autoar-vs-collector.md`](docs/autoar-vs-collector.md) / [`docs/autoar-gaps-not-planned.md`](docs/autoar-gaps-not-planned.md) | Feature comparison against AutoAR and what's deliberately out of scope |
 | [`docs/CONTRIBUTING-en-us.md`](docs/CONTRIBUTING-en-us.md) / [`pt-br`](docs/CONTRIBUTING-pt-br.md) | Collaboration playbook: the extension-point contract as review checklist, done-criteria, and session handoff practices |
 
 ## Quick start
