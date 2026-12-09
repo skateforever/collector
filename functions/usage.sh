@@ -51,6 +51,7 @@ usage(){
     echo -e "\t\t\t\t        After the use the collector with the recon-only option (${yellow}-r${reset} OR ${yellow}--recon${reset}) you can use this option (${yellow}-we${reset} OR ${yellow}--web-enum${reset}) retrieve information from the web application:"
     echo -e "\t\t\t\t        ${red}used only with${reset} ${yellow}-d|--domain${reset}"
     echo -e "\t-ws |--webapp-scan            - Will execute web application scan with nuclei and acunetix${reset},"
+    echo -e "\t-wxc|--webapp-xss-confirm     - ${red}Opt-in, active exploitation${reset}: confirms reflected-XSS/SQLi candidates already flagged by the crawler with dalfox/sqlmap, ${red}used only with${reset} ${yellow}-wc|--webapp-crawler${reset}."
     echo -e "\t-wcp|--webapp-common-ports    - Will probe the union of webapp_http_ports and webapp_tls_ports (conf.d/functions.conf) — the plain-HTTP and TLS ports whose protocol is fixed by convention."
     echo -e "\t-wld|--webapp-long-detection  - Will execute the full port list: webapp_http_ports + webapp_tls_ports + webapp_multiple_ports (conf.d/functions.conf) — the comprehensive/slow option."
     echo -e "\t-wsd|--webapp-short-detection - Will execute the list of ports setup in conf.d/functions.conf as variable webapp_http_ports (ports fixed as plain HTTP by convention)."

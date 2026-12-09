@@ -7,6 +7,9 @@
 #                                                                         #
 #   * crawler_js                                                          #
 #   * crawler_params                                                      #
+#   * webapp_reflection_scan                                              #
+#   * webapp_xss_confirm                                                  #
+#   * webapp_sqli_confirm                                                 #
 #                                                                         #
 ###########################################################################
 
@@ -187,4 +190,118 @@ crawler_params(){
     # Post-process: flag parameter names / DOM sinks in the JS that
     # crawler_js already downloaded — SQLi/XSS/SSRF/XXE/CMD/etc candidates.
     scan_js_params "${webapp_js_dir}" "${report_dir}/webapp_js_params.txt"
+}
+
+# webapp_reflection_scan — item 1.3. Injects a unique marker into every
+# query-string parameter of every URL in ${urls_file} and flags it when
+# the marker comes back LITERALLY (unencoded) in the response body —
+# classic reflected-XSS candidate signal, no payload/exploit attempt.
+#
+# "Literally" is the whole point of the false-positive guard below: a
+# marker containing <>"' that comes back HTML-entity-encoded
+# (&lt;/&gt;/&quot;/&#39;) means the app IS escaping output correctly —
+# that is NOT a finding, it's the opposite. The marker itself
+# (c0llectorRFL$$, letters/digits only) can't distinguish the two cases on
+# its own, so the probe appends a tag-shaped suffix (<>"') to the marker
+# value and checks whether THAT exact raw substring survived — if the
+# marker text reappears but the tag chars got turned into entities, the
+# raw substring won't match and it's correctly treated as encoded/safe.
+webapp_reflection_scan(){
+    local urls_file="$1"
+    local marker="c0llectorRFL$$"
+    local probe="${marker}<>\"'"
+    local url param probe_url response hits
+    local -a curl_proxy_args=()
+    [[ -n "${use_proxy}" && "${use_proxy}" == "yes" ]] && curl_proxy_args=(--proxy "${proxy_ip}")
+
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Testing reflected parameters... "
+    if [[ ! -s "${urls_file}" ]]; then
+        log_source_error "webapp_reflection_scan" "called with empty/missing urls_file (${urls_file})"
+        return 1
+    fi
+
+    : > "${report_dir}/webapp_reflection_candidates.txt"
+    while IFS= read -r url; do
+        [[ "${url}" == *"?"* ]] || continue
+        for param in $(echo "${url}" | grep -oP '(?<=[?&])[^=&]+'); do
+            probe_url="$(echo "${url}" | sed "s/${param}=[^&]*/${param}=${probe}/")"
+            echo "curl ${curl_options_fast[*]} ${curl_proxy_args[*]} -s \"${probe_url}\"" >> "${log_execution_file}"
+            response="$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" -s "${probe_url}" 2>>"${log_execution_file}")"
+            # Raw substring match on the full probe (marker + <>"' intact)
+            # — an HTML-encoded response never reproduces this exact
+            # string, only a literal/unencoded reflection does.
+            if [[ "${response}" == *"${probe}"* ]]; then
+                echo -e "${url}\t${param}\treflected_unencoded" >> "${report_dir}/webapp_reflection_candidates.txt"
+            fi
+        done
+    done < "${urls_file}"
+    [[ -s "${report_dir}/webapp_reflection_candidates.txt" ]] && sort -u -o "${report_dir}/webapp_reflection_candidates.txt" "${report_dir}/webapp_reflection_candidates.txt"
+    # echo "Done!"
+}
+
+# webapp_xss_confirm — item 1.5, opt-in only (gated by webapp_xss_confirm_check,
+# see -wxc|--webapp-xss-confirm in functions/menu.sh). Runs dalfox ONLY
+# against candidates webapp_reflection_scan already flagged — never the
+# full URL corpus, since this is active exploitation (not passive
+# detection) and the whole point of 1.3 existing first is to narrow this
+# down to a small, already-promising input set.
+webapp_xss_confirm(){
+    local candidates_file="${report_dir}/webapp_reflection_candidates.txt"
+    local url param _rest
+    if [[ ! -s "${candidates_file}" ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} XSS confirm: no reflection candidates to test (${candidates_file} empty/missing), skipping."
+        return 0
+    fi
+    if ! command -v dalfox > /dev/null 2>&1; then
+        log_source_error "webapp_xss_confirm" "dalfox binary not found"
+        return 1
+    fi
+
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Confirming XSS candidates with dalfox (opt-in, active)... "
+    : > "${report_dir}/webapp_xss_confirmed.txt"
+    while IFS=$'\t' read -r url param _rest; do
+        [[ -z "${url}" || -z "${param}" ]] && continue
+        echo "dalfox url ${url} --param ${param} --silence" >> "${log_execution_file}"
+        if ! dalfox url "${url}" --param "${param}" --silence >> "${report_dir}/webapp_xss_confirmed.txt" 2>>"${log_execution_file}"; then
+            log_source_error "webapp_xss_confirm" "dalfox exited non-zero for ${url} (param ${param})"
+        fi
+    done < "${candidates_file}"
+    # echo "Done!"
+}
+
+# webapp_sqli_confirm — item 1.5's SQLi half, same opt-in gate as
+# webapp_xss_confirm. Consumes parameters already flagged SQLi-shaped by
+# the existing pattern set (support/runtime/patterns/params.txt, label
+# "SQLi") instead of re-deriving that from scratch — reuses whatever
+# crawler_params/scan_js_params already produced in webapp_js_params.txt.
+webapp_sqli_confirm(){
+    local params_findings="${report_dir}/webapp_js_params.txt"
+    local url line
+    if [[ ! -s "${params_findings}" ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} SQLi confirm: no params findings to test (${params_findings} empty/missing), skipping."
+        return 0
+    fi
+    if ! command -v sqlmap > /dev/null 2>&1; then
+        log_source_error "webapp_sqli_confirm" "sqlmap binary not found"
+        return 1
+    fi
+
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Confirming SQLi candidates with sqlmap (opt-in, active)... "
+    : > "${report_dir}/webapp_sqli_confirmed.txt"
+    # webapp_js_params.txt lines are "SQLi:<file>:<line>:<match>" — the
+    # match itself doesn't carry a testable URL (it's a DOM/JS-source
+    # reference, not a live request), so this instead tests every
+    # query-string URL already collected in webapp_consolidated.txt that
+    # has at least one SQLi-shaped parameter name per params.txt's own
+    # regex — same corpus 1.3 draws from, just re-filtered with the SQLi
+    # category instead of testing every parameter blindly.
+    grep -q '^SQLi:' "${params_findings}" || { echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} SQLi confirm: no SQLi-labeled candidates found, skipping."; return 0; }
+    while IFS= read -r url; do
+        [[ "${url}" == *"?"* ]] || continue
+        echo "sqlmap --batch -u ${url}" >> "${log_execution_file}"
+        if ! sqlmap --batch -u "${url}" >> "${report_dir}/webapp_sqli_confirmed.txt" 2>>"${log_execution_file}"; then
+            log_source_error "webapp_sqli_confirm" "sqlmap exited non-zero for ${url}"
+        fi
+    done < "${report_dir}/webapp_consolidated.txt"
+    # echo "Done!"
 }

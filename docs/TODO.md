@@ -409,7 +409,7 @@ conhecida e específica, MCP exposure é uma categoria de achado nova; juntar
 os dois no mesmo scanner pareceu escopo maior do que "introspection
 GraphQL" sozinho merece. Fica como follow-up a decidir separadamente.
 
-#### 1.2. Backup file discovery com múltiplas estratégias de nome
+#### 1.2. ~~Backup file discovery com múltiplas estratégias de nome~~ **done — `support/runtime/scripts/gen_backup_names.py` (variações as-is/sem pontos/reverso × 6 sufixos × 6 extensões, 108 candidatos deduplicados, sem produto cartesiano maior) chamado por `webapp_enum()` a cada invocação, concatenado num array LOCAL (`enum_wordlists`) em vez do `webapp_wordlists` global — essa função roda várias vezes por recon (passes consolidated/robots/sitemap), então mutar o array global acumularia wordlists de runs anteriores a cada chamada. Caminho configurável via `collector_backup_name_generator` (`conf.d/operation.conf`).**
 
 O collector hoje depende só de wordlists estáticas passadas via `-ww`/`-s`.
 Adicionar um gerador de candidatos a partir do nome do domínio/app (variações
@@ -463,7 +463,7 @@ webapp_wordlists+=("${backup_wordlist}")
   geração a um conjunto pequeno e plausível, não produto cartesiano de
   tudo).
 
-#### 1.3. Reflection scanning dedicado (parâmetros refletidos, candidatos a XSS)
+#### 1.3. ~~Reflection scanning dedicado (parâmetros refletidos, candidatos a XSS)~~ **done — `webapp_reflection_scan()` (`functions/webapp_crawler.sh`) injeta um marcador com sufixo `<>"'` por parâmetro e só sinaliza achado quando a substring exata (marcador + tags cruas) sobrevive na resposta — uma resposta corretamente HTML-encoded nunca reproduz essa string crua, então não gera falso-positivo. Saída em `webapp_reflection_candidates.txt`, dashboard (`reflection` em `ARTIFACT_KINDS`/mcp), chamada nos 3 pontos onde `crawler_params()` já roda em `functions/domains_recon.sh`.**
 
 Hoje `scan_js_params`/`crawler_params` capturam parâmetros de URL/DOM, mas
 não testam se um valor é refletido na resposta (sinal clássico de candidato
@@ -506,7 +506,7 @@ webapp_reflection_scan(){
   (reflete mas é HTML-encoded corretamente = não é achado) e para limitar
   taxa de requests.
 
-#### 1.4. Fuzzing com bypass de 403 como modo dedicado
+#### 1.4. ~~Fuzzing com bypass de 403 como modo dedicado~~ **done — `webapp_403_bypass_retry()` (`functions/webapp_enum.sh`) roda ao fim de `webapp_enum()`, filtrando o próprio output de gobuster/dirsearch/ffuf desse run por status 403 (nunca uma segunda enumeração) e re-testando cada hit contra `support/runtime/wordlists/403-bypass-headers.txt` (14 técnicas: headers XFF/X-Original-URL/X-Rewrite-URL/X-Custom-IP-Authorization/etc. + mutações de path como double-slash/semicolon/dot-segment/case-mangle). Saída em `webapp_403_bypass.txt`, dashboard: entrada `bypass_403` em `ARTIFACT_KINDS` (`app.py`, espelhada em `collector-mcp.py`).**
 
 `webapp_enum` já roda gobuster/dirsearch/ffuf em paralelo, mas não tem um
 modo específico pra quando o path existe e retorna 403 (bypass via headers
@@ -553,7 +553,7 @@ webapp_403_bypass_retry(){
   (10-15 headers/variações de path); o trabalho real é no loop de re-teste
   e dedup.
 
-#### 1.5. `webapp_xss_confirm()` / confirmação de SQLi via Dalfox/SQLMap (opt-in)
+#### 1.5. ~~`webapp_xss_confirm()` / confirmação de SQLi via Dalfox/SQLMap (opt-in)~~ **done — `webapp_xss_confirm()`/`webapp_sqli_confirm()` (`functions/webapp_crawler.sh`), gated por `-wxc|--webapp-xss-confirm` (`webapp_xss_confirm_check`, parseado em `functions/menu.sh`, nunca automático em `--webapp-scan`). XSS consome só `webapp_reflection_candidates.txt` (saída de 1.3); SQLi reaproveita o corpus de `webapp_consolidated.txt` filtrado por achado `SQLi:` em `webapp_js_params.txt`. dalfox/sqlmap adicionados a `functions/check_binaries.sh` e aos 3 Dockerfiles (dalfox via `go install`, sqlmap via pacote apt/pacman nativo) — único item do backlog com binário novo na imagem, confirmado.**
 
 O item 1.3 (reflection scan) para na detecção de candidato — marca que um
 parâmetro é refletido sem encoding, não confirma que é de fato explorável.
@@ -585,7 +585,7 @@ execução) pro ponto certo de adicionar os dois.
 rate-limit/escopo que rodar ferramenta de exploração automática exige (isso
 é exploração ativa, não detecção passiva).
 
-#### 1.6. Fuzzing recursivo como modo de primeira classe em `webapp_enum()`
+#### 1.6. ~~Fuzzing recursivo como modo de primeira classe em `webapp_enum()`~~ **done — `webapp_enum()` ganhou um 3º argumento opcional (`depth`, default 0, todos os call sites existentes continuam passando só 2 args) e `webapp_enum_recursive()` chama a própria `webapp_enum()` de novo em `depth+1` (não uma função "enum real" separada), pra cada nível recursivo passar pelo mesmo tratamento de backup-wordlist/403-bypass do nível raiz. Filtra hits 2xx/3xx do ffuf que parecem diretório (termina em `/`, sem extensão), bounded por `webapp_fuzz_recursion_depth` (`conf.d/functions.conf`, default 2) — o risco real é fan-out exponencial por nível, não a profundidade em si.**
 
 O item 1.4 cobre só bypass de 403. Fuzzing **recursivo** — ao encontrar um
 diretório via ffuf, refazer o fuzz dentro dele automaticamente, em
@@ -617,7 +617,7 @@ webapp_enum_recursive(){
 limitar profundidade/tempo total (um alvo com muitos diretórios pode gerar
 fan-out exponencial sem o limite bem calibrado).
 
-#### 1.7. Dependency confusion scanner
+#### 1.7. ~~Dependency confusion scanner~~ **done — `extract_internal_packages()` (`scans/js_scans.sh`) faz uma passada separada sobre `webapp_js_dir` (já baixado por `crawler_js`), não um grep injetado no loop de download — grava nomes `@escopo/pacote` únicos em `webapp_internal_packages.txt`. `dependency_confusion_scan()`, mesmo arquivo, checa cada nome contra `https://registry.npmjs.org/<nome>`; HTTP 404 = candidato, grava em `dependency_confusion_candidates.txt`. Zero achado é resultado normal (maioria dos corpora JS não referencia pacote de escopo privado), não logado como erro; falha real de conexão ao registro vai por `log_source_error()`. Chamada em `functions/domains_recon.sh` logo depois de `crawler_params()` nos dois gates de URL única; no gate com loop sobre múltiplos arquivos de URL, chamada uma única vez após o loop (evita re-escanear o mesmo corpus crescente a cada iteração). Dashboard: entrada `dependency_confusion` em `ARTIFACT_KINDS`, espelhada em `collector-mcp.py`.**
 
 Lacuna real, sem equivalente nenhum no collector hoje. Testa se um pacote
 interno (nome de dependência privada encontrado em JS já baixado) tem um
@@ -644,7 +644,7 @@ dependency_confusion_scan(){
 baixado) é o trabalho real; o passo 2 (checar 404 no registro público) é um
 loop de curl trivial.
 
-#### 1.8. GitHub recon: secrets por repo/org + wordlist do código-fonte
+#### 1.8. ~~GitHub recon: secrets por repo/org + wordlist do código-fonte~~ **done — `github_repos_scan_and_wordlist()` (`sources/github.sh`, chamada por `github_secrets_scan()`/`github_wordlist_build()`, que apontam pra mesma passada combinada) clona (`--depth 1`, `github_max_repos_clone` repos, default 15, mesmo espírito do cap de páginas de `github-src()`) cada repo distinto retornado pela code search já existente, roda `scan_js_secrets()` sem modificação contra o checkout (`${repo}:` prefixado em `github_secrets_findings.txt`) e extrai identificador/rota via grep em `github_derived_wordlist.txt`. Limitação real documentada: `scan_js_secrets()` só varre `*.js` via `--include`, então segredo em `.py`/`.env`/config não é pego por este reuso — aceito, não é lacuna desta entrega. Limpeza por `trap ... RETURN` por clone, não accumula em `tmp_dir`. Chamada logo depois de `subdomains_recon()` em `functions/domains_recon.sh` (mesmo ponto onde `github_output.json` acaba de ser populado).**
 
 `sources/github.sh` já existe (função `github-src`), mas só faz **code
 search** pra achar menções de domínio em repositórios públicos — não

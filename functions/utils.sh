@@ -52,6 +52,7 @@ reset_vars(){
     unset webapp_discovery_check
     unset webapp_enum_check
     unset webapp_scan_check
+    unset webapp_xss_confirm_check
     unset webapp_port_detect
     unset webapp_wordlists
     unset report_up_check

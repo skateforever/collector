@@ -186,6 +186,8 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "js_params":                   {"file": "webapp_js_params.txt",             "label": "JS params (DOM sinks)",     "hint": "comment"},
     "risky_content":               {"file": "webapp_risky_content.txt",         "label": "Risky response content",   "hint": "comment"},
     "reflection":                  {"file": "webapp_reflection_candidates.txt", "label": "Reflected parameter candidates", "hint": "url"},
+    "bypass_403":                  {"file": "webapp_403_bypass.txt",            "label": "403 bypass hits",           "hint": "url"},
+    "dependency_confusion":        {"file": "dependency_confusion_candidates.txt", "label": "Dependency confusion candidates", "hint": "comment"},
 }
 
 

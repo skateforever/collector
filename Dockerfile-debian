@@ -38,6 +38,7 @@ RUN go install github.com/projectdiscovery/tlsx/cmd/tlsx@latest && \
     go install github.com/projectdiscovery/httpx/cmd/httpx@latest && \
     go install github.com/OJ/gobuster/v3@latest && \
     go install github.com/ffuf/ffuf/v2@latest && \
+    go install github.com/hahwul/dalfox/v2@latest && \
     CGO_ENABLED=1 go install github.com/projectdiscovery/katana/cmd/katana@latest && \
     # Pinned to the v5.1.1 release tag instead of @main — main is an active
     # development branch (confirmed identical to v5.1.1 today, but it's a
@@ -105,6 +106,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     jq dnsutils whois html2text chromium nmap sqlite3 libxml2-utils \
     nano vim iputils-ping \
     nodejs \
+    sqlmap \
     tzdata \
     && rm -rf /var/lib/apt/lists/*
 

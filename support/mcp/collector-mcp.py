@@ -303,6 +303,8 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "js_params":                     {"file": "webapp_js_params.txt",         "label": "JS params (DOM sinks)", "skip_comments": True},
     "risky_content":                 {"file": "webapp_risky_content.txt",     "label": "Risky response content"},
     "reflection":                    {"file": "webapp_reflection_candidates.txt", "label": "Reflected parameter candidates"},
+    "bypass_403":                    {"file": "webapp_403_bypass.txt",        "label": "403 bypass hits"},
+    "dependency_confusion":          {"file": "dependency_confusion_candidates.txt", "label": "Dependency confusion candidates"},
 }
 
 # Same whitelist as app.py's RAW_FILES.

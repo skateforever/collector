@@ -40,6 +40,7 @@ check_argument(){
     options+=(-l --limit-urls -mu --mcp-up -p --proxy -r --recon -ru --report-up -s --subdomain-brute -sd --shutdown -u --url)
     options+=(-vc --vhost-check -vp --vhost-probe -vpw --vhost-probe-wordlist -wc --webapp-crawler -wd --webapp-discovery -we --webapp-enum -ws --webapp-scan)
     options+=(-wcp --webapp-common-ports -wld --webapp-long-detection -wsd --webapp-short-detection -ww --webapp-wordlists -dr --dry-run)
+    options+=(-wxc --webapp-xss-confirm)
     local argument=$2
     local option
     if [[ -z "${argument}" ]]; then
@@ -245,6 +246,10 @@ menu(){
                 ;;
             -ws|--webapp-scan)
                 webapp_scan_check="yes"
+                shift
+                ;;
+            -wxc|--webapp-xss-confirm)
+                webapp_xss_confirm_check="yes"
                 shift
                 ;;
             -wcp|--webapp-common-ports)
