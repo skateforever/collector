@@ -1,0 +1,28 @@
+# infra_cloud_provider_label() (functions/infra.sh, item 2.7) — maps a
+# case-insensitive substring of the AS Name field in infra_as.txt
+# (whois.cymru.com -v output, "AS | IP | BGP Prefix | CC | Registry |
+# Allocated | AS Name") to a human-readable cloud/hosting provider label.
+#
+# Format: <substring of AS Name>|<provider label>
+#
+# Matching is a loose substring grep on purpose — real-world AS Names
+# carry suffixes/variants (e.g. "AMAZON-02", "MICROSOFT-CORP--MSFT",
+# "AS-CHOOPA") that a fixed full-name match would miss. The first 6 rows
+# below are the exact set infra_data() (same file, infra_blocks()'s
+# netblock sweep) already excludes from its own whois sweep for the same
+# reason (cloud-provider IPs return huge generic blocks, not the
+# target's own netblock) — reused here as labels instead of an exclusion
+# filter. The rest are additional well-known, real providers whose
+# ASN-name conventions are stable/public knowledge.
+AMAZON|AWS
+CLOUDFLARENET|Cloudflare
+MICROSOFT-CORP|Azure
+GOOGLE|GCP
+DIGITALOCEAN|DigitalOcean
+HEROKU|Heroku
+AKAMAI|Akamai
+FASTLY|Fastly
+OVH|OVH
+ORACLE|Oracle Cloud (OCI)
+CHOOPA|Vultr
+LINODE|Linode
