@@ -495,6 +495,31 @@ Every reuse below depends on the most recent `recon_YYYYMMDD/` (or `url_YYYYMMDD
 - `-ru|--report-up` and `-mu|--mcp-up` alone (no target flag) trigger no recon at all — they only bring up the corresponding service against whatever already exists in `support/database/`.
 - `-sd|--shutdown` must be used alone — any other flag alongside it is rejected with a usage error, checked both by `collector-docker` (host) and by `collector` (inside the container).
 
+**D. Guided example — chained stages (explicit dependency)**
+
+The most complete command possible in a single call — the whole pipeline against one target, end to end — is:
+
+```
+collector-docker -d domain.com -r -wd -wsd -vc -vp -vpw wordlist_vhost.txt -we -ww wordlist_dirs.txt -wc -wxc -ws
+```
+
+That same pipeline can be split into separate stages — for example, to review one stage's findings before deciding to run the next, or to run them in different time windows:
+
+| # | Command | Depends on | Error if the dependency is missing |
+|---|---|---|---|
+| 1 | `collector-docker -d domain.com -r` | nothing — this is the starting point | — |
+| 2 | `collector-docker -d domain.com -wd -wsd -vc -vp -vpw wordlist_vhost.txt` | `domains_alive.txt` from stage 1 | *"The -wd\|--webapp-discovery option requires -r\|--recon to discover alive domains first..."* |
+| 3 | `collector-docker -d domain.com -we -ww wordlist_dirs.txt` | `webapp_consolidated.txt` from stage 2 | *"The -we\|--webapp-enum option requires -wd\|--webapp-discovery to discover web applications first..."* |
+| 4 | `collector-docker -d domain.com -wc -wxc` | `webapp_consolidated.txt` from stage 2 (not stage 3) | *"The -wc\|--webapp-crawler option requires -wd\|--webapp-discovery to discover web applications first..."* |
+| 5 | `collector-docker -d domain.com -ws` | `webapp_consolidated.txt` from stage 2 (not stage 3 or 4) | *"The -ws\|--webapp-scan option requires -wd\|--webapp-discovery to discover web applications first..."* |
+
+**Each stage depends on the previous one having run against the same target — that's a data dependency, not a bug.** Each one checks whether the file it needs already exists in that target's most recent run (`create_directory_structure` automatically picks the most recent `recon_*/` that has the right file — see §3, step 7). Skipping a stage (for example, running stage 3 without ever having run stage 2 first) **does not hang or silently fail** — collector prints the exact error message from the column above and stops, before attempting anything. Running out of order isn't "collector doesn't work," it's the dependency check doing exactly what it's supposed to do.
+
+Two caveats about splitting it into stages this way:
+
+- **Stage 2 can't be split any further** — `-vc`/`-vp` require the **flag** `-wd` present in that same call (not an already-existing `webapp_consolidated.txt`), unlike stages 3-5. There's no way to run vhost discovery in a separate call reusing a previous `-wd`; they always have to go together.
+- **Running stages 4/5 separately from 3 covers fewer URLs than running them together.** `-wc`/`-ws` alone only process `webapp_consolidated.txt`; they don't pick up the URLs stage 3 (`-we`) discovered via `robots.txt`/`sitemap.xml` (`robots_urls.txt`/`sitemap_urls.txt`). For full coverage including those URLs, run `-wc`/`-ws` **together** with `-we` in the same call: `collector-docker -d domain.com -we -ww wordlist_dirs.txt -wc -wxc -ws`.
+
 ## 6. Further details
 
 For the full reference of every flag, the wrapper's environment variables (`COLLECTOR_IMAGE`, `OUTPUTS_DIR`, `WORDLISTS_DIR`, `DATABASE_DIR`, `CONF_D_DIR`, `WEB_REPORT_HOST_ADDRESS`, `WEB_REPORT_HOST_PORT`, `MCP_HOST_ADDRESS`, `MCP_HOST_PORT`, `NOTIFY_CONFIG`), the `conf.d/*.conf` parameters (timeouts, threads, port lists, API keys, Cloudflare quick-tunnel options), the cron/systemd templates, the `projectdiscovery/notify` integration, the SQLite schema and ready-made queries, **see the `README.md` in the collector repository**.

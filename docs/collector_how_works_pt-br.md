@@ -495,6 +495,31 @@ Toda reutilização abaixo depende do `recon_YYYYMMDD/` (ou `url_YYYYMMDD/`) mai
 - `-ru|--report-up` e `-mu|--mcp-up` sozinhos (sem flag de alvo) não disparam nenhum recon — apenas sobem o serviço correspondente contra o que já existe em `support/database/`.
 - `-sd|--shutdown` precisa ser usado isolado — qualquer outra flag junto é rejeitada com erro de uso, verificado tanto no `collector-docker` (host) quanto no `collector` (dentro do container).
 
+**D. Exemplo guiado — etapas encadeadas (com dependência explícita)**
+
+O comando mais completo possível numa chamada só — todo o pipeline contra um domínio, de ponta a ponta — é:
+
+```
+collector-docker -d dominio.com -r -wd -wsd -vc -vp -vpw wordlist_vhost.txt -we -ww wordlist_dirs.txt -wc -wxc -ws
+```
+
+Dá pra quebrar esse mesmo pipeline em etapas separadas — por exemplo, pra revisar os achados de uma etapa antes de decidir rodar a próxima, ou rodá-las em janelas de tempo diferentes:
+
+| # | Comando | Depende de | Erro se a dependência faltar |
+|---|---|---|---|
+| 1 | `collector-docker -d dominio.com -r` | nada — é o ponto de partida | — |
+| 2 | `collector-docker -d dominio.com -wd -wsd -vc -vp -vpw wordlist_vhost.txt` | `domains_alive.txt` da etapa 1 | *"The -wd\|--webapp-discovery option requires -r\|--recon to discover alive domains first..."* |
+| 3 | `collector-docker -d dominio.com -we -ww wordlist_dirs.txt` | `webapp_consolidated.txt` da etapa 2 | *"The -we\|--webapp-enum option requires -wd\|--webapp-discovery to discover web applications first..."* |
+| 4 | `collector-docker -d dominio.com -wc -wxc` | `webapp_consolidated.txt` da etapa 2 (não da 3) | *"The -wc\|--webapp-crawler option requires -wd\|--webapp-discovery to discover web applications first..."* |
+| 5 | `collector-docker -d dominio.com -ws` | `webapp_consolidated.txt` da etapa 2 (não da 3 ou 4) | *"The -ws\|--webapp-scan option requires -wd\|--webapp-discovery to discover web applications first..."* |
+
+**Cada etapa depende da anterior ter rodado contra o mesmo domínio — isso é dependência de dado, não bug.** Cada uma checa se o arquivo que ela precisa já existe no run mais recente daquele domínio (`create_directory_structure` escolhe automaticamente o `recon_*/` mais recente que tenha o arquivo certo — veja §3, passo 7). Pular uma etapa (por exemplo, rodar a etapa 3 sem nunca ter rodado a etapa 2 antes) **não trava nem falha silenciosamente** — o collector imprime a mensagem de erro exata da coluna acima e para, antes de tentar qualquer coisa. Rodar fora de ordem não é "o collector não funciona", é a checagem de dependência fazendo exatamente o que ela deveria fazer.
+
+Duas ressalvas sobre separar em etapas assim:
+
+- **A etapa 2 não dá pra quebrar mais** — `-vc`/`-vp` exigem a **flag** `-wd` presente na própria chamada (não um `webapp_consolidated.txt` já existente), diferente das etapas 3-5. Não existe jeito de rodar vhost numa chamada separada reaproveitando um `-wd` anterior; elas têm que vir sempre juntas.
+- **Rodar as etapas 4/5 separadas da 3 cobre menos URL do que rodá-las juntas.** `-wc`/`-ws` sozinhas processam só `webapp_consolidated.txt`; não pegam as URLs que a etapa 3 (`-we`) descobriu via `robots.txt`/`sitemap.xml` (`robots_urls.txt`/`sitemap_urls.txt`). Pra cobertura completa incluindo essas URLs, rode `-wc`/`-ws` **junto** com `-we` na mesma chamada: `collector-docker -d dominio.com -we -ww wordlist_dirs.txt -wc -wxc -ws`.
+
 ## 6. Mais detalhes
 
 Para a referência completa de todas as flags, variáveis de ambiente do wrapper (`COLLECTOR_IMAGE`, `OUTPUTS_DIR`, `WORDLISTS_DIR`, `DATABASE_DIR`, `CONF_D_DIR`, `WEB_REPORT_HOST_ADDRESS`, `WEB_REPORT_HOST_PORT`, `MCP_HOST_ADDRESS`, `MCP_HOST_PORT`, `NOTIFY_CONFIG`), parâmetros do `conf.d/*.conf` (timeouts, threads, listas de portas, chaves de API, opções do Cloudflare quick-tunnel), templates de cron/systemd, integração com o `projectdiscovery/notify`, schema do banco SQLite e consultas prontas, **consulte o `README.md` do repositório do collector**.
