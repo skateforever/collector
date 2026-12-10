@@ -228,6 +228,67 @@ domains_recon(){
           exit 0
     fi
 
+    # Only web app enum — mirrors the webapp_enum_check block nested
+    # inside "Only recon discovery" below (around build_consolidated_urls/
+    # webapp_tech), but as its own standalone resume entry point: the
+    # other three "Only web app X" blocks above (discovery/crawler/scan)
+    # already work without -r|--recon as long as their own input file
+    # exists; -we had no such path and silently did nothing when passed
+    # alone, since webapp_enum_check was only ever checked inside the
+    # recon_check=="yes" branch.
+    if [[ "${webapp_enum_check}" == "yes" ]] && [[ -s "${report_dir}/webapp_consolidated.txt" ]] && \
+        [[ "${recon_check}" == "no" || -z "${recon_check}" ]]; then
+          webapp_enum "${domain}" "${report_dir}/webapp_consolidated.txt"
+          robots_txt
+          [[ -s "${report_dir}/robots_urls.txt" ]] && webapp_enum "${domain}" "${report_dir}/robots_urls.txt"
+          # sitemap_xml runs AFTER robots_txt so it can pick up any
+          # "Sitemap: <url>" hints captured in the robots bodies — same
+          # ordering as the recon+enum combined path below.
+          sitemap_xml "${report_dir}/webapp_consolidated.txt"
+          [[ -s "${report_dir}/sitemap_urls.txt" ]] && webapp_enum "${domain}" "${report_dir}/sitemap_urls.txt"
+
+          local current_urls_file
+          for current_urls_file in "${report_dir}/webapp_consolidated.txt" "${report_dir}/robots_urls.txt" "${report_dir}/sitemap_urls.txt"; do
+              if [[ -s "${current_urls_file}" ]]; then
+                  aquatone_screenshot "${domain}" "${current_urls_file}"
+                  if [[ "${webapp_crawler_check}" == "yes" ]]; then
+                      crawler_js "${domain}" "${current_urls_file}"
+                      crawler_params "${domain}" "${current_urls_file}"
+                      webapp_reflection_scan "${current_urls_file}"
+                      webapp_open_redirect_confirm "${current_urls_file}"
+                      if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
+                          webapp_xss_confirm
+                          webapp_sqli_confirm
+                      fi
+                  fi
+                  if [[ "${webapp_scan_check}" == "yes" ]]; then
+                      echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Initializing the web application scan..."
+                      echo -e "\t\t    ${red}Warning:${reset} It can take a long time to execute the scan functions!"
+                      nuclei_scan "${domain}" "${current_urls_file}"
+                      nuclei_scan_by_stack "${domain}" "${current_urls_file}"
+                      nuclei_cve_enrich
+                  fi
+              fi
+          done
+          if [[ "${webapp_crawler_check}" == "yes" ]]; then
+              extract_internal_packages
+              dependency_confusion_scan
+          fi
+          git_rebuild
+          diff_artifacts
+          build_llm_prompt
+          build_llm_json
+          record_history
+          db_usage
+          run_summary "${domain}"
+          # See the ordering note in the "Only web app discovery" branch
+          # above — same reasoning.
+          start_web_report
+          start_mcp_server
+          message "${domain}" finished
+          exit 0
+    fi
+
     # Only recon discovery (domain and subdomains)
     if [[ "${recon_check}" == "yes" ]]; then
         subdomains_recon
