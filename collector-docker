@@ -513,6 +513,12 @@ fi
 # every argument and reports unknown ones with a clear "invalid parameter"
 # message + usage — no need to duplicate that logic here.
 if ! docker image inspect "${COLLECTOR_IMAGE}" >/dev/null 2>&1; then
+    # Print the banner even on this failure path — a real recon invocation
+    # (e.g. "-d target -r") is a user expecting collector to run, not a
+    # --help request, so it should still see the usual banner before
+    # learning why nothing ran, same as every other collector error.
+    source "${DEFAULT_ROOT}/functions/utils.sh"
+    banner
     echo "collector-docker: image '${COLLECTOR_IMAGE}' not found locally." >&2
     echo "  build it first: ./collector-docker --image create   (or '--image build-only')" >&2
     exit 1
