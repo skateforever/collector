@@ -355,6 +355,42 @@ alvo:
   diretamente contra aquele único alvo, antes das mesmas fases de
   persistência/entrega (4–5 acima).
 
+O próprio loop de orquestração do `-dl`, do comando do operador até o
+resultado final:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Op as Operador
+    participant Host as collector-docker (host)
+    participant Ctr as containers collector-dl-&lt;domínio&gt;
+
+    Op->>Host: collector-docker -dl &lt;arquivo&gt; --recon
+    Host->>Host: lê &lt;arquivo&gt; → monta a fila de domínios válidos<br/>(linhas em branco / # de comentário são ignoradas)
+    loop enquanto a fila não estiver vazia ou algum container ainda estiver rodando
+        Host->>Ctr: docker run -d --name collector-dl-&lt;domínio&gt; (sem --rm)<br/>collector -d &lt;domínio&gt; &lt;flags replicadas&gt;<br/>até collector_domainlist_max_parallel concorrentes (default 1)
+        Ctr->>Ctr: collector -d &lt;domínio&gt; (PID 1) — pipeline normal de recon,<br/>adquire/libera seu PRÓPRIO flock via collector_acquire_lock()<br/>em outputs/&lt;domínio&gt;/.collector.lock
+        Host->>Host: redesenha a tela de status (~2s): rodando / na fila / concluído
+        Host->>Ctr: docker ps -f name=^&lt;cname&gt;$ -f status=running<br/>(sondagem — docker run -d desanexa na hora, não há PID no host para observar)
+        alt ainda rodando
+            Ctr-->>Host: continua sendo acompanhado, sonda de novo no próximo quadro
+        else saiu
+            Host->>Ctr: docker inspect -f '{{.State.ExitCode}}' &lt;cname&gt;
+            Host->>Host: soma no total de sucesso/falha
+            Host->>Ctr: docker rm &lt;cname&gt;
+        end
+    end
+    Host->>Op: tally final: N sucesso, M falha
+
+    alt Ctrl-C no meio da execução
+        Op->>Host: SIGINT
+        Host->>Host: para de lançar novos;<br/>containers já em execução continuam rodando sem serem tocados,<br/>nada sobra para recolhê-los quando terminarem
+    else limpeza depois
+        Op->>Host: collector-docker --shutdown
+        Host->>Ctr: docker rm -f collector-dl-* (rodando ou já encerrado)
+    end
+```
+
 ## 8. Layout de saída
 
 ```

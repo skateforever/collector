@@ -601,6 +601,76 @@ svg .band{opacity:0.5;}
     </tr>
   </table>
 
+  <div class="panel wide">
+    <svg viewBox="0 0 900 440" role="img" aria-label="Domain-list orchestration loop: collector-docker builds a queue from the domain list on the host, launches collector-dl-domain containers up to collector_domainlist_max_parallel without --rm, polls each one with docker ps and docker inspect instead of a host PID since docker run -d detaches immediately, tallies and removes each as it exits, and repeats until the queue is drained and nothing is left running, printing a final success/failure count; a separate note shows that Ctrl-C leaves already-running containers untouched until a later --shutdown sweeps up any collector-dl-* left behind.">
+      <defs>
+        <marker id="adlc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+        <marker id="adls" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--spawn)"/></marker>
+      </defs>
+
+      <rect class="box" x="20" y="24" width="220" height="52" rx="8"/>
+      <text class="boxtitle" x="130" y="46" text-anchor="middle">collector-docker -dl &lt;file&gt;</text>
+      <text class="boxsub" x="130" y="62" text-anchor="middle">operator, from any shell</text>
+
+      <rect class="box data" x="20" y="112" width="220" height="52" rx="8"/>
+      <text class="boxtitle" x="130" y="134" text-anchor="middle">read &lt;file&gt; → build queue</text>
+      <text class="boxsub" x="130" y="150" text-anchor="middle">skip blank / # comment lines</text>
+      <line class="ctrl" x1="130" y1="76" x2="130" y2="112" marker-end="url(#adlc)"/>
+
+      <rect class="zone" x="300" y="16" width="330" height="276" rx="10"/>
+      <text class="zone-ttl" x="312" y="32" font-size="10">repeats until queue empty &amp; nothing running</text>
+
+      <rect class="box hi" x="320" y="52" width="290" height="66" rx="8"/>
+      <text class="boxtitle" x="465" y="74" text-anchor="middle" font-size="11.5">docker run -d collector-dl-&lt;domain&gt;</text>
+      <text class="boxsub" x="465" y="90" text-anchor="middle" font-size="10">up to collector_domainlist_max_parallel</text>
+      <text class="boxsub" x="465" y="104" text-anchor="middle" font-size="10">concurrent (default 1) · no --rm</text>
+
+      <rect class="box" x="320" y="130" width="290" height="66" rx="8"/>
+      <text class="boxtitle" x="465" y="152" text-anchor="middle">docker ps -f status=running</text>
+      <text class="boxsub" x="465" y="168" text-anchor="middle" font-size="10">filtered on name=^&lt;cname&gt;$</text>
+      <text class="boxsub" x="465" y="182" text-anchor="middle" font-size="10">no host PID — docker run -d detaches</text>
+
+      <rect class="box data" x="320" y="208" width="290" height="66" rx="8"/>
+      <text class="boxtitle" x="465" y="230" text-anchor="middle" font-size="11">exited → docker inspect ExitCode</text>
+      <text class="boxsub" x="465" y="246" text-anchor="middle" font-size="10">tally success/fail, then docker rm</text>
+      <text class="boxsub" x="465" y="260" text-anchor="middle" font-size="10">only while this loop is still alive</text>
+
+      <g class="ctrl">
+        <line x1="465" y1="118" x2="465" y2="130" marker-end="url(#adlc)"/>
+        <line x1="465" y1="196" x2="465" y2="208" marker-end="url(#adlc)"/>
+        <line x1="240" y1="138" x2="300" y2="138" marker-end="url(#adlc)"/>
+        <path d="M320,241 C270,241 270,85 320,85" marker-end="url(#adlc)"/>
+        <line x1="465" y1="274" x2="465" y2="306" marker-end="url(#adlc)"/>
+      </g>
+
+      <rect class="box hi" x="640" y="113" width="240" height="82" rx="8"/>
+      <text class="boxtitle" x="760" y="135" text-anchor="middle">collector -d &lt;domain&gt;</text>
+      <text class="boxsub" x="760" y="151" text-anchor="middle">PID 1 · normal recon pipeline</text>
+      <text class="boxsub" x="760" y="165" text-anchor="middle">acquires its OWN flock</text>
+      <text class="boxsub" x="760" y="179" text-anchor="middle" font-size="9.5">outputs/&lt;domain&gt;/.collector.lock</text>
+      <path class="spawn" d="M610,85 C625,85 625,154 640,154" marker-end="url(#adls)"/>
+
+      <text class="lbl" x="465" y="312" text-anchor="middle">loop ends once the queue is drained and nothing is left running</text>
+      <text class="lbl" x="465" y="330" text-anchor="middle">collector-docker prints the final tally — N succeeded, M failed</text>
+
+      <text class="zone-ttl" x="20" y="344" font-size="10">separately — interrupted runs &amp; cleanup</text>
+
+      <rect class="box" x="20" y="350" width="400" height="66" rx="8"/>
+      <text class="boxtitle" x="220" y="372" text-anchor="middle">Ctrl-C mid-run</text>
+      <text class="boxsub" x="220" y="388" text-anchor="middle">already-running containers keep going, untouched</text>
+      <text class="boxsub" x="220" y="402" text-anchor="middle">nothing is left to reap them when they finish</text>
+
+      <rect class="box hi" x="440" y="350" width="420" height="66" rx="8"/>
+      <text class="boxtitle" x="650" y="372" text-anchor="middle">collector-docker --shutdown</text>
+      <text class="boxsub" x="650" y="388" text-anchor="middle">sweeps any collector-dl-* left behind</text>
+      <text class="boxsub" x="650" y="402" text-anchor="middle" font-size="10">running or exited, same as for the persistent container</text>
+
+      <line class="ctrl" x1="420" y1="383" x2="440" y2="383" marker-end="url(#adlc)"/>
+      <text class="lbl" x="430" y="375" text-anchor="middle" font-size="9">later</text>
+    </svg>
+    <p class="cap">Domain-list orchestration loop — each <code>collector-dl-&lt;domain&gt;</code> container is a full, independent <code>collector -d &lt;domain&gt;</code> process (its own PID 1) acquiring the exact same per-domain <code>flock</code> any <code>-d</code> run would; <code>collector-docker</code> never streams a container's logs, only polls <code>docker ps</code>/<code>docker inspect</code> because <code>docker run -d</code> detaches immediately and there's no host-side PID left to watch. The reap (<code>docker rm</code>) only runs while this loop itself is alive — <code>--shutdown</code> is what cleans up anything a Ctrl-C left behind.</p>
+  </div>
+
   <h2 id="s8"><span class="num">08</span>Output layout</h2>
   <div class="tree">
 <pre>&lt;domain&gt;/

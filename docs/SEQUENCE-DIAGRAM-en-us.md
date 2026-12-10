@@ -345,6 +345,42 @@ Two narrower entry points reuse the same per-target machinery:
   `webapp_enum → robots/sitemap → tech/crawl/scan → aquatone` directly against
   that one target before the same persistence/delivery phases (4–5 above).
 
+The `-dl` orchestration loop itself, from the operator's command to the final
+tally:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Op as Operator
+    participant Host as collector-docker (host)
+    participant Ctr as collector-dl-&lt;domain&gt; containers
+
+    Op->>Host: collector-docker -dl &lt;file&gt; --recon
+    Host->>Host: read &lt;file&gt; → build queue of valid domains<br/>(blank / # comment lines skipped)
+    loop while queue not empty or any container still running
+        Host->>Ctr: docker run -d --name collector-dl-&lt;domain&gt; (no --rm)<br/>collector -d &lt;domain&gt; &lt;replayed flags&gt;<br/>up to collector_domainlist_max_parallel concurrent (default 1)
+        Ctr->>Ctr: collector -d &lt;domain&gt; (PID 1) — normal recon pipeline,<br/>acquires/releases its OWN flock via collector_acquire_lock()<br/>on outputs/&lt;domain&gt;/.collector.lock
+        Host->>Host: redraw status frame (~2s): running / queued / done
+        Host->>Ctr: docker ps -f name=^&lt;cname&gt;$ -f status=running<br/>(poll — docker run -d detaches immediately, no host PID to watch)
+        alt still running
+            Ctr-->>Host: keep tracking, poll again next frame
+        else exited
+            Host->>Ctr: docker inspect -f '{{.State.ExitCode}}' &lt;cname&gt;
+            Host->>Host: tally success/fail
+            Host->>Ctr: docker rm &lt;cname&gt;
+        end
+    end
+    Host->>Op: final tally: N succeeded, M failed
+
+    alt Ctrl-C mid-run
+        Op->>Host: SIGINT
+        Host->>Host: stops launching new ones;<br/>already-running containers keep running untouched,<br/>nothing left to reap them when they finish
+    else later cleanup
+        Op->>Host: collector-docker --shutdown
+        Host->>Ctr: docker rm -f collector-dl-* (running or exited)
+    end
+```
+
 ## 8. Output layout
 
 ```
