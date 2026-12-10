@@ -680,8 +680,9 @@ def findings(domain: str, run_id: str):
     """Nuclei findings (nuclei_scan.result + nuclei_web_fuzzing.result) plus
     subdomain-takeover candidates (domains_takeover.txt), SaaS
     misconfiguration hits (webapp_saas_misconfig.txt), GraphQL
-    introspection exposure (webapp_graphql_introspection.txt) and public S3
-    buckets (s3_buckets_found.txt), parsed and merged into one list.
+    introspection exposure (webapp_graphql_introspection.txt), public S3
+    buckets (s3_buckets_found.txt) and exposed MCP servers
+    (mcp_exposure_findings.txt), parsed and merged into one list.
     Supports filtering by severity (multi-select) and free-text search
     across template/url."""
     run = _get_run_or_404(domain, run_id)

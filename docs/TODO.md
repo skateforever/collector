@@ -456,12 +456,40 @@ via `parse_graphql_introspection()` (mesmo shape de `parse_nuclei()`/
 `parse_takeover()`/`parse_saas_misconfig()`, severidade fixa `high`),
 espelhada em `collector-mcp.py`.
 
-Extensão de servidores MCP (Model Context Protocol) expostos, mencionada
-na versão anterior deste item, **continua aberta** — não foi implementada
-nesta rodada. Diferente de GraphQL, que é uma categoria de exposição já
-conhecida e específica, MCP exposure é uma categoria de achado nova; juntar
-os dois no mesmo scanner pareceu escopo maior do que "introspection
-GraphQL" sozinho merece. Fica como follow-up a decidir separadamente.
+~~Extensão de servidores MCP (Model Context Protocol) expostos~~ **done —
+scanner próprio, `scans/mcp_exposure_scan.sh` (`mcp_exposure_scan()`), não
+uma segunda função em `graphql_introspection.sh` (protocolo/alvo de probe
+diferente — um dos dois checks abaixo nem é POST, então o nome do arquivo
+pararia de bater com o conteúdo). Dois checks, duas severidades: (1) POST
+de handshake JSON-RPC 2.0 `initialize` em `/mcp` — resposta contendo
+`"jsonrpc"` confirma endpoint vivo e funcional (mesmo princípio de
+confirmação por marcador do GraphQL), severidade `high`; (2) GET em
+`/.well-known/mcp.json` (documento de descoberta estático, não endpoint
+RPC — por isso GET+content-type em vez do POST+marcador do check 1) —
+200 com JSON revela existência/config sem provar acesso funcional
+autenticado, severidade `medium`. Saída: `mcp_exposure_findings.txt` (TAB:
+`url\tfinding`, `finding` ∈ {`jsonrpc-handshake-confirmed`,
+`well-known-doc-exposed`}). Sourced em `collector`, chamado em
+`domains_recon.sh` nos mesmos 2 gates do GraphQL. Mesclado via
+`parse_mcp_exposure()` (mesmo shape dos parsers já existentes) nas duas
+rotas que leem arquivo direto — `findings()` (per-run) e
+`_collect_findings_for_run()` (usado pelo export standalone, item 3.3) —
+espelhado em `collector-mcp.py`, incluindo a docstring de `get_findings()`.
+**Gap conhecido, não resolvido nesta entrega**: `/findings` cross-target
+(`findings_global()`, item 3.1) lê da tabela `findings` (item 2.1), não
+dos arquivos direto — como esse achado não foi adicionado a
+`ingest_findings()` (`functions/db_usage.sh`), ele não aparece ali, só
+nas duas rotas que leem arquivo. Precedente: 2.4 (S3) adicionou sua 5ª
+branch de ingestão quando implementado; este item não o fez por estar
+fora do escopo explícito dessa entrega especificamente — fica como
+follow-up direto, não decisão de produto.
+Bug real encontrado fora do escopo desta entrega, não corrigido aqui:
+`graphql_introspection_scan()` (acima) monta `url="${host}/graphql"` sem
+prefixo de esquema — como `domains_alive.txt` só tem hostname nu, isso cai
+no default `http://` do curl em vez de `https://`, inconsistente com toda
+outra função desta rodada (`webapp_exposure_scan`/`webapp_security_headers_scan`/
+etc. já prefixam `https://${host}` explicitamente). Vale um fix pontual
+separado.
 
 #### 1.2. ~~Backup file discovery com múltiplas estratégias de nome~~ **done — `support/runtime/scripts/gen_backup_names.py` (variações as-is/sem pontos/reverso × 6 sufixos × 6 extensões, 108 candidatos deduplicados, sem produto cartesiano maior) chamado por `webapp_enum()` a cada invocação, concatenado num array LOCAL (`enum_wordlists`) em vez do `webapp_wordlists` global — essa função roda várias vezes por recon (passes consolidated/robots/sitemap), então mutar o array global acumularia wordlists de runs anteriores a cada chamada. Caminho configurável via `collector_backup_name_generator` (`conf.d/operation.conf`).**
 
