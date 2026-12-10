@@ -72,24 +72,78 @@ cada um precisa de decisão própria antes. Ordenados por impacto.
   merge no final) é reforço do que já existe. Provavelmente a maior fatia
   de tempo do pipeline inteiro de recon.
   **Impacto: alto. Risco: baixo.**
-- **O loop de 3 arquivos do `-we` roda nuclei e crawler até 3x — em dois
-  lugares.** Tanto `functions/domains_recon.sh` quanto o espelho em
-  `functions/url_recon.sh` (modo `-u`) processam `webapp_consolidated.txt`,
-  `robots_urls.txt` e `sitemap_urls.txt` **separadamente**, chamando
-  `nuclei_scan`/`nuclei_scan_by_stack`/`nuclei_cve_enrich` uma vez por
-  arquivo. `nuclei_scan()` (`scans/nuclei.sh`) faz `nuclei -update` +
-  `-update-templates` em toda chamada — 3x em vez de 1x. Pior:
-  `nuclei_cve_enrich()` trunca `nuclei_cve_enrichment.txt` e reconsulta a
-  NVD pra todo CVE já visto, com `sleep 6`/CVE sem API key — na 2ª/3ª
-  passada paga de novo consulta+sleep de CVE que a 1ª já resolveu, e
-  descarta o resultado anterior. O mesmo padrão já foi corrigido pra
-  `extract_internal_packages`/`dependency_confusion_scan` (tirados do
-  loop, com comentário explícito), mas a correção não foi estendida pro
-  nuclei/crawler dentro do mesmo loop. Fix: mesclar os 3 arquivos
-  (`cat ... | sort -u`) antes do loop, rodar crawler/reflection/nuclei
-  **uma vez** contra a lista mesclada.
-  **Impacto: alto. Risco: médio — toca função usada em dois pipelines
-  (`domains_recon.sh` e `url_recon.sh`), precisa testar os dois.**
+- **O loop de 3 arquivos do `-we` roda nuclei/crawler/reflection até 3x —
+  e em 2 desses lugares isso não é só desperdício de tempo, é perda real
+  de achado.** `webapp_consolidated.txt`, `robots_urls.txt` e
+  `sitemap_urls.txt` são processados **separadamente** num
+  `for current_urls_file in ...; do ... done`, em 2 lugares de
+  `functions/domains_recon.sh`: o bloco "Only web app enum" (linhas
+  239-290 — o próprio bloco que corrigiu o bug do `-we` isolado nesta
+  mesma sessão, e herdou o loop de 3 arquivos ao copiar a estrutura do
+  bloco combinado) e o bloco combinado `-r + -we` (linhas 541-592).
+
+  - **Perda de achado confirmada** (não só desperdício): `webapp_reflection_scan()`
+    e `webapp_open_redirect_confirm()` (`functions/webapp_crawler.sh`)
+    fazem `: > ${report_dir}/webapp_reflection_candidates.txt` /
+    `webapp_open_redirect_confirmed.txt` — truncam o arquivo — **no
+    início de toda chamada**. Como o loop chama as duas uma vez por
+    arquivo, cada iteração nova apaga o resultado da iteração anterior;
+    o artefato final só tem os achados do **último** arquivo da lista
+    (`sitemap_urls.txt`). Os achados contra `webapp_consolidated.txt` e
+    `robots_urls.txt` existiram no disco durante a própria iteração (o
+    `webapp_xss_confirm`/`webapp_sqli_confirm` daquela iteração chegou a
+    consumi-los, se `-wxc` estiver ligado) mas desaparecem do arquivo que
+    o dashboard/MCP/LLM prompt leem depois. `webapp_xss_confirm()` tem o
+    mesmo padrão de truncate em `webapp_xss_confirmed.txt`, mesma perda.
+  - **Desperdício puro, sem perda** (achado mais caro de tempo dos
+    quatro): `webapp_sqli_confirm()` também trunca
+    `webapp_sqli_confirmed.txt` a cada chamada, mas o `while read` dela
+    ignora `${current_urls_file}` e lê **sempre** de
+    `webapp_consolidated.txt` — testa o mesmo conjunto de URLs com sqlmap
+    3 vezes idênticas em sequência, sem motivo.
+  - `nuclei_scan()` (`scans/nuclei.sh`) faz `nuclei -update` +
+    `-update-templates` em toda chamada — 3x em vez de 1x (append-only,
+    sem perda de dado, só tempo). `nuclei_cve_enrich()` trunca
+    `nuclei_cve_enrichment.txt` mas lê de `${nuclei_scan_file}`
+    (acumulador global), então não perde dado — só reconsulta a NVD pra
+    todo CVE já visto nas passadas anteriores, com `sleep 6`/CVE sem API
+    key.
+  - **Dois casos parecidos que NÃO são bug**, pra não confundir quem for
+    implementar: `crawler_params()`'s `webapp_params.txt` e
+    `webapp_enum()`'s `webapp_403_bypass_retry()` → `webapp_403_bypass.txt`
+    também truncam a cada chamada, mas reconstroem lendo o **diretório
+    inteiro acumulado** (`webapp_params_dir`/`webapp_enum_dir`), não só a
+    iteração atual — o resultado final fica completo, só reagregam/
+    retestam à toa 3x em vez de 1x. Mais barato que os itens acima, não
+    prioritário.
+  - **`functions/url_recon.sh` (modo `-u`) NÃO tem a variante de perda de
+    dado** — seu próprio loop de 3 arquivos (linhas 71-81) só chama
+    `webapp_tech`/`crawler_js`/`crawler_params`/`nuclei_scan`/
+    `aquatone_screenshot`, nunca `webapp_reflection_scan`/
+    `webapp_open_redirect_confirm`/`webapp_xss_confirm`/`webapp_sqli_confirm`/
+    `nuclei_cve_enrich`. Ali o problema é só o `nuclei -update` 3x.
+
+  **Fix proposto:** antes do loop, montar um arquivo mesclado e
+  deduplicado (`cat webapp_consolidated.txt robots_urls.txt
+  sitemap_urls.txt 2>/dev/null | sort -u > merged.txt`) e trocar o `for
+  current_urls_file in ...; do if [[ -s ... ]]; then ...; fi; done` por
+  um bloco único (sem loop) chamando aquatone/crawler/reflection/
+  redirect/xss/sqli/nuclei **uma vez** contra esse arquivo mesclado — nos
+  2 blocos de `domains_recon.sh` e no loop de `url_recon.sh`. Conferido:
+  nenhuma das funções chamadas deriva caminho/nome a partir do
+  `urls_file` recebido (todas só leem o conteúdo via
+  `[[ -s "${urls_file}" ]]`/`while read ... < "${urls_file}"`) —
+  `nuclei_scan_by_stack()`/`webapp_tech()` escrevem um `.tech` por URL
+  individual, não por lista, então mesclar as listas não quebra esse
+  mecanismo. Verificação sugerida: alvo sintético com um achado de
+  reflection em cada um dos 3 arquivos, confirmar que
+  `webapp_reflection_candidates.txt` final tem os 3 (não só o último);
+  confirmar `nuclei -update` roda 1x só (grep no log de execução);
+  confirmar que `webapp_sqli_confirm`/`nuclei_cve_enrich` não repetem
+  consulta já feita.
+  **Impacto: alto (tempo) + correção de bug real (perda de achado).
+  Risco: médio — toca função usada em 2 blocos de `domains_recon.sh` e
+  no loop de `url_recon.sh`, precisa testar os 3.**
 - **`-dl` processa a lista de domínios inteiramente em série**
   (`collector`, loop do modo domain-list). Cada alvo roda a pipeline
   completa antes do próximo começar, mesmo já existindo
@@ -98,11 +152,6 @@ cada um precisa de decisão própria antes. Ordenados por impacto.
   **Impacto: médio. Risco: médio — precisa de teto de alvos concorrentes
   (CPU/rede/rate-limit das mesmas APIs do item anterior), não paralelismo
   irrestrito.**
-- **`infra_data()` consulta whois IP por IP** (`functions/infra.sh`).
-  `whois.cymru.com` suporta modo bulk (várias linhas num único
-  `begin/verbose/end` via stdin); hoje é 1 processo `whois` por IP,
-  sequencial.
-  **Impacto: baixo-médio. Risco: baixo.**
 
 O que já está bem ordenado, confirmado na mesma auditoria (não revisitar):
 `takeover_scan` roda antes de `vhost_check` de propósito (comentário
