@@ -357,7 +357,7 @@
   --recon --webapp-discovery --webapp-short-detection \
   -el /opt/collector/outputs/exclude.list</code></pre>
 
-<p>What you get: the full pipeline per target, with an independent lock per domain and each target writing into its own <code>outputs/&lt;domain&gt;/recon_YYYYMMDD/</code>.</p>
+<p>What you get: the full pipeline per target, with an independent lock per domain and each target writing into its own <code>outputs/&lt;domain&gt;/recon_YYYYMMDD/</code>. <code>collector-docker</code> runs each target in its own <strong>separate Docker container</strong> (<code>collector-dl-&lt;domain&gt;</code>), not inside one container — serial by default (<code>collector_domainlist_max_parallel=1</code> in <code>conf.d/operation.conf</code>), raise it if the target's OSINT API rate limits allow. While it runs, the terminal shows a frame that refreshes every ~2s with what's running/queued/done instead of N containers' raw logs; follow a specific target with <code>docker logs -f collector-dl-&lt;domain-with-hyphens&gt;</code> (progress narration) or <code>tail -f outputs/&lt;domain&gt;/recon_*/log/recon_*.log</code> (full log). <code>collector-docker --shutdown</code> stops and removes any still-running <code>collector-dl-*</code>, including after a Ctrl-C mid-list.</p>
 
 <p>Single URL (no subdomain recon, no nmap/Shodan, no vhost discovery):</p>
 

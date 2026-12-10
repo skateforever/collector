@@ -331,10 +331,24 @@ depois de confirmá-lo vivo.
 Dois pontos de entrada mais estreitos reaproveitam a mesma maquinaria por
 alvo:
 
-- **`-dl <arquivo>` (lista de domínios)**: repete a sequência das Fases 1–5
-  acima uma vez por linha, cada iteração adquirindo/liberando seu próprio
-  `flock` numa subshell, e adia o hold de dashboard/MCP até a lista inteira
-  terminar.
+- **`-dl <arquivo>` (lista de domínios)**: por padrão, **não** roda dentro de
+  um container só — `collector-docker` intercepta `-dl` no host e sobe um
+  `docker run -d --name collector-dl-<domínio>` independente por alvo,
+  limitado por `collector_domainlist_max_parallel` (`conf.d/operation.conf`,
+  default `1` — preserva o comportamento serial até o operador decidir
+  aumentar). Cada container adquire/libera seu próprio `flock` normalmente
+  (`collector_acquire_lock()` já é por-domínio, então containers de verdade
+  em paralelo não colidem entre si) e é removido pelo próprio
+  `collector-docker` assim que termina — `--shutdown` também limpa qualquer
+  `collector-dl-*` deixado por um Ctrl-C no meio do caminho. O terminal
+  mostra uma tela que se atualiza a cada ~2s com quem está em execução/na
+  fila/concluído, em vez do log cru de N containers. O loop antigo dentro do
+  próprio `collector` (`collector:599-675`, a sequência das Fases 1–5 uma
+  vez por linha numa subshell) continua existindo só como fallback — ainda
+  é o caminho usado quando `-dl` é combinado com `--report-up`/`--mcp-up`
+  (nesse caso o container único persistente de sempre assume, não o
+  esquema por-domínio) ou quando alguém executa `collector -dl ...`
+  manualmente dentro de um container já de pé.
 - **`-u <url>` (URL única)**: pula inteiramente a descoberta de subdomínios e
   o mapeamento de infra — a verificação de alcançabilidade é um único `dig`,
   então roda `webapp_enum → robots/sitemap → tech/crawl/scan → aquatone`

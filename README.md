@@ -239,7 +239,7 @@ Standalone JS crawler:
 collector-docker -d example.com --webapp-crawler
 ```
 
-List of targets:
+List of targets — runs each one in its own `collector-dl-<domain>` container (serial by default, see `collector_domainlist_max_parallel` in `conf.d/operation.conf`; `collector-docker --shutdown` stops/removes any left running):
 
 ```bash
 collector-docker -dl /opt/collector/outputs/targets.list --recon --webapp-discovery --webapp-short-detection

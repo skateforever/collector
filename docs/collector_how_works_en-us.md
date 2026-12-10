@@ -341,7 +341,7 @@ collector-docker -dl /opt/collector/outputs/targets.list \
   -el /opt/collector/outputs/exclude.list
 ```
 
-What you get: the full pipeline per target, with an independent lock per domain and each target writing into its own `outputs/<domain>/recon_YYYYMMDD/`.
+What you get: the full pipeline per target, with an independent lock per domain and each target writing into its own `outputs/<domain>/recon_YYYYMMDD/`. `collector-docker` runs each target in its own **separate Docker container** (`collector-dl-<domain>`), not inside one container — serial by default (`collector_domainlist_max_parallel=1` in `conf.d/operation.conf`), raise it if the target's OSINT API rate limits allow. While it runs, the terminal shows a frame that refreshes every ~2s with what's running/queued/done instead of N containers' raw logs; follow a specific target with `docker logs -f collector-dl-<domain-with-hyphens>` (progress narration) or `tail -f outputs/<domain>/recon_*/log/recon_*.log` (full log). `collector-docker --shutdown` stops and removes any still-running `collector-dl-*`, including after a Ctrl-C mid-list.
 
 Single URL (no subdomain recon, no nmap/Shodan, no vhost discovery):
 

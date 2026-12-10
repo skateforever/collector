@@ -323,9 +323,23 @@ kill the service seconds after confirming it was alive.
 
 Two narrower entry points reuse the same per-target machinery:
 
-- **`-dl <file>` (domain list)**: loops the Phase 1–5 sequence above once per
-  line, each iteration acquiring/releasing its own `flock` in a subshell, and
-  defers the dashboard/MCP hold until the whole list finishes.
+- **`-dl <file>` (domain list)**: by default does **not** run inside one
+  container — `collector-docker` intercepts `-dl` on the host and starts an
+  independent `docker run -d --name collector-dl-<domain>` per target,
+  capped by `collector_domainlist_max_parallel` (`conf.d/operation.conf`,
+  default `1` — preserves today's serial behavior until the operator
+  decides to raise it). Each container acquires/releases its own `flock`
+  normally (`collector_acquire_lock()` is already per-domain, so real
+  parallel containers don't collide with each other) and gets removed by
+  `collector-docker` itself as soon as it finishes — `--shutdown` also
+  sweeps any `collector-dl-*` left behind by a Ctrl-C mid-run. The terminal
+  shows a frame that refreshes every ~2s with what's running/queued/done,
+  instead of N containers' raw logs. The old loop inside `collector` itself
+  (`collector:599-675`, the Phase 1–5 sequence once per line in a subshell)
+  still exists as a fallback — it's still the path used when `-dl` is
+  combined with `--report-up`/`--mcp-up` (that case keeps the usual single
+  persistent container, not the per-domain scheme) or when someone runs
+  `collector -dl ...` manually inside an already-up container.
 - **`-u <url>` (single URL)**: skips subdomain discovery and infra mapping
   entirely — reachability is a single `dig` check, then it runs
   `webapp_enum → robots/sitemap → tech/crawl/scan → aquatone` directly against

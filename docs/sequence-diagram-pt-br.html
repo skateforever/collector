@@ -591,8 +591,8 @@ svg .band{opacity:0.5;}
     <tr><th>Flag</th><th>O que pula</th><th>O que ainda executa</th></tr>
     <tr>
       <td><code>-dl &lt;file&gt;</code></td>
-      <td>Nada — repete o pipeline completo uma vez por linha</td>
-      <td>Cada linha adquire/libera seu próprio <code>flock</code> numa subshell; o hold de dashboard/MCP é adiado até a lista inteira terminar</td>
+      <td>Rodar tudo dentro de um container só — por padrão, <code>collector-docker</code> intercepta <code>-dl</code> no host e sobe um <code>docker run -d --name collector-dl-&lt;domínio&gt;</code> independente por alvo</td>
+      <td>Teto de paralelismo via <code>collector_domainlist_max_parallel</code> (default 1); cada container adquire/libera seu próprio <code>flock</code> normalmente e é removido ao terminar (<code>--shutdown</code> também limpa os que sobrarem de um Ctrl-C); o loop antigo (Fases 1–5 por linha, numa subshell, dentro de um container só) permanece como fallback quando combinado com <code>--report-up</code>/<code>--mcp-up</code></td>
     </tr>
     <tr>
       <td><code>-u &lt;url&gt;</code></td>

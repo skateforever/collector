@@ -591,8 +591,8 @@ svg .band{opacity:0.5;}
     <tr><th>Flag</th><th>What it skips</th><th>What it still runs</th></tr>
     <tr>
       <td><code>-dl &lt;file&gt;</code></td>
-      <td>Nothing — loops the full pipeline once per line</td>
-      <td>Each line acquires/releases its own <code>flock</code> in a subshell; the dashboard/MCP hold is deferred until the whole list finishes</td>
+      <td>Running everything inside one container — by default, <code>collector-docker</code> intercepts <code>-dl</code> on the host and starts an independent <code>docker run -d --name collector-dl-&lt;domain&gt;</code> per target</td>
+      <td>A concurrency cap via <code>collector_domainlist_max_parallel</code> (default 1); each container acquires/releases its own <code>flock</code> normally and gets removed once it finishes (<code>--shutdown</code> also sweeps any left behind by a Ctrl-C); the old loop (Phase 1–5 per line, in a subshell, inside one container) remains as a fallback when combined with <code>--report-up</code>/<code>--mcp-up</code></td>
     </tr>
     <tr>
       <td><code>-u &lt;url&gt;</code></td>
