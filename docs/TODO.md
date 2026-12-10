@@ -193,17 +193,53 @@ cada um precisa de decisão própria antes. Ordenados por impacto.
     2. `collector-docker`: antes do `exec docker run --rm ...` final
        (linha 888), detectar `-dl|--domain-list <arquivo>` em `"$@"` e,
        se presente, ler o arquivo no host e, por domínio válido, montar
-       `docker run --rm --name "collector-dl-${domain//./-}"
+       `docker run -d --name "collector-dl-${domain//./-}"
        ${docker_common_args[@]} ${COLLECTOR_IMAGE} collector -d
-       "${domain}" ${outros_args_sem_o_-dl}` em background, com o mesmo
-       idioma de throttle já usado em `scans/nuclei.sh:54-71` (array de
-       PIDs, `kill -0`, `sleep 1`) — só que agora o "PID" rastreado é o
-       processo `docker run` no host, não uma subshell interna.
-    3. O resumo final (successful/failed/skipped, hoje em
-       `collector:651-659`) migra pra dentro de `collector-docker`. O
-       `-dl` interno de `collector` continua existindo só como fallback
-       de quem exec'a manualmente dentro de um container — deixa de ser
-       o caminho principal.
+       "${domain}" ${outros_args_sem_o_-dl}`.
+       **Sem `--rm` nesses containers especificamente** (diferente do
+       caminho padrão de um alvo só) — `-d` desanexa na hora, o processo
+       `docker run` no host sai imediatamente, então **não dá** pra
+       rastrear "ainda tá rodando" via `kill -0` num PID (esse é o idioma
+       de `scans/nuclei.sh:54-71`, mas ele só funciona quando o próprio
+       processo em background É a coisa de longa duração — aqui não é,
+       o `docker run -d` já terminou). O estado certo pra checar é o
+       **container**, não um PID: `docker ps -q -f "name=^${cname}$" -f
+       status=running` pra saber quem ainda tá rodando, e quando um sai
+       dessa lista, `docker inspect -f '{{.State.ExitCode}}'
+       "${cname}"` pra capturar o código de saída antes de fazer o
+       `docker rm "${cname}"` manual (por isso sem `--rm`: precisa da
+       janela entre o container morrer e ser removido pra ler o exit
+       code).
+    3. **UX do terminal enquanto roda — sem despejar log cru de N
+       containers na tela.** Em vez de deixar qualquer saída de
+       container ir pro terminal compartilhado, o loop de orquestração
+       mostra uma tela que se redesenha periodicamente (tipo
+       `watch -n 2`, mas implementado como `while ...; do clear; ...;
+       sleep 2; done` dentro do próprio `collector-docker` — não dá pra
+       depender do binário `watch` existir, porque isso roda no **host**
+       do operador, não dentro do container Linux, e macOS não traz
+       `watch` por padrão). Cada frame mostra:
+       - o banner do `collector` (`banner()`, já reaproveitável no host
+         sem precisar da imagem — mesmo mecanismo do fix do `--help`
+         sem imagem já implementado nesta sessão);
+       - "Em execução (X/`collector_domainlist_max_parallel`):" — lista
+         os domínios rodando agora;
+       - "Na fila (Y):" — os que ainda não começaram por falta de vaga
+         (se a lista for grande, mostrar só os primeiros N e "... e mais
+         M");
+       - "Concluídos: X sucesso, Y falha, Z pulado (de TOTAL)";
+       - uma linha fixa de dica: *"Acompanhar um alvo específico:
+         `docker logs -f collector-dl-<domínio-com-hífen>`"* — não
+         precisa de arquivo de log próprio por domínio, o container já
+         dá isso de graça via `docker logs`, desde que o container não
+         seja removido antes da hora (reforça o ponto do item 2 acima,
+         sem `--rm` imediato).
+    4. O resumo final (successful/failed/skipped, hoje em
+       `collector:651-659`) migra pra dentro de `collector-docker`, e é
+       o que fica na tela quando a fila e a lista de "em execução"
+       zeram. O `-dl` interno de `collector` continua existindo só como
+       fallback de quem exec'a manualmente dentro de um container —
+       deixa de ser o caminho principal.
   - **Custo que essa abordagem tem e a por-subshell não tinha:**
     `collector-docker` hoje é deliberadamente "burro" (só monta mounts/
     portas e repassa `"$@"` — toda validação de flag vive em
