@@ -349,7 +349,7 @@ webapp_risky_content_scan(){
   onde no pipeline existente plugar o grep sem duplicar requests HTTP que
   já foram feitas.
 
-#### 0.5.4. Dashboard: achados de regex aparecem como sua própria categoria
+#### 0.5.4. ~~Dashboard: achados de regex aparecem como sua própria categoria~~ **done — `scan_js_secrets()` (`scans/js_scans.sh`) roteia cada hit por ARQUIVO-FONTE (não índice de array, não heurística de label — `basename` contra `secrets.txt`/`secrets-imported.txt`/`pii.txt`, com fallback seguro pro curado se algo não reconhecido entrar no array depois) em 3 saídas: `webapp_js_secrets.txt` (curado, nome inalterado), `webapp_js_secrets_imported.txt` (novo), `webapp_pii.txt` (novo). Pós-processamento de `jwt_analyze()`/`keyhack_validate()` agora itera as 3 saídas (não só a curada), já que um label JWT/key-leak pode aparecer no ruleset importado também. `risky_content` já tinha entrada própria desde 0.5.3 (correção ao texto original do item, que sugeria recriá-la) — não tocado. Testado funcionalmente (não só sintaxe): mesma string literal gerou hits em `secrets.txt` E `secrets-imported.txt` simultaneamente, cada um caindo no arquivo certo; idempotência confirmada em 2 execuções. `ARTIFACT_KINDS` (`app.py`/`collector-mcp.py`) e `functions/llm_prompt.sh` sincronizados com os 2 arquivos novos.**
 
 Depois de 0.5.1-0.5.3, `webapp_js_secrets`/`webapp_js_params` (já existem
 como `ARTIFACT_KINDS` no `app.py`) crescem de volume real pela primeira vez

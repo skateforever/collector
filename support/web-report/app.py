@@ -184,7 +184,9 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "vhosts_strong":               {"file": "etc_hosts_file.txt",               "label": "vhosts (/etc/hosts)",       "hint": "host"},
     # Recon
     "emails":                      {"file": "email_recon.txt",                  "label": "Emails",                    "hint": "host"},
-    "js_secrets":                  {"file": "webapp_js_secrets.txt",            "label": "JS secrets",                "hint": "comment"},
+    "js_secrets":                  {"file": "webapp_js_secrets.txt",            "label": "JS secrets (curated)",      "hint": "comment"},
+    "js_secrets_imported":         {"file": "webapp_js_secrets_imported.txt",   "label": "JS secrets (imported)",     "hint": "comment"},
+    "pii":                         {"file": "webapp_pii.txt",                   "label": "PII found in JS/pages",     "hint": "comment"},
     "js_params":                   {"file": "webapp_js_params.txt",             "label": "JS params (DOM sinks)",     "hint": "comment"},
     "risky_content":               {"file": "webapp_risky_content.txt",         "label": "Risky response content",   "hint": "comment"},
     "reflection":                  {"file": "webapp_reflection_candidates.txt", "label": "Reflected parameter candidates", "hint": "url"},
@@ -388,6 +390,45 @@ def parse_s3_bucket_scan(path: Path) -> list[dict]:
                 "severity": "high" if status == "public-read" else "info",
                 "url": f"{bucket}.s3.amazonaws.com",
                 "extras": status,
+                "raw": line,
+            })
+    return out
+
+
+# mcp_exposure_findings.txt (mcp_exposure_scan(), item 1.1's deferred
+# MCP-exposure extension) is TAB-separated: url  finding, where finding
+# is one of two distinct checks with two distinct severities —
+# jsonrpc-handshake-confirmed (a live, functioning MCP endpoint an
+# attacker could actually enumerate tools/resources against — same
+# weight as graphql-introspection-enabled) vs. well-known-doc-exposed
+# (the static discovery document alone being public, which reveals the
+# server's existence/config but doesn't yet prove unauthenticated
+# functional access — real recon value, weaker signal).
+def parse_mcp_exposure(path: Path) -> list[dict]:
+    """Parse mcp_exposure_findings.txt into the same finding-dict shape
+    parse_nuclei()/parse_takeover()/parse_saas_misconfig()/
+    parse_graphql_introspection()/parse_s3_bucket_scan() produce, so it
+    merges into the same findings list with zero template changes."""
+    out: list[dict] = []
+    if not path.is_file():
+        return out
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 2:
+                out.append({"template": "mcp-exposure-unknown", "proto": "http", "severity": "unknown", "url": line, "extras": "", "raw": line})
+                continue
+            url, finding = parts
+            handshake = finding == "jsonrpc-handshake-confirmed"
+            out.append({
+                "template": "mcp-jsonrpc-handshake-confirmed" if handshake else "mcp-well-known-doc-exposed",
+                "proto": "http",
+                "severity": "high" if handshake else "medium",
+                "url": url,
+                "extras": finding,
                 "raw": line,
             })
     return out
@@ -672,6 +713,11 @@ def findings(domain: str, run_id: str):
     s3_bucket_path = safe_report_path(run["report_dir"], "s3_buckets_found.txt")
     for f in parse_s3_bucket_scan(s3_bucket_path):
         f["source"] = "s3_buckets_found.txt"
+        findings_all.append(f)
+
+    mcp_exposure_path = safe_report_path(run["report_dir"], "mcp_exposure_findings.txt")
+    for f in parse_mcp_exposure(mcp_exposure_path):
+        f["source"] = "mcp_exposure_findings.txt"
         findings_all.append(f)
 
     # Severity filter — accept ?severity=critical&severity=high...
@@ -1068,6 +1114,11 @@ def _collect_findings_for_run(run) -> list[dict]:
     s3_bucket_path = safe_report_path(run["report_dir"], "s3_buckets_found.txt")
     for f in parse_s3_bucket_scan(s3_bucket_path):
         f["source"] = "s3_buckets_found.txt"
+        findings_all.append(f)
+
+    mcp_exposure_path = safe_report_path(run["report_dir"], "mcp_exposure_findings.txt")
+    for f in parse_mcp_exposure(mcp_exposure_path):
+        f["source"] = "mcp_exposure_findings.txt"
         findings_all.append(f)
 
     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4, "unknown": 5}
