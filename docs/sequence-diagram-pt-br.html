@@ -668,7 +668,7 @@ svg .band{opacity:0.5;}
       <line class="ctrl" x1="420" y1="383" x2="440" y2="383" marker-end="url(#adlc)"/>
       <text class="lbl" x="430" y="375" text-anchor="middle" font-size="9">depois</text>
     </svg>
-    <p class="cap">Loop de orquestração do domain-list — cada container <code>collector-dl-&lt;domínio&gt;</code> é um processo <code>collector -d &lt;domínio&gt;</code> completo e independente (seu próprio PID 1), adquirindo exatamente o mesmo <code>flock</code> por-domínio que qualquer execução <code>-d</code> adquiriria; o <code>collector-docker</code> nunca transmite o log de um container, apenas sonda <code>docker ps</code>/<code>docker inspect</code> porque <code>docker run -d</code> desanexa na hora e não sobra nenhum PID no host para observar. A limpeza (<code>docker rm</code>) só acontece enquanto este próprio loop está vivo — o <code>--shutdown</code> é quem limpa o que um Ctrl-C deixou para trás.</p>
+    <p class="cap">Figura 6 — Loop de orquestração do domain-list. Cada container <code>collector-dl-&lt;domínio&gt;</code> é um processo <code>collector -d &lt;domínio&gt;</code> completo e independente (seu próprio PID 1), adquirindo exatamente o mesmo <code>flock</code> por-domínio que qualquer execução <code>-d</code> adquiriria; o <code>collector-docker</code> nunca transmite o log de um container, apenas sonda <code>docker ps</code>/<code>docker inspect</code> porque <code>docker run -d</code> desanexa na hora e não sobra nenhum PID no host para observar. A limpeza (<code>docker rm</code>) só acontece enquanto este próprio loop está vivo — o <code>--shutdown</code> é quem limpa o que um Ctrl-C deixou para trás.</p>
   </div>
 
   <h2 id="s8"><span class="num">08</span>Layout de saída</h2>
@@ -755,7 +755,7 @@ svg .band{opacity:0.5;}
       <rect class="box" x="802" y="114" width="216" height="44" rx="7"/><text class="boxtitle" x="910" y="134" text-anchor="middle" font-size="10">check_binaries.sh</text><text class="boxsub" x="910" y="148" text-anchor="middle" font-size="9">só se precisar de binário novo</text>
       <line class="ctrl" x1="910" y1="100" x2="910" y2="114" marker-end="url(#a6c)"/>
     </svg>
-    <p class="cap">Figura 6 — cada cadeia é independente; nada descobre automaticamente um arquivo novo. Um script jogado em <code>sources/</code> ou <code>scans/</code> sem sua entrada no array existe no disco e nunca executa.</p>
+    <p class="cap">Figura 7 — cada cadeia é independente; nada descobre automaticamente um arquivo novo. Um script jogado em <code>sources/</code> ou <code>scans/</code> sem sua entrada no array existe no disco e nunca executa.</p>
   </div>
 
   <table class="ref">
@@ -833,7 +833,7 @@ svg .band{opacity:0.5;}
       <path class="data" d="M486,196 L486,230" marker-end="url(#a7c)"/>
       <text class="lbl" x="494" y="216" font-size="9.5">probe HTTP(S) de webapp_alive()</text>
     </svg>
-    <p class="cap">Figura 7 — qualquer fonte nova só precisa depositar hostnames em <code>domains_found.tmp</code> via um bloco em <code>joining_subdomains()</code>; resolução, classificação e probe de webapp acontecem de forma genérica a jusante, sem nenhuma consciência de qual fonte contribuiu com qual hostname.</p>
+    <p class="cap">Figura 8 — qualquer fonte nova só precisa depositar hostnames em <code>domains_found.tmp</code> via um bloco em <code>joining_subdomains()</code>; resolução, classificação e probe de webapp acontecem de forma genérica a jusante, sem nenhuma consciência de qual fonte contribuiu com qual hostname.</p>
   </div>
 
   <h3>10.5 A linha do banco de resultados</h3>
@@ -935,7 +935,7 @@ svg .band{opacity:0.5;}
       <line class="data" x1="500" y1="288" x2="560" y2="288" marker-end="url(#a8d)"/>
       <text class="lbl" x="505" y="280">anexa, sort -u</text>
     </svg>
-    <p class="cap">Figura 8 — <code>joining_subdomains()</code> roda uma vez por recon, depois que <em>toda</em> fonte terminou, então o arquivo cru da sua fonte só precisa existir até então; nada a chama por fonte.</p>
+    <p class="cap">Figura 9 — <code>joining_subdomains()</code> roda uma vez por recon, depois que <em>toda</em> fonte terminou, então o arquivo cru da sua fonte só precisa existir até então; nada a chama por fonte.</p>
   </div>
 
   <h2 id="s12"><span class="num">12</span>Integrando um scanner (scans/*.sh)</h2>
@@ -994,7 +994,7 @@ svg .band{opacity:0.5;}
       <path class="data" d="M500,110 L560,288" marker-end="url(#a9d)"/>
       <text class="lbl" x="520" y="200">grava &lt;name&gt;_scan.result</text>
     </svg>
-    <p class="cap">Figura 9 — a saída de um scanner é só um arquivo em disco até ser conectada aos caminhos de exposição do §13; nada aqui a torna visível no dashboard automaticamente.</p>
+    <p class="cap">Figura 10 — a saída de um scanner é só um arquivo em disco até ser conectada aos caminhos de exposição do §13; nada aqui a torna visível no dashboard automaticamente.</p>
   </div>
 
   <h2 id="s13"><span class="num">13</span>Expondo um novo artefato no dashboard/MCP</h2>
@@ -1031,7 +1031,7 @@ svg .band{opacity:0.5;}
       <line class="ctrl" x1="520" y1="165" x2="620" y2="165" marker-end="url(#a10c)"/>
       <text class="lbl" x="526" y="157">get_artifact() → JSON</text>
     </svg>
-    <p class="cap">Figura 10 — não adicione uma rota genérica "sirva qualquer arquivo" (a whitelist é deliberada), e não assuma que adicionar a entrada em só um arquivo basta: não há import compartilhado entre <code>app.py</code> e <code>collector-mcp.py</code>, então a duplicação é permanente, não um TODO.</p>
+    <p class="cap">Figura 11 — não adicione uma rota genérica "sirva qualquer arquivo" (a whitelist é deliberada), e não assuma que adicionar a entrada em só um arquivo basta: não há import compartilhado entre <code>app.py</code> e <code>collector-mcp.py</code>, então a duplicação é permanente, não um TODO.</p>
   </div>
 
   <h2 id="s14"><span class="num">14</span>Adicionando uma seção de config ou segredo</h2>
@@ -1064,7 +1064,7 @@ svg .band{opacity:0.5;}
       <line class="ctrl" x1="220" y1="168" x2="280" y2="210" marker-end="url(#a11c)"/>
       <text class="lbl" x="226" y="236" font-size="10.5">mesma lógica presente/fallback</text>
     </svg>
-    <p class="cap">Figura 11 — <code>operation.conf</code>/<code>functions.conf</code> são requisitos obrigatórios; <code>apis-*.conf</code> caem para templates <code>.example</code> em branco, então o recon ainda executa sem nenhuma API OSINT configurada, só sem o enriquecimento daquela fonte.</p>
+    <p class="cap">Figura 12 — <code>operation.conf</code>/<code>functions.conf</code> são requisitos obrigatórios; <code>apis-*.conf</code> caem para templates <code>.example</code> em branco, então o recon ainda executa sem nenhuma API OSINT configurada, só sem o enriquecimento daquela fonte.</p>
   </div>
 
   <h2 id="s15"><span class="num">15</span>Fluxo completo combinado — uma nova ferramenta do source ao dashboard</h2>
@@ -1175,7 +1175,7 @@ svg .band{opacity:0.5;}
       <line class="ctrl" x1="890" y1="872" x2="1050" y2="872" marker-end="url(#a12c)"/>
       <text class="lbl" x="970" y="865" text-anchor="middle" font-size="10.5">findings em JSON (lookup espelhado)</text>
     </svg>
-    <p class="cap">Figura 12 — o loop completo. Nada aqui é implícito ou auto-descoberto: cada seta corresponde a um dos passos de registro em §11–§14, e pular qualquer um deles (o membro de array, o bloco de parser, o espelho de whitelist) deixa aquele pedaço da cadeia visivelmente quebrado — a chamada de API roda mas nada a jusante a vê, ou o scanner roda mas nenhuma rota de dashboard serve sua saída — em vez de falhar ruidosamente.</p>
+    <p class="cap">Figura 13 — o loop completo. Nada aqui é implícito ou auto-descoberto: cada seta corresponde a um dos passos de registro em §11–§14, e pular qualquer um deles (o membro de array, o bloco de parser, o espelho de whitelist) deixa aquele pedaço da cadeia visivelmente quebrado — a chamada de API roda mas nada a jusante a vê, ou o scanner roda mas nenhuma rota de dashboard serve sua saída — em vez de falhar ruidosamente.</p>
   </div>
 
   <footer>

@@ -668,7 +668,7 @@ svg .band{opacity:0.5;}
       <line class="ctrl" x1="420" y1="383" x2="440" y2="383" marker-end="url(#adlc)"/>
       <text class="lbl" x="430" y="375" text-anchor="middle" font-size="9">later</text>
     </svg>
-    <p class="cap">Domain-list orchestration loop — each <code>collector-dl-&lt;domain&gt;</code> container is a full, independent <code>collector -d &lt;domain&gt;</code> process (its own PID 1) acquiring the exact same per-domain <code>flock</code> any <code>-d</code> run would; <code>collector-docker</code> never streams a container's logs, only polls <code>docker ps</code>/<code>docker inspect</code> because <code>docker run -d</code> detaches immediately and there's no host-side PID left to watch. The reap (<code>docker rm</code>) only runs while this loop itself is alive — <code>--shutdown</code> is what cleans up anything a Ctrl-C left behind.</p>
+    <p class="cap">Figure 6 — Domain-list orchestration loop. Each <code>collector-dl-&lt;domain&gt;</code> container is a full, independent <code>collector -d &lt;domain&gt;</code> process (its own PID 1) acquiring the exact same per-domain <code>flock</code> any <code>-d</code> run would; <code>collector-docker</code> never streams a container's logs, only polls <code>docker ps</code>/<code>docker inspect</code> because <code>docker run -d</code> detaches immediately and there's no host-side PID left to watch. The reap (<code>docker rm</code>) only runs while this loop itself is alive — <code>--shutdown</code> is what cleans up anything a Ctrl-C left behind.</p>
   </div>
 
   <h2 id="s8"><span class="num">08</span>Output layout</h2>
@@ -755,7 +755,7 @@ svg .band{opacity:0.5;}
       <rect class="box" x="802" y="114" width="216" height="44" rx="7"/><text class="boxtitle" x="910" y="134" text-anchor="middle" font-size="10">check_binaries.sh</text><text class="boxsub" x="910" y="148" text-anchor="middle" font-size="9">only if a new binary is needed</text>
       <line class="ctrl" x1="910" y1="100" x2="910" y2="114" marker-end="url(#a6c)"/>
     </svg>
-    <p class="cap">Figure 6 — each chain is independent; nothing auto-discovers a new file. A script dropped into <code>sources/</code> or <code>scans/</code> without its array entry exists on disk and never runs.</p>
+    <p class="cap">Figure 7 — each chain is independent; nothing auto-discovers a new file. A script dropped into <code>sources/</code> or <code>scans/</code> without its array entry exists on disk and never runs.</p>
   </div>
 
   <table class="ref">
@@ -833,7 +833,7 @@ svg .band{opacity:0.5;}
       <path class="data" d="M486,196 L486,230" marker-end="url(#a7c)"/>
       <text class="lbl" x="494" y="216" font-size="9.5">webapp_alive() HTTP(S) probe</text>
     </svg>
-    <p class="cap">Figure 7 — any new source only has to land hostnames in <code>domains_found.tmp</code> via a <code>joining_subdomains()</code> block; resolution, classification and webapp probing happen generically downstream, with zero awareness of which source contributed which hostname.</p>
+    <p class="cap">Figure 8 — any new source only has to land hostnames in <code>domains_found.tmp</code> via a <code>joining_subdomains()</code> block; resolution, classification and webapp probing happen generically downstream, with zero awareness of which source contributed which hostname.</p>
   </div>
 
   <h3>10.5 The results database row</h3>
@@ -935,7 +935,7 @@ svg .band{opacity:0.5;}
       <line class="data" x1="500" y1="288" x2="560" y2="288" marker-end="url(#a8d)"/>
       <text class="lbl" x="505" y="280">append, sort -u</text>
     </svg>
-    <p class="cap">Figure 8 — <code>joining_subdomains()</code> runs once per recon, after <em>every</em> source has finished, so your source's raw file just needs to exist by then; nothing calls it per-source.</p>
+    <p class="cap">Figure 9 — <code>joining_subdomains()</code> runs once per recon, after <em>every</em> source has finished, so your source's raw file just needs to exist by then; nothing calls it per-source.</p>
   </div>
 
   <h2 id="s12"><span class="num">12</span>Integrating a scanner (scans/*.sh)</h2>
@@ -994,7 +994,7 @@ svg .band{opacity:0.5;}
       <path class="data" d="M500,110 L560,288" marker-end="url(#a9d)"/>
       <text class="lbl" x="520" y="200">writes &lt;name&gt;_scan.result</text>
     </svg>
-    <p class="cap">Figure 9 — a scanner's output is just a file on disk until it's wired into §13's exposure paths; nothing here makes it visible on the dashboard automatically.</p>
+    <p class="cap">Figure 10 — a scanner's output is just a file on disk until it's wired into §13's exposure paths; nothing here makes it visible on the dashboard automatically.</p>
   </div>
 
   <h2 id="s13"><span class="num">13</span>Exposing a new artifact in the dashboard/MCP</h2>
@@ -1031,7 +1031,7 @@ svg .band{opacity:0.5;}
       <line class="ctrl" x1="520" y1="165" x2="620" y2="165" marker-end="url(#a10c)"/>
       <text class="lbl" x="526" y="157">get_artifact() → JSON</text>
     </svg>
-    <p class="cap">Figure 10 — don't add a generic "serve any file" route (the whitelist is deliberate), and don't assume adding the entry to only one file is enough: there's no shared import between <code>app.py</code> and <code>collector-mcp.py</code>, so the duplication is permanent, not a TODO.</p>
+    <p class="cap">Figure 11 — don't add a generic "serve any file" route (the whitelist is deliberate), and don't assume adding the entry to only one file is enough: there's no shared import between <code>app.py</code> and <code>collector-mcp.py</code>, so the duplication is permanent, not a TODO.</p>
   </div>
 
   <h2 id="s14"><span class="num">14</span>Adding a config section or secret</h2>
@@ -1064,7 +1064,7 @@ svg .band{opacity:0.5;}
       <line class="ctrl" x1="220" y1="168" x2="280" y2="210" marker-end="url(#a11c)"/>
       <text class="lbl" x="226" y="236" font-size="10.5">same present/fallback logic</text>
     </svg>
-    <p class="cap">Figure 11 — <code>operation.conf</code>/<code>functions.conf</code> are hard requirements; <code>apis-*.conf</code> fall back to blank <code>.example</code> templates, so recon still runs without any OSINT API configured, just without that source's enrichment.</p>
+    <p class="cap">Figure 12 — <code>operation.conf</code>/<code>functions.conf</code> are hard requirements; <code>apis-*.conf</code> fall back to blank <code>.example</code> templates, so recon still runs without any OSINT API configured, just without that source's enrichment.</p>
   </div>
 
   <h2 id="s15"><span class="num">15</span>Full combined flow — a new tool from source to dashboard</h2>
@@ -1175,7 +1175,7 @@ svg .band{opacity:0.5;}
       <line class="ctrl" x1="890" y1="872" x2="1050" y2="872" marker-end="url(#a12c)"/>
       <text class="lbl" x="970" y="865" text-anchor="middle" font-size="10.5">JSON findings (mirrored lookup)</text>
     </svg>
-    <p class="cap">Figure 12 — the complete loop. Nothing here is implicit or auto-discovered: every arrow corresponds to one of the registration steps in §11–§14, and skipping any single one (the array membership, the parser block, the whitelist mirror) leaves that piece of the chain visibly broken — the API call runs but nothing downstream sees it, or the scanner runs but no dashboard route serves its output — rather than failing loudly.</p>
+    <p class="cap">Figure 13 — the complete loop. Nothing here is implicit or auto-discovered: every arrow corresponds to one of the registration steps in §11–§14, and skipping any single one (the array membership, the parser block, the whitelist mirror) leaves that piece of the chain visibly broken — the API call runs but nothing downstream sees it, or the scanner runs but no dashboard route serves its output — rather than failing loudly.</p>
   </div>
 
   <footer>
