@@ -146,6 +146,30 @@ _ingest_graphql_introspection_line(){
     _findings_insert "${db}" "${f_domain}" "${f_run_id}" "${f_source}" "${template}" "${severity}" "${url}" "${line}"
 }
 
+# mcp_exposure_findings.txt: TAB "url finding", finding is
+# jsonrpc-handshake-confirmed (live MCP endpoint, high) or
+# well-known-doc-exposed (static discovery doc only, medium) — mirrors
+# app.py's parse_mcp_exposure() template/severity mapping exactly, same
+# bash-mirrors-Python duplication already accepted for every other
+# finding source in this function (item 2.1's own stated tradeoff).
+_ingest_mcp_exposure_line(){
+    local db="$1" f_domain="$2" f_run_id="$3" f_source="$4" line="$5"
+    local url finding template severity
+    IFS=$'\t' read -r url finding <<< "${line}"
+    if [[ -z "${finding}" ]]; then
+        template="mcp-exposure-unknown"
+        severity="unknown"
+        url="${line}"
+    elif [[ "${finding}" == "jsonrpc-handshake-confirmed" ]]; then
+        template="mcp-jsonrpc-handshake-confirmed"
+        severity="high"
+    else
+        template="mcp-well-known-doc-exposed"
+        severity="medium"
+    fi
+    _findings_insert "${db}" "${f_domain}" "${f_run_id}" "${f_source}" "${template}" "${severity}" "${url}" "${line}"
+}
+
 # s3_buckets_found.txt: TAB "bucket status" — status is public-read or
 # exists-private (a 404 is never written to this file, so every row is
 # already a finding); public-read is the severity-bearing case.
@@ -217,6 +241,15 @@ ingest_findings(){
         while IFS= read -r line; do
             [[ -z "${line}" ]] && continue
             _ingest_graphql_introspection_line "${db}" "${f_domain}" "${f_run_id}" "${source}" "${line}"
+        done < "${report_dir}/${source}"
+    fi
+
+    source="mcp_exposure_findings.txt"
+    if [[ -s "${report_dir}/${source}" ]]; then
+        sqlite3 "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
+        while IFS= read -r line; do
+            [[ -z "${line}" ]] && continue
+            _ingest_mcp_exposure_line "${db}" "${f_domain}" "${f_run_id}" "${source}" "${line}"
         done < "${report_dir}/${source}"
     fi
 

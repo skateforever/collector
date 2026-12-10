@@ -101,6 +101,8 @@ build_llm_prompt(){
         "robots_urls.txt"
         "sitemap_urls.txt"
         "webapp_js_secrets.txt"
+        "webapp_js_secrets_imported.txt"
+        "webapp_pii.txt"
         "webapp_js_params.txt"
         "webapp_params.txt"
         "webapp_reflection_candidates.txt"

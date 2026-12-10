@@ -364,98 +364,126 @@ scan_js_api(){
     fi
 }
 
-# Scan downloaded JavaScript files for likely API keys, tokens, secrets and
-# other credentials. Designed to run after crawler_js, so the input is already
-# scoped to the target's own code (the crawler filters by domain before
-# downloading). Each hit is written as one line:
+# Scan downloaded JavaScript files for likely API keys, tokens, secrets,
+# credentials and PII. Designed to run after crawler_js, so the input is
+# already scoped to the target's own code (the crawler filters by domain
+# before downloading). Each hit is written as one line:
 #
 #     <label>:<file>:<line>:<match>
 #
+# collector_secrets_patterns (conf.d/operation.conf) is an array of 3
+# pattern files, each a different source/confidence tier — item 0.5.4
+# splits the single combined output this used to produce into 3 separate
+# files, one per tier, instead of concatenating every pattern file into
+# one grep pass and losing which source a hit came from:
+#   secrets.txt           -> curated_out   (hand-picked, high confidence)
+#   secrets-imported.txt  -> imported_out  (bulk gitleaks import, 0.5.1)
+#   pii.txt                -> pii_out       (personal data, 0.5.2)
+# Matched by basename rather than array position, so reordering
+# collector_secrets_patterns doesn't silently misroute a tier. Any
+# OTHER file someone adds to the array later falls back to curated_out
+# — the safest default, matching this function's pre-0.5.4 behavior.
+#
 # Args:
 #   $1 - directory to scan recursively (default: ${webapp_js_dir})
-#   $2 - output file              (default: ${report_dir}/webapp_js_secrets.txt)
+#   $2 - output file for the CURATED tier only (default: ${report_dir}/webapp_js_secrets.txt)
+#        (the imported/PII tiers always write to their own fixed paths below —
+#        nothing calls this function with a custom name for those today)
 scan_js_secrets(){
     local scan_dir="${1:-${webapp_js_dir}}"
-    local out_file="${2:-${report_dir}/webapp_js_secrets.txt}"
-    # collector_secrets_patterns is an array (secrets.txt + secrets-imported.txt
-    # + pii.txt — see conf.d/operation.conf) since 0.5.1/0.5.2: concatenate
-    # every existing file in it before the read loop below, instead of
-    # treating it as one path. A missing file in the array (e.g.
-    # secrets-imported.txt before import_secret_rules.py has ever been run)
-    # is skipped, not fatal — only an empty concatenation is.
-    local patterns_file f
-    patterns_file="$(mktemp -t collector_secrets_patterns.XXXXXX)"
-    for f in "${collector_secrets_patterns[@]}"; do
-        [[ -s "${f}" ]] && cat "${f}" >> "${patterns_file}"
-    done
-    local label regex hits line total
+    local curated_out="${2:-${report_dir}/webapp_js_secrets.txt}"
+    local imported_out="${report_dir}/webapp_js_secrets_imported.txt"
+    local pii_out="${report_dir}/webapp_pii.txt"
+    local f out_file label regex hits line
+    local total=0 total_curated=0 total_imported=0 total_pii=0
     local channel="${notify_high_channel:-${notify_recon_channel}}"
+    local any_pattern_file=0
 
-    [[ ! -d "${scan_dir}" ]] && { rm -f "${patterns_file}"; return 0; }
-    if [[ ! -s "${patterns_file}" ]]; then
+    [[ ! -d "${scan_dir}" ]] && return 0
+
+    for f in "${curated_out}" "${imported_out}" "${pii_out}"; do
+        : > "${f}"
+        {
+            echo "# JS secret-scan report for ${domain}"
+            echo "# scan_dir: ${scan_dir}"
+            echo "# date: $(date +"%Y-%m-%d %H:%M:%S")"
+            echo "# format: <label>:<file>:<line>:<match>"
+            echo
+        } >> "${f}"
+    done
+
+    for f in "${collector_secrets_patterns[@]}"; do
+        [[ -s "${f}" ]] || continue
+        any_pattern_file=1
+        case "$(basename "${f}")" in
+            secrets-imported.txt) out_file="${imported_out}" ;;
+            pii.txt)               out_file="${pii_out}" ;;
+            *)                      out_file="${curated_out}" ;;  # secrets.txt and any unrecognized addition
+        esac
+
+        while IFS='|' read -r label regex; do
+            # Skip blanks and comments. Require both fields.
+            [[ -z "${label}" || "${label}" =~ ^[[:space:]]*# || -z "${regex}" ]] && continue
+            # --exclude *.beautify.js: that copy is deobfuscate_js_files' input,
+            # not its output — scanning it too would double-count every hit
+            # that survived (or never needed) deobfuscation.
+            hits="$(grep -rEHnIoi --include='*.js' --exclude='*.beautify.js' "${regex}" "${scan_dir}" 2>/dev/null)"
+            [[ -z "${hits}" ]] && continue
+            while IFS= read -r line; do
+                printf '%s:%s\n' "${label}" "${line}" >> "${out_file}"
+                total=$((total+1))
+                case "${out_file}" in
+                    "${imported_out}") total_imported=$((total_imported+1)) ;;
+                    "${pii_out}")       total_pii=$((total_pii+1)) ;;
+                    *)                  total_curated=$((total_curated+1)) ;;
+                esac
+            done <<< "${hits}"
+        done < "${f}"
+    done
+
+    if [[ "${any_pattern_file}" -eq 0 ]]; then
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} JS secrets: no pattern file found in collector_secrets_patterns (${collector_secrets_patterns[*]})"
         log_source_error "scan_js_secrets" "no pattern file found in collector_secrets_patterns (${collector_secrets_patterns[*]})"
-        rm -f "${patterns_file}"
         return 1
     fi
 
-    : > "${out_file}"
-    {
-        echo "# JS secret-scan report for ${domain}"
-        echo "# scan_dir: ${scan_dir}"
-        echo "# patterns: ${collector_secrets_patterns[*]}"
-        echo "# date: $(date +"%Y-%m-%d %H:%M:%S")"
-        echo "# format: <label>:<file>:<line>:<match>"
-        echo
-    } >> "${out_file}"
-
-    total=0
-    while IFS='|' read -r label regex; do
-        # Skip blanks and comments. Require both fields.
-        [[ -z "${label}" || "${label}" =~ ^[[:space:]]*# || -z "${regex}" ]] && continue
-        # --exclude *.beautify.js: that copy is deobfuscate_js_files' input,
-        # not its output — scanning it too would double-count every hit
-        # that survived (or never needed) deobfuscation.
-        hits="$(grep -rEHnIoi --include='*.js' --exclude='*.beautify.js' "${regex}" "${scan_dir}" 2>/dev/null)"
-        [[ -z "${hits}" ]] && continue
-        while IFS= read -r line; do
-            printf '%s:%s\n' "${label}" "${line}" >> "${out_file}"
-            total=$((total+1))
-        done <<< "${hits}"
-    done < "${patterns_file}"
-    rm -f "${patterns_file}"
-
-    # Post-process matches already found above: jwt_analyze (0.5.5) picks
+    # Post-process every hit across all 3 tiers: jwt_analyze (0.5.5) picks
     # up every JWT-labeled hit, keyhack_validate (0.5.6) checks every hit
     # whose label has a template registered — both are no-ops on a label
-    # they don't recognize/apply to, so this single pass over out_file's
-    # own lines is enough, no second grep over the JS corpus.
+    # they don't recognize/apply to, so running this over the imported/PII
+    # tiers too is harmless (a JWT or leaked-key label landing in the bulk
+    # import or, implausibly, in pii.txt still deserves the same follow-up
+    # as one found in the curated set) — no second grep over the JS corpus
+    # either way, just reading the 3 output files' own lines.
     if [[ "${total}" -gt 0 ]]; then
         local secret_line secret_label secret_rest secret_file secret_lineno secret_match
-        while IFS= read -r secret_line; do
-            [[ -z "${secret_line}" || "${secret_line}" =~ ^[[:space:]]*# ]] && continue
-            secret_label="${secret_line%%:*}"
-            secret_rest="${secret_line#*:}"
-            secret_file="${secret_rest%%:*}"
-            secret_rest="${secret_rest#*:}"
-            secret_lineno="${secret_rest%%:*}"
-            secret_match="${secret_rest#*:}"
-            [[ -z "${secret_match}" ]] && continue
+        for f in "${curated_out}" "${imported_out}" "${pii_out}"; do
+            [[ -s "${f}" ]] || continue
+            while IFS= read -r secret_line; do
+                [[ -z "${secret_line}" || "${secret_line}" =~ ^[[:space:]]*# ]] && continue
+                secret_label="${secret_line%%:*}"
+                secret_rest="${secret_line#*:}"
+                secret_file="${secret_rest%%:*}"
+                secret_rest="${secret_rest#*:}"
+                secret_lineno="${secret_rest%%:*}"
+                secret_match="${secret_rest#*:}"
+                [[ -z "${secret_match}" ]] && continue
 
-            if [[ "${secret_label}" == "JWT" ]]; then
-                jwt_analyze "${secret_match}"
-            fi
-            keyhack_validate "${secret_label}" "${secret_match}"
-        done < "${out_file}"
+                if [[ "${secret_label}" == "JWT" ]]; then
+                    jwt_analyze "${secret_match}"
+                fi
+                keyhack_validate "${secret_label}" "${secret_match}"
+            done < "${f}"
+        done
     fi
 
     if [[ "${total}" -gt 0 ]]; then
-        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} JS secrets: ${total} candidate(s) flagged → ${out_file}"
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} JS secrets: ${total_curated} curated, ${total_imported} imported, ${total_pii} PII candidate(s) flagged."
         {
-            echo "JS secret candidates for ${domain}: ${total}"
-            echo "Report: ${out_file}"
+            echo "JS secret candidates for ${domain}: ${total_curated} curated / ${total_imported} imported / ${total_pii} PII"
+            echo "Reports: ${curated_out} / ${imported_out} / ${pii_out}"
             echo
-            grep -v '^#' "${out_file}" | grep -v '^$' | head -n 30
+            grep -h -v '^#' "${curated_out}" "${imported_out}" "${pii_out}" 2>/dev/null | grep -v '^$' | head -n 30
             [[ "${total}" -gt 30 ]] && echo "... ($((total - 30)) more)"
         } | notify "${notify_options[@]}" -id "${channel}" > /dev/null 2>&1
     fi

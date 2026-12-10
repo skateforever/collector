@@ -349,7 +349,7 @@ webapp_risky_content_scan(){
   onde no pipeline existente plugar o grep sem duplicar requests HTTP que
   já foram feitas.
 
-#### 0.5.4. Dashboard: achados de regex aparecem como sua própria categoria
+#### 0.5.4. ~~Dashboard: achados de regex aparecem como sua própria categoria~~ **done — `scan_js_secrets()` (`scans/js_scans.sh`) roteia cada hit por ARQUIVO-FONTE (não índice de array, não heurística de label — `basename` contra `secrets.txt`/`secrets-imported.txt`/`pii.txt`, com fallback seguro pro curado se algo não reconhecido entrar no array depois) em 3 saídas: `webapp_js_secrets.txt` (curado, nome inalterado), `webapp_js_secrets_imported.txt` (novo), `webapp_pii.txt` (novo). Pós-processamento de `jwt_analyze()`/`keyhack_validate()` agora itera as 3 saídas (não só a curada), já que um label JWT/key-leak pode aparecer no ruleset importado também. `risky_content` já tinha entrada própria desde 0.5.3 (correção ao texto original do item, que sugeria recriá-la) — não tocado. Testado funcionalmente (não só sintaxe): mesma string literal gerou hits em `secrets.txt` E `secrets-imported.txt` simultaneamente, cada um caindo no arquivo certo; idempotência confirmada em 2 execuções. `ARTIFACT_KINDS` (`app.py`/`collector-mcp.py`) e `functions/llm_prompt.sh` sincronizados com os 2 arquivos novos.**
 
 Depois de 0.5.1-0.5.3, `webapp_js_secrets`/`webapp_js_params` (já existem
 como `ARTIFACT_KINDS` no `app.py`) crescem de volume real pela primeira vez
@@ -426,7 +426,7 @@ template.
 
 ### Etapa 1 — reconhecimento web: lacunas pontuais e autocontidas
 
-#### 1.1. Exposição de artefatos sensíveis (Swagger/OpenAPI/GraphQL, `.git`, Docker)
+#### 1.1. ~~Exposição de artefatos sensíveis (Swagger/OpenAPI/GraphQL, `.git`, Docker)~~ **done**
 
 **Escopo original revisado:** a varredura direta por paths estáticos
 (`/swagger.json`, `/.env`, `/docker-compose.yml`, `/Dockerfile`,
@@ -456,12 +456,43 @@ via `parse_graphql_introspection()` (mesmo shape de `parse_nuclei()`/
 `parse_takeover()`/`parse_saas_misconfig()`, severidade fixa `high`),
 espelhada em `collector-mcp.py`.
 
-Extensão de servidores MCP (Model Context Protocol) expostos, mencionada
-na versão anterior deste item, **continua aberta** — não foi implementada
-nesta rodada. Diferente de GraphQL, que é uma categoria de exposição já
-conhecida e específica, MCP exposure é uma categoria de achado nova; juntar
-os dois no mesmo scanner pareceu escopo maior do que "introspection
-GraphQL" sozinho merece. Fica como follow-up a decidir separadamente.
+~~Extensão de servidores MCP (Model Context Protocol) expostos~~ **done —
+scanner próprio, `scans/mcp_exposure_scan.sh` (`mcp_exposure_scan()`), não
+uma segunda função em `graphql_introspection.sh` (protocolo/alvo de probe
+diferente — um dos dois checks abaixo nem é POST, então o nome do arquivo
+pararia de bater com o conteúdo). Dois checks, duas severidades: (1) POST
+de handshake JSON-RPC 2.0 `initialize` em `/mcp` — resposta contendo
+`"jsonrpc"` confirma endpoint vivo e funcional (mesmo princípio de
+confirmação por marcador do GraphQL), severidade `high`; (2) GET em
+`/.well-known/mcp.json` (documento de descoberta estático, não endpoint
+RPC — por isso GET+content-type em vez do POST+marcador do check 1) —
+200 com JSON revela existência/config sem provar acesso funcional
+autenticado, severidade `medium`. Saída: `mcp_exposure_findings.txt` (TAB:
+`url\tfinding`, `finding` ∈ {`jsonrpc-handshake-confirmed`,
+`well-known-doc-exposed`}). Sourced em `collector`, chamado em
+`domains_recon.sh` nos mesmos 2 gates do GraphQL. Mesclado via
+`parse_mcp_exposure()` (mesmo shape dos parsers já existentes) nas duas
+rotas que leem arquivo direto — `findings()` (per-run) e
+`_collect_findings_for_run()` (usado pelo export standalone, item 3.3) —
+espelhado em `collector-mcp.py`, incluindo a docstring de `get_findings()`.
+**Gap corrigido em follow-up imediato**: `/findings` cross-target
+(`findings_global()`, item 3.1) lê da tabela `findings` (item 2.1), não
+dos arquivos direto — o achado de MCP não tinha branch de ingestão em
+`ingest_findings()` (`functions/db_usage.sh`) quando essa entrega
+fechou. Adicionada `_ingest_mcp_exposure_line()` (mesmo shape de
+`_ingest_graphql_introspection_line()`, mesmo mapeamento
+template/severidade de `parse_mcp_exposure()`), testada ponta a ponta
+contra SQLite descartável com achado sintético de cada severidade —
+agora aparece em `/findings` e no exposure-score de `/assets` (item 4.3)
+também, não só nas duas rotas que já liam arquivo direto.
+
+Bug real corrigido no mesmo follow-up: `graphql_introspection_scan()`
+(acima) montava `url="${host}/graphql"` sem prefixo de esquema — como
+`domains_alive.txt` só tem hostname nu, isso caía no default `http://`
+do curl em vez de `https://`, inconsistente com toda outra função desta
+rodada (`webapp_exposure_scan`/`webapp_security_headers_scan`/etc. já
+prefixam `https://${host}` explicitamente). Trocado para
+`url="https://${host}/graphql"`.
 
 #### 1.2. ~~Backup file discovery com múltiplas estratégias de nome~~ **done — `support/runtime/scripts/gen_backup_names.py` (variações as-is/sem pontos/reverso × 6 sufixos × 6 extensões, 108 candidatos deduplicados, sem produto cartesiano maior) chamado por `webapp_enum()` a cada invocação, concatenado num array LOCAL (`enum_wordlists`) em vez do `webapp_wordlists` global — essa função roda várias vezes por recon (passes consolidated/robots/sitemap), então mutar o array global acumularia wordlists de runs anteriores a cada chamada. Caminho configurável via `collector_backup_name_generator` (`conf.d/operation.conf`).**
 
