@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manual de uso do collector</title>
+<meta name="description" content="Manual de uso do collector: arvore do repositorio, fluxo de execucao completo, cada artefato gerado e referencia de comandos por etapa.">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="page">
+
+<h1>Manual de utilização — collector</h1>
+
+<p class="lang-switch"><a href="collector_how_works_en-us.html">Read this in English</a></p>
+
+<nav class="crosslinks" aria-label="Links cruzados entre documentos">
+<a href="index.html">Índice</a>
+<a href="CONTRIBUTING-pt-br.html">Guia de colaboração</a>
+<a href="sequence-diagram-pt-br.html">Diagramas de sequência</a>
+<a href="TODO.md">Backlog</a>
+</nav>
+
+<h2>1. O que é o collector e qual o foco como ferramenta ofensiva</h2>
+
+<p>O <code>collector</code> é um script em Bash que automatiza a fase de reconhecimento (recon) e coleta de informações durante engajamentos de pentest e bug bounty. Ele roda <strong>exclusivamente dentro de um container Docker</strong>, o que isola dependências (Go, Python, Chromium, nmap, etc.) e garante que cada execução parta de um ambiente limpo e reprodutível.</p>
+
+<p>O foco ofensivo é encadear, em um único pipeline, as etapas que normalmente um atacante executa manualmente no início de um teste contra um perímetro externo:</p>
+
+<ul>
+<li>enumeração passiva e ativa de subdomínios em ~60 fontes OSINT (crt.sh, securitytrails, shodan, virustotal, alienvault, commoncrawl, dnsdumpster, rapiddns, hackertarget, whoisxmlapi, etc.);</li>
+<li>enriquecimento da infraestrutura do alvo (ASN, blocos IPv4/IPv6, registros DNS, transferência de zona);</li>
+<li>varredura de portas com nmap e Shodan;</li>
+<li>descoberta de serviços HTTP(S) vivos com <code>httpx</code> e descoberta de vhosts (cabeçalho <code>Host</code> arbitrário), duas flags independentes: <code>-vc|--vhost-check</code> (<code>vhost_check</code>, classificação STRONG/WEAK via curl+httpx) e <code>-vp|--vhost-probe</code> (<code>vhost_probe</code>, wordlist genérica com confirmação por reprodutibilidade, exige <code>-vpw|--vhost-probe-wordlist</code>) — use uma ou as duas; hits confirmados de qualquer uma injetam automaticamente em <code>/etc/hosts</code> do container;</li>
+<li>brute-force de diretórios e arquivos com <code>gobuster</code> + <code>dirsearch</code>, captura de <code>robots.txt</code>, <code>sitemap.xml</code>, screenshots com <code>aquatone</code>;</li>
+<li>crawling de JS com <code>katana</code> + <code>waybackurls</code>, desofuscação e formatação de cada bundle baixado, mineração de parâmetros, classificação por sinks (SQLi/XSS/SSRF/XXE/CMD), busca por segredos hardcoded (chaves de API, JWTs, tokens) e reconstrução estática da superfície de API da aplicação em spec OpenAPI 3.0 + collection do Postman;</li>
+<li>coleta de e-mails do alvo via Hunter.io, IntelX, Lampyre, Snov.io e crawl do consolidado;</li>
+<li>detecção de subdomain takeover (<code>takeover_scan</code> de <code>scans/takeover.sh</code>: roda em todo <code>--recon</code>, logo depois de <code>infra_data</code>; casamento de cadeia de CNAME contra fingerprints de provedores conhecidos via <code>subjack</code>/<code>subzy</code>/templates de takeover do nuclei, confiança em níveis STRONG/MEDIUM/WEAK, confirmação ativa pra S3/HTTP);</li>
+<li>scan de vulnerabilidades web com <code>nuclei</code>;</li>
+<li>diff por artefato entre runs (apenas deltas são empurrados para o canal de notificação);</li>
+<li>empacotamento de todos os artefatos em um único <code>llm-prompt.txt</code> pronto para análise por LLM;</li>
+<li>ingestão idempotente em SQLite e dashboard read-only em Flask + HTMX para consulta posterior.</li>
+</ul>
+
+
+<p>Em outras palavras: o <code>collector</code> é o estágio de <strong>descoberta de superfície de ataque</strong> automatizado, projetado para entregar ao operador uma base sólida e organizada antes da fase de exploração.</p>
+
+<h2>2. Estrutura em árvore do repositório</h2>
+
+<pre><code>collector/
+├── Dockerfile                          symlink → Dockerfile-debian (imagem padrão)
+├── Dockerfile-debian                   imagem oficial (python:3.12-slim + Go + Chromium)
+├── Dockerfile-archlinux                imagem alternativa baseada em Arch
+├── docker-compose.yaml                  serviço pronto: volumes já configurados,
+│                                        -p exige -P|--service-ports com `run` (nunca automático)
+├── README.md                           documentação completa
+│
+├── docs/                               documentação estendida (tudo exceto README.md)
+│   ├── TODO.md                         roadmap e backlog de melhorias, com notas de implementação por item
+│   ├── collector_how_works_en-us.md    espelho em inglês deste arquivo
+│   ├── collector_how_works_pt-br.md    este arquivo
+│   ├── SEQUENCE-DIAGRAM-en-us.md       arquitetura, diagramas de sequência &amp; guia de integração (Mermaid)
+│   ├── SEQUENCE-DIAGRAM-pt-br.md       este guia, em português
+│   ├── sequence-diagram-en-us.html     versão navegador do guia acima (SVG inline)
+│   └── sequence-diagram-pt-br.html     versão navegador, em português
+│
+├── collector                           script Bash principal (entrypoint do container)
+├── collector-docker                    wrapper de host: injeta -v sempre, -p só com --report-up,
+│                                        além dos subcomandos `-i|--image` (update/pull/build-only/create/rm)
+├── conf.d/                             configuração, dividida por assunto:
+│   ├── operation.conf                  funcionamento interno (cores, paths, DB, support/web-report)
+│   ├── functions.conf                  parâmetros por ferramenta (timeouts, threads, portas)
+│   ├── apis-recon.conf.example         chaves de API de recon de subdomínio (template, versionado)
+│   ├── apis-recon.conf                 idem, com chaves reais (gitignored)
+│   ├── apis-emails.conf.example        chaves de API de recon de e-mail (template, versionado)
+│   └── apis-emails.conf                idem, com chaves reais (gitignored)
+│
+├── functions/                          módulos Bash carregados pelo collector
+│   ├── utils.sh                        banner, reset_vars, redact_secrets
+│   ├── check_binaries.sh               valida se todas as binárias necessárias existem no PATH
+│   ├── check_execution.sh              valida flags + collector_acquire_lock (flock por target)
+│   ├── check_structure.sh              cria a estrutura de diretórios do run (recon_YYYYMMDD/…)
+│   ├── menu.sh                         parser de CLI e validação de domínios
+│   ├── usage.sh                        tela de help
+│   ├── message.sh                      mensagens start/finished/failed e integração com notify
+│   ├── domains_sources.sh              orquestra a invocação de todos os módulos em sources/
+│   ├── domains_recon.sh                pipeline principal para -d/-dl (recon + webapp + scan)
+│   ├── url_recon.sh                    pipeline alternativo para -u (apenas webapp)
+│   ├── files.sh                        joining/organizing subdomains + build_consolidated_urls (mescla de URLs, injeção em /etc/hosts)
+│   ├── diff.sh                         calcula deltas por artefato vs. run anterior
+│   ├── infra.sh                        ASN/IPv4/IPv6/netblocks + zone transfer
+│   ├── emails_recon.sh                 harvesting de e-mails via APIs + crawl
+│   ├── webapp_discovery.sh             httpx + lista de portas + webapp_consolidated.txt
+│   ├── webapp_enum.sh                  gobuster + dirsearch + aquatone + robots/sitemap
+│   ├── webapp_crawler.sh               katana + waybackurls + extração de JS e parâmetros
+│   ├── git.sh                          git-dumper para repositórios .git expostos
+│   ├── web_report.sh                   ciclo de vida do dashboard Flask/gunicorn (sob demanda via --report-up, background ou foreground)
+│   ├── mcp_server.sh                   ciclo de vida do collector-mcp.py (sob demanda via --mcp-up/--shutdown, mesmo formato background/foreground do web_report.sh)
+│   ├── cloudflare_tunnel.sh            quick-tunnel do cloudflared para o dashboard (opt-in)
+│   ├── db_usage.sh                     ingestão SQLite idempotente do CSV de histórico por run
+│   ├── llm_prompt.sh                   build_llm_prompt + llm_emit_artifact (montador do bundle LLM)
+│   └── llm_json.sh                     build_llm_json (collector-report-&lt;target&gt;.json para LLM/API)
+│
+├── scans/                              scanners chamados pelos pipelines de recon
+│   ├── nmap.sh                         scan de portas
+│   ├── shodan.sh                       enriquecimento via API Shodan
+│   ├── nuclei.sh                       scan de vulnerabilidades web
+│   ├── acunetix.sh                     integração opcional com Acunetix (placeholder, não conectado)
+│   ├── takeover.sh                     subjack + subzy + fingerprints customizadas, chamado em todo --recon
+│   └── js_scans.sh                     beautify_js_files + deobfuscate_js_files + scan_js_api + scan_js_secrets + scan_js_params
+│
+├── sources/                            ~60 módulos OSINT — um arquivo por fonte/técnica
+│   ├── alienvault.sh, crt.sh, certspotter.sh, securitytrails.sh, virustotal.sh,
+│   ├── shodan.sh, censys.sh, fofa.sh, netlas.sh, leakix.sh, urlscan.sh,
+│   ├── amass.sh, subfinder.sh, sublist3r.sh, tlsx.sh, waybackurls.sh, urlfinder.sh,
+│   ├── katana.sh, spider.sh, robots-sitemap.sh,
+│   ├── bruteforce.sh, ns-brute.sh, nsec-walk.sh, ptr-sweep.sh, asn-sweep.sh,
+│   ├── caa-enum.sh, dns-mining.sh, srv-enum.sh, zonetransfer.sh,
+│   ├── vhost-check.sh, vhost-probe.sh,
+│   └── …  (cada arquivo expõe uma função, executada por domains_sources.sh)
+│
+├── support/
+│   ├── runtime/                        ativos lidos em tempo de execução
+│   │   ├── wordlists/                  vhost-probe-names.txt, user-agents.txt,
+│   │   │                               takeover-fingerprints.txt
+│   │   ├── patterns/                   regex de secrets e nomes de parâmetros sensíveis
+│   │   ├── prompts/                    cabeçalho do llm-prompt.txt
+│   │   ├── schema/                     schema SQL do collector-results
+│   │   └── scripts/                    js_deobfuscator.py (reverte ofuscação de JS) +
+│   │                                   js_api_extractor.py (reconstrói chamadas de API em
+│   │                                   OpenAPI 3.0 YAML + Postman Collection v2.1)
+│   ├── docker/                         configuração Docker e volume strategy
+│   │   ├── docker.env.template         template de variáveis de ambiente (Docker Compose)
+│   │   └── VOLUME_STRATEGY.md          documentação detalhada sobre volumes (code replication)
+│   ├── mcp/                            servidor MCP sobre o collector-results — ver MCP.md
+│   │   ├── collector-mcp.py            tools read-only: targets, runs, artifacts, findings, diffs
+│   │   ├── MCP.md                      setup, referência de tools, reescrita de path container/host
+│   │   └── requirements.txt            SDK mcp (&lt;2, FastMCP)
+│   ├── database/                       volume (DATABASE_DIR) — collector-results (SQLite),
+│   │                                   compartilhado por web-report E collector-mcp.py
+│   ├── web-report/                     dashboard read-only (Flask + HTMX + gunicorn)
+│   │   ├── app.py                      rotas, leitura do collector-results
+│   │   ├── requirements.txt            flask, gunicorn
+│   │   └── templates/                  index, target, runs, findings, diff, artifact, raw
+│   └── templates/                      drop-ins para automação
+│       ├── cron/collector              cron diário/semanal
+│       ├── systemd/collector@          systemd timer template
+│       ├── githooks/post-merge         hook de auto-rebuild para `git config core.hooksPath` (§5.0)
+│       ├── gcp-terraform/main.tf       módulo Terraform pra uma VM GCP rodando o collector
+│       └── alerts-notify/              templates de provedor de alertas (Discord, Slack, Teams, Telegram, Signal)
+│           ├── discord-provider.yaml
+│           ├── slack-provider.yaml
+│           ├── teams-provider.yaml
+│           ├── telegram-provider.yaml
+│           ├── signal-provider.yaml
+│           ├── README.md               guia de setup para cada provedor
+│           └── MIGRATION.md            guia de migração do sistema antigo
+│
+└── demo/                               screenshots de divulgação</code></pre>
+
+<h2>3. Fluxo de funcionamento</h2>
+
+<p>O entrypoint do container é o script <code>collector</code>. Resumidamente o fluxo é:</p>
+
+<ol>
+<li><strong>Bootstrap.</strong> <code>collector</code> carrega <code>functions/utils.sh</code> (banner, helpers, reset de variáveis globais) e depois faz <code>source</code> de <code>conf.d/operation.conf</code> e <code>conf.d/functions.conf</code> (obrigatórios), seguido de <code>conf.d/apis-recon.conf</code> e <code>conf.d/apis-emails.conf</code> — caindo para seus templates <code>.example</code> se os arquivos reais (gitignored) não existirem — pra herdar timeouts, threads, listas de portas curta/longa e chaves de API.</li>
+<li><strong>Carga de módulos.</strong> Em sequência são feitos <code>source</code> em todos os arquivos de <code>functions/</code> essenciais (<code>menu.sh</code>, <code>usage.sh</code>, <code>check_*</code>, <code>domains_*</code>, <code>url_recon.sh</code>, <code>webapp_*</code>, <code>emails_recon.sh</code>, <code>git.sh</code>, <code>diff.sh</code>, <code>files.sh</code>, <code>infra.sh</code>, além dos módulos do dashboard <code>cloudflare_tunnel.sh</code>, <code>web_report.sh</code>, <code>mcp_server.sh</code>, <code>db_usage.sh</code>, <code>llm_prompt.sh</code>) e em <code>scans/</code> (<code>acunetix.sh</code>, <code>nmap.sh</code>, <code>nuclei.sh</code>, <code>shodan.sh</code>, <code>js_scans.sh</code>).</li>
+<li><strong>Validações.</strong> <code>check_container</code> confirma que está rodando dentro do Docker (o script aborta fora dele); <code>check_binaries</code> valida a presença das ferramentas no PATH.</li>
+<li><strong>Parse de CLI.</strong> <code>menu "$@"</code> processa as flags (<code>-d</code>, <code>-dl</code>, <code>-u</code>, <code>-r</code>, <code>-wd</code>, <code>-we</code>, <code>-ws</code>, <code>-wc</code>, <code>-vc</code>, <code>-dr</code>, etc.). <code>validate_domain</code> aplica regex estrita a cada alvo. Sem argumentos, <code>usage</code> é exibido.</li>
+<li><strong>Coerência.</strong> <code>check_execution</code> valida combinações de flags inválidas, <code>check_parameter_conflicts</code> impede combinações mutuamente exclusivas, <code>check_directory_permission</code> testa se <code>/opt/collector/outputs</code> é gravável.</li>
+<li><strong>Lock por alvo.</strong> <code>collector_acquire_lock "${domain}"</code> usa <code>flock</code> para impedir execuções concorrentes contra o mesmo domínio (preserva a integridade dos <code>*_diff.txt</code>).</li>
+<li><strong>Estrutura de diretórios.</strong> <code>create_directory_structure</code> cria <code>outputs/&lt;domain&gt;/recon_YYYYMMDD/{log,tmp,report/{scan/{nmap,nuclei,shodan},webapp/{aquatone,enum,javascript,params,tech}}}</code>. Em modo "reuse" (rodando <code>-we</code>/<code>-ws</code>/<code>-wc</code> sem <code>-r</code>) ele reaproveita o recon_dir mais recente que tenha <code>domains_alive.txt</code>.</li>
+<li><strong>Saída dry-run.</strong> Se <code>-dr</code> (ou <code>--dry-run</code>) for passado, o script imprime um resumo de pré-voo (alvo, IPv4 regex, timeouts, wordlists, lista de portas, proxy, Shodan) e termina com exit 0 sem executar recon.</li>
+<li><strong>Roteamento por modo de execução.</strong> <code>domains_recon</code> (para <code>-d</code>/<code>-dl</code>) ou <code>url_recon</code> (para <code>-u</code>) decidem o subconjunto do pipeline a executar com base nas flags presentes. O fluxo "happy path" completo de <code>-d --recon --webapp-discovery --vhost-check --vhost-probe --vhost-probe-wordlist &lt;arquivo&gt; --webapp-enum --webapp-crawler --webapp-scan</code> é:<ol>
+<li><code>subdomains_recon</code> — dispara em paralelo todas as fontes em <code>sources/</code> (APIs OSINT + bruteforce DNS opcional + amass/subfinder/tlsx);</li>
+<li><code>joining_subdomains</code> — <code>files.sh</code> consolida todas as saídas brutas em <code>tmp/</code> num único <code>domains_found.txt</code>, deduplicado e filtrado pelo domínio raiz;</li>
+<li><code>diff_domains</code> — gera <code>domains_diff.txt</code> (delta em relação ao último run);</li>
+<li><code>organizing_subdomains</code> — separa em <code>domains_alive.txt</code> (resolvem DNS) vs. <code>domains_without_resolution.txt</code> (candidatos a vhost), gera <code>domains_aliases.txt</code>, <code>domains_thirdpart.txt</code>, <code>domains_excluded.txt</code>;</li>
+<li><code>infra_data</code> — coleta ASN, blocos de IP, IPv4/IPv6 (internos vs. externos), tenta <code>zone transfer</code>;</li>
+<li><code>takeover_scan</code> — checagem de subdomain takeover contra <code>domains_without_resolution.txt</code>: resolução de cadeia de CNAME + casamento de fingerprint de provedor conhecido, <code>subjack</code>/<code>subzy</code>, e templates de takeover do nuclei, com confirmação ativa S3/HTTP quando possível; grava <code>domains_takeover.txt</code> (STRONG/MEDIUM/WEAK) e notifica os canais <code>critical</code>/<code>high</code> diretamente. Roda aqui, antes do <code>vhost_check</code> abaixo, já que <code>vhost_check</code> remove vhosts confirmados de <code>domains_without_resolution.txt</code>;</li>
+<li><code>asn_sweep</code> + <code>ptr_sweep</code> — varrem o ASN/netblock e o <code>/24</code> reverso (PTR) de <strong>todo</strong> IP de infraestrutura em <code>infra_ipv4.txt</code> (não só o IP do domínio raiz, como antes); dedup por ASN/bloco e cap de segurança (<code>asn_max_targets</code>/<code>ptr_max_blocks</code>) evitam explodir o tempo de execução. Como <code>joining_subdomains</code> já rodou (passo 2), os hits novos são mesclados direto em <code>domains_found.txt</code> e re-resolvidos aqui mesmo, no mesmo padrão do <code>spider_src</code>;</li>
+<li><code>nmap_scan</code> + <code>shodan_scan</code> — varredura de portas no conjunto de IPs externos;</li>
+<li><code>webapp_alive</code> — <code>httpx</code> contra <code>domains_alive.txt</code> na lista de portas (<code>webapp_http_ports</code> com <code>-wsd</code>; a união completa <code>webapp_http_ports</code>+<code>webapp_tls_ports</code>+<code>webapp_multiple_ports</code> com <code>-wld</code>; ou só <code>webapp_http_ports</code>+<code>webapp_tls_ports</code> com <code>-wcp</code>);</li>
+<li><code>vhost_check</code> <strong>(somente quando <code>-vc|--vhost-check</code> é passado)</strong> + <code>vhost_probe</code> <strong>(somente quando <code>-vp|--vhost-probe</code> é passado, exige <code>-vpw|--vhost-probe-wordlist</code>)</strong> — dois gates independentes, use um ou os dois, pra descobrir vhosts servidos pelos IPs externos. <code>vhost_check</code> testa candidatos com evidência prévia (curl+httpx, classifica STRONG/WEAK); <code>vhost_probe</code> testa uma wordlist genérica sem evidência prévia (single-tool, confirma por reprodutibilidade). Hits confirmados dos dois — STRONG do <code>vhost_check</code>, ou qualquer hit confirmado do <code>vhost_probe</code> — escrevem em <code>etc_hosts_file.txt</code> e são adicionados ao <code>/etc/hosts</code> do container para que as demais ferramentas resolvam transparentemente, com ou sem DNS público. WEAK do <code>vhost_check</code> fica só em <code>vhost_subdomains_weak.txt</code>, pra revisão manual. Quando <code>vhost_use_ffuf=yes</code> no <code>conf.d/functions.conf</code>, <code>vhost_probe</code> delega ao <code>ffuf</code> para descoberta muito mais rápida via wordlist;</li>
+<li><code>build_consolidated_urls</code> — produz <code>webapp_consolidated.txt</code> (todas as URLs HTTP(S) vivas, DNS + vhosts STRONG);</li>
+<li><code>webapp_tech</code> — captura cabeçalhos de resposta para fingerprinting (em <code>report/webapp/tech/</code>);</li>
+<li><code>emails_recon</code> — Hunter.io + IntelX (phonebook target=2) + Lampyre + Snov.io + crawl de páginas/JS do consolidado;</li>
+<li><code>crawler_js</code> + <code>crawler_params</code> — katana + waybackurls extraem JS e parâmetros e expandem <code>sitemap.xml</code> recursivamente. <code>crawler_js</code> então passa cada <code>.js</code> baixado por uma cadeia de pós-processamento: <code>beautify_js_files</code> formata e move o arquivo para <code>&lt;nome&gt;.beautify.js</code> (cópia de auditoria permanente, ainda ofuscada); <code>deobfuscate_js_files</code> reverte hex/unicode escapes, base64, o packer Dean Edwards e a codificação por array de strings do javascript-obfuscator, criando o <code>&lt;nome&gt;.js</code> final a partir dessa cópia; <code>scan_js_api</code> reconstrói as chamadas de API da aplicação (método/url/body) num relatório texto, num YAML OpenAPI 3.0 e numa Postman Collection v2.1; <code>scan_js_secrets</code> busca segredos hardcoded no JS já desofuscado. <code>crawler_params</code> então classifica os parâmetros descobertos por sink (<code>scan_js_params</code>);</li>
+<li><code>nuclei_scan</code> — scan de vulnerabilidades contra o consolidado;</li>
+<li><code>webapp_enum</code> — gobuster + dirsearch contra o consolidado, <code>robots.txt</code>, <code>sitemap.xml</code>; <code>aquatone_screenshot</code> em cada lote; <code>git_rebuild</code> (git-dumper) se diretórios <code>.git/</code> forem encontrados;</li>
+<li><code>diff_artifacts</code> — gera <code>*_diff.txt</code> para cada artefato relevante;</li>
+<li><code>build_llm_prompt</code> — concatena todos os artefatos em <code>llm-prompt.txt</code> com cabeçalho de instruções;</li>
+<li><code>build_llm_json</code> — percorre <code>report_dir</code> recursivamente e empacota todo arquivo em <code>collector-report-&lt;target&gt;.json</code> (irmão estruturado, machine-parseable, de <code>llm-prompt.txt</code> — mesma run, saída bruta, formato JSON para uma chamada de API em vez de um arquivo de texto colado);</li>
+<li><code>record_history</code> — anexa uma linha ao <code>&lt;domain&gt;_history.csv</code> (CSV de tendência);</li>
+<li><code>db_usage</code> — upsert idempotente da run no <code>collector-results</code> (SQLite, WAL, FKs);</li>
+<li><code>run_summary</code> — imprime um resumo legível (subdomínios encontrados/vivos, IPs únicos, webapps, findings do nuclei, duração) e envia o mesmo resumo ao canal de notify;</li>
+<li><code>start_web_report</code> — inicia (ou reaproveita) o gunicorn na porta 8000 (interna ao container; publicada na 8001 por padrão via <code>-ru|--report-up</code>, veja 5.5); opcionalmente sobe um tunnel Cloudflare se <code>cloudflare_tunnel="yes"</code>;</li>
+<li><code>start_mcp_server</code> — inicia (ou reaproveita) o <code>collector-mcp.py</code> via <code>streamable-http</code> na porta 8010, quando <code>-mu|--mcp-up</code> foi passado (veja 5.6);</li>
+<li><code>message "${domain}" finished</code> — envia notificação final via <code>notify</code> (Slack/Discord/Telegram/etc., conforme o <code>&lt;provider&gt;-provider.yaml</code> apontado por <code>notify_config</code> em <code>conf.d/functions.conf</code>).</li>
+</ol>
+</li>
+</ol>
+
+
+<p>Para <code>-u &lt;url&gt;</code>, o pipeline é reduzido a webapp_enum + robots + sitemap + crawler + nuclei + aquatone — sem recon de subdomínios, infraestrutura ou nmap.</p>
+
+<h2>4. Arquivos esperados ao final e função de cada um</h2>
+
+<p>Todos os artefatos finais vivem em <code>outputs/&lt;domain&gt;/recon_YYYYMMDD/</code>:</p>
+
+<p><code>log/recon_YYYYMMDD.log</code> — log completo da execução (stderr + stdout das ferramentas), útil para debug e auditoria.</p>
+
+<p><code>tmp/</code> — saídas brutas intermediárias de cada fonte (JSON do crt.sh, HTML de dnsrepo, etc.). Pode ser inspecionado durante a execução com <code>tail</code>; é o material que <code>joining_subdomains</code> consolida.</p>
+
+<h3>Subdomínios e DNS</h3>
+
+<p><code>report/domains_found.txt</code> — todos os subdomínios descobertos, deduplicados e filtrados pelo domínio raiz.<br>
+<code>report/domains_diff.txt</code> — apenas o delta em relação ao último run (alimenta a notificação).<br>
+<code>report/domains_alive.txt</code> — subdomínios que resolvem em DNS; é a base para <code>webapp_alive</code>.<br>
+<code>report/domains_without_resolution.txt</code> — candidatos a vhost (não resolvem, mas aparecem em fontes); também é o input do <code>takeover_scan</code>.<br>
+<code>report/domains_excluded.txt</code> — itens filtrados via <code>-ed</code>/<code>-el</code>.<br>
+<code>report/domains_takeover.txt</code> — candidatos a subdomain takeover a partir de <code>domains_without_resolution.txt</code> (TAB-separated: <code>vhost cname_chain provider confidence fpr</code>), confiança STRONG/MEDIUM/WEAK; STRONG notifica o canal <code>critical</code>, MEDIUM/WEAK notificam <code>high</code>.<br>
+<code>report/domains_aliases.txt</code> — CNAMEs detectados (útil para takeover).<br>
+<code>report/domains_thirdpart.txt</code> — hosts apontando para infraestrutura de terceiros (CDN, SaaS).<br>
+<code>report/zone_transfer.txt</code> — resultado do AXFR (vazio se o servidor não permitir, o que é o esperado).</p>
+
+<h3>Infraestrutura</h3>
+
+<p><code>report/domains_infrastructure.txt</code> — visão consolidada da infra do alvo.<br>
+<code>report/domains_internal_ipv4.txt</code> / <code>domains_external_ipv4.txt</code> / <code>domains_external_ipv6.txt</code> — IPs separados por contexto (com mapeamento <code>hostname&lt;TAB&gt;ip</code>).<br>
+<code>report/infra_as.txt</code> — ASNs do alvo.<br>
+<code>report/infra_ipv4.txt</code> / <code>infra_ipv4_diff.txt</code> / <code>infra_ipv6.txt</code> / <code>infra_blocks.txt</code> — IPs e netblocks únicos detectados (com diff).</p>
+
+<h3>Web</h3>
+
+<p><code>report/webapp_consolidated.txt</code> — <strong>o artefato central</strong>: lista de todas as URLs HTTP(S) vivas (resolução DNS + vhosts STRONG validados). É o input de gobuster, dirsearch, nuclei, katana, aquatone.<br>
+<code>report/webapp_consolidated_diff.txt</code> — delta entre runs (foco do operador).<br>
+<code>report/etc_hosts_file.txt</code> — mapeamento <code>ip&lt;TAB&gt;hostname</code> injetado em <code>/etc/hosts</code> do container. Leva hits <strong>STRONG</strong> do <code>vhost_check</code> <strong>e</strong> hits confirmados do <code>vhost_probe</code> (mesma barra: passou pela baseline multi-amostra + reprodutibilidade). WEAK do <code>vhost_check</code> nunca entra aqui — é sinal de confiança única (curl e httpx concordam), não dupla.<br>
+<code>report/vhost_subdomains_strong.txt</code> / <code>vhost_subdomains_weak.txt</code> / <code>vhost_subdomains_diff.txt</code> — hits de <code>vhost_check</code>, classificados por confiança (STRONG = curl e httpx concordam; WEAK = só um dos dois) e o delta de STRONG entre runs. WEAK fica de fora do pipeline automático de propósito — não é injetado em <code>/etc/hosts</code> nem alimenta <code>webapp_consolidated.txt</code> — mas é persistido pra revisão manual, em vez de ser calculado e descartado.<br>
+<code>report/vhost_probe_hits.txt</code> — hits confirmados do <code>vhost_probe</code>, no mesmo layout de <code>vhost_subdomains_strong/weak.txt</code> (<code>scheme://host&lt;TAB&gt;ip:porta&lt;TAB&gt;Size: N&lt;TAB&gt;Hash: X&lt;TAB&gt;tag</code>), com o tag sempre <code>CONFIRMED</code> — sem tier de confiança real (é ferramenta única, não tem o consenso curl+httpx do <code>vhost_check</code> — ou confirma por reprodutibilidade, ou não entra aqui). Também alimenta <code>etc_hosts_file.txt</code>/<code>vhost_urls.txt</code>, então é testável mesmo sem DNS público.<br>
+<code>report/robots_urls.txt</code> — URLs extraídas dos <code>robots.txt</code> coletados.<br>
+<code>report/sitemap_urls.txt</code> — URLs colhidas recursivamente de <code>sitemap.xml</code>/<code>sitemapindex</code>.<br>
+<code>report/webapp_js_secrets.txt</code> — segredos, tokens, JWTs e chaves de API encontrados no JS já desofuscado.<br>
+<code>report/webapp_js_params.txt</code> — parâmetros descobertos + classificação por sink (SQLi, XSS, SSRF, XXE, CMD, etc.).<br>
+<code>report/webapp_js_api.txt</code> — chamadas de API (método/url/body) reconstruídas do JS, como texto-fonte bruto — melhor esforço estático para triagem manual, nunca um valor resolvido/verificado.<br>
+<code>report/webapp_js_api_openapi.yaml</code> — as mesmas chamadas reconstruídas num documento OpenAPI 3.0; toda operação carrega uma extensão <code>x-source</code> apontando para o file:line de origem.<br>
+<code>report/webapp_js_api_postman_collection.json</code> — as mesmas chamadas reconstruídas numa Postman Collection v2.1, com o alvo como variável de collection <code>{{baseUrl}}</code> — importa e roda sem configuração.</p>
+
+<h3>E-mails</h3>
+
+<p><code>report/email_recon.txt</code> / <code>email_recon_diff.txt</code> — endereços de e-mail do alvo (APIs + crawl), filtrados pelo domínio.</p>
+
+<h3>Scans</h3>
+
+<p><code>report/scan/nmap/nmap_scan.txt</code> — saída do nmap nos IPs externos.<br>
+<code>report/scan/shodan/shodan_scan.txt</code> — enriquecimento via API Shodan (portas, banners, CVEs).<br>
+<code>report/scan/nuclei/nuclei_scan.result</code> — findings do nuclei contra <code>webapp_consolidated.txt</code>.<br>
+<code>report/scan/nuclei/nuclei_scan_diff.txt</code> — delta dos findings entre runs.<br>
+<code>report/scan/nuclei/nuclei_web_fuzzing.result</code> — saída específica dos templates de fuzzing.</p>
+
+<h3>Webapp enum</h3>
+
+<p><code>report/webapp/aquatone/</code> — screenshots HTML+PNG de todas as URLs vivas (visão rápida da superfície).<br>
+<code>report/webapp/enum/</code> — saída bruta de gobuster e dirsearch por host.<br>
+<code>report/webapp/javascript/</code> — um <code>&lt;nome&gt;.js</code> (desofuscado, final) + <code>&lt;nome&gt;.beautify.js</code> (formatado mas ainda ofuscado, cópia de auditoria permanente) por arquivo baixado. <code>&lt;nome&gt;.js</code> é o input de <code>webapp_js_secrets</code>/<code>webapp_js_params</code>/<code>webapp_js_api</code>; <code>*.beautify.js</code> é excluído dos três.<br>
+<code>report/webapp/params/</code> — saída bruta de katana e waybackurls.<br>
+<code>report/webapp/tech/</code> — cabeçalhos de resposta para fingerprinting (Server, X-Powered-By, etc.).</p>
+
+<h3>Síntese e persistência</h3>
+
+<p><code>report/llm-prompt.txt</code> — bundle único com todos os artefatos acima e cabeçalho de instruções; pronto para colar em qualquer LLM e seguir com análise.<br>
+<code>&lt;domain&gt;_history.csv</code> (dentro deste <code>report/</code>) — uma linha por run, alimenta tendência no dashboard.<br>
+<code>support/database/collector-results</code> (volume próprio, <code>DATABASE_DIR</code>, compartilhado por web-report e collector-mcp.py) — SQLite com <code>targets(domain PK)</code> + <code>recon_runs(domain, run_id, ...)</code> + view <code>latest_run</code>. Idempotente: re-rodar o mesmo <code>run_id</code> só grava se o payload mudou.</p>
+
+<h2>5. Comandos para executar o collector</h2>
+
+<h3>5.0. Mantendo o collector atualizado</h3>
+
+<p><code>collector-docker --image &lt;subcomando&gt;</code> automatiza o pull de mudanças e rebuild da imagem Docker <strong>apenas quando necessário</strong>:</p>
+
+<pre><code>./collector-docker --image update              # git pull + rebuild condicional
+./collector-docker --image pull                # apenas git pull, sem rebuild
+./collector-docker --image build-only          # apenas rebuild, sem pull
+./collector-docker --image update --force-build # força rebuild mesmo sem mudanças estruturais
+./collector-docker --image create              # rebuild limpo do zero: --no-cache --pull, ignora o git
+./collector-docker --image rm                  # remove a imagem local (docker rmi)
+./collector-docker --image rm --force          # força remoção mesmo com container parado referenciando a imagem</code></pre>
+
+<p>Os subcomandos <code>update</code>/<code>pull</code> inspecionam os arquivos modificados e só disparam rebuild da imagem quando <strong>arquivos estruturais</strong> mudam (Dockerfiles, <code>functions/check_binaries.sh</code>). Mudanças apenas em scripts são servidas instantaneamente via montagem de volumes no <code>collector-docker</code>, então não precisam de rebuild. Já o <code>create</code> sempre reconstrói do zero, ignorando tanto o git quanto o cache de build do Docker. <code>rm</code> (alias <code>remove</code>) só remove a imagem local.</p>
+
+<p>Opcional: instale o hook git <code>post-merge</code> para auto-rebuild após cada <code>git pull</code>:</p>
+
+<pre><code>git config core.hooksPath support/templates/githooks
+# Agora git pull dispara rebuild automaticamente quando arquivos estruturais mudam (via collector-docker --image build-only)</code></pre>
+
+<p><strong>Nota importante:</strong> O <code>collector-docker</code> monta os scripts (<code>collector</code>, <code>functions/</code>, <code>scans/</code>, <code>sources/</code>, <code>support/runtime/</code>) como volumes read-only do host. Isso significa que alterações de código ficam disponíveis instantaneamente sem rebuild da imagem Docker. A imagem só precisa ser reconstruída quando binários ou pacotes do sistema mudam.</p>
+
+<h3>5.1. Validação pré-voo (dry run)</h3>
+
+<p>Antes de disparar um pipeline demorado, use <code>-dr</code> (ou <code>--dry-run</code>) para validar que configuração, locks e permissões estão corretos:</p>
+
+<pre><code>collector-docker -d example.com --recon --webapp-discovery --webapp-short-detection -dr</code></pre>
+
+<p>Isso executa todas as validações pré-voo (parse de CLI, validação de domínio, criação de diretórios, aquisição de lock) e imprime um resumo dos parâmetros resolvidos. Termina com exit 0 sem gerar tráfego.</p>
+
+<p>Os exemplos abaixo usam exclusivamente o wrapper <code>collector-docker</code>, que injeta automaticamente os volumes (<code>outputs</code>, <code>wordlists</code>, <code>conf.d/</code>) — e o <code>-p 0.0.0.0:8001:8000</code> (porta-host:porta-container, conforme os defaults de <code>conf.d/operation.conf</code>), mas <strong>apenas</strong> quando <code>-ru|--report-up</code> está presente (o dashboard nunca sobe de outra forma, veja a seção 5.5). Rodar o collector via <code>docker run</code>/<code>docker compose</code> direto também é possível — <code>collector</code> é, por baixo, só um entrypoint de container — mas significa gerenciar manualmente cada volume, a porta do dashboard e o nome/ciclo de vida do container, exatamente a burocracia que o <code>collector-docker</code> existe pra eliminar; este guia não mostra mais esse caminho, já que flags montadas manualmente de forma inconsistente eram a causa mais comum de confusão relatada com o dashboard.</p>
+
+<h3>5.2. Comandos básicos de reconhecimento</h3>
+
+<p>Recon "puro" — só descobre subdomínios, infra, ASN, IPs e roda nmap/Shodan. Não toca em HTTP:</p>
+
+<pre><code>collector-docker -d example.com --recon</code></pre>
+
+<p>O que entrega: <code>domains_found.txt</code>, <code>domains_alive.txt</code>, <code>domains_without_resolution.txt</code>, <code>infra_*.txt</code>, <code>scan/nmap/nmap_scan.txt</code>, <code>scan/shodan/shodan_scan.txt</code>, <code>email_recon.txt</code>. Bom como primeiro passo para mapear o perímetro sem gerar tráfego HTTP barulhento.</p>
+
+<p>Recon + descoberta de aplicações web na lista de portas HTTP fixas (definida em <code>conf.d/functions.conf</code> como <code>webapp_http_ports</code>):</p>
+
+<pre><code>collector-docker -d example.com --recon --webapp-discovery --webapp-short-detection</code></pre>
+
+<p>O que entrega: tudo do comando anterior + <code>webapp_consolidated.txt</code> (URLs HTTP(S) vivas) e <code>webapp/tech/</code> com cabeçalhos de fingerprinting. Este é o ponto de entrada típico para qualquer alvo novo. <strong>Nota:</strong> a descoberta de vhosts (<code>vhost_subdomains_strong.txt</code>, <code>etc_hosts_file.txt</code>) exige <code>-vc|--vhost-check</code> e/ou <code>-vp|--vhost-probe</code> (que também exige <code>-vpw|--vhost-probe-wordlist</code>) — duas flags independentes, veja abaixo.</p>
+
+<p>Recon + descoberta de aplicações web <strong>com validação de vhost</strong> (<code>-vc</code> e <code>-vp</code> juntos — cada uma funciona sozinha também):</p>
+
+<pre><code>collector-docker -d example.com --recon --webapp-discovery --webapp-short-detection \
+  --vhost-check --vhost-probe --vhost-probe-wordlist /opt/collector/support/runtime/wordlists/vhost-probe-names.txt</code></pre>
+
+<p>O que entrega: tudo acima + <code>vhost_subdomains_strong.txt</code>, <code>vhost_subdomains_weak.txt</code> (de <code>-vc</code>), <code>vhost_probe_hits.txt</code> (de <code>-vp</code>), <code>etc_hosts_file.txt</code>. <code>vhost_check</code> sonda cada IP de <code>infra_ipv4.txt</code> usando validação cruzada dual-tool (curl + httpx); <code>vhost_probe</code> testa uma wordlist genérica com uma ferramenta só (ou <code>ffuf</code>, se habilitado), confirmando por reprodutibilidade. STRONG (vhost_check) e qualquer hit confirmado (vhost_probe) são injetados em <code>/etc/hosts</code> e alimentam <code>webapp_consolidated.txt</code>; WEAK (vhost_check) fica persistido só pra revisão manual.</p>
+
+<h3>5.3. Comandos intermediários</h3>
+
+<p>Enumeração de diretórios/arquivos contra um recon já feito (reuso do <code>recon_YYYYMMDD/</code> mais recente):</p>
+
+<pre><code>collector-docker -d example.com --webapp-enum \
+  --webapp-wordlists /opt/collector/wordlists/common.txt</code></pre>
+
+<p>O que entrega: <code>webapp/enum/</code> (gobuster + dirsearch), <code>robots_urls.txt</code>, <code>sitemap_urls.txt</code>, <code>webapp/aquatone/</code> (screenshots), e se algum <code>.git/</code> for exposto, <code>git-dumper</code> reconstrói o repositório.</p>
+
+<blockquote>
+<p><strong>Os paths de wordlist são resolvidos dentro do container.</strong> O argumento de <code>--webapp-wordlists</code> (e de <code>-s|--subdomain-brute</code>) é validado por um <code>[[ -s ... ]]</code> do bash que roda <em>dentro</em> do container — então um path do host como <code>~/minha.txt</code> falha mesmo o arquivo existindo. Copie a wordlist para <code>${WORDLISTS_DIR}</code> no host (default: <code>&lt;root&gt;/wordlists</code>, montado em <code>/opt/collector/wordlists</code>) e passe o path do container (como no exemplo acima), ou sobrescreva <code>WORDLISTS_DIR=&lt;diretório-do-seu-arquivo&gt;</code> ao invocar o <code>collector-docker</code> para que o wrapper monte esse diretório.</p>
+</blockquote>
+
+<p>Crawler de JS e mineração de parâmetros (também reuso):</p>
+
+<pre><code>collector-docker -d example.com --webapp-crawler</code></pre>
+
+<p>O que entrega: <code>webapp/javascript/</code> (JS desofuscado como <code>&lt;nome&gt;.js</code>, mais a cópia de auditoria ainda ofuscada <code>&lt;nome&gt;.beautify.js</code>), <code>webapp/params/</code> (saída de katana + waybackurls), <code>webapp_js_secrets.txt</code> (chaves/tokens/JWTs hardcoded), <code>webapp_js_params.txt</code> (parâmetros com classificação por sink), <code>webapp_js_api.txt</code> + <code>webapp_js_api_openapi.yaml</code> + <code>webapp_js_api_postman_collection.json</code> (as chamadas de API da aplicação reconstruídas do JS — importe a collection do Postman direto, ou o spec OpenAPI em qualquer client). Foco em achar vetores de injeção e mapear a superfície de API para a fase ofensiva.</p>
+
+<p>Scan de vulnerabilidades isolado (também reuso):</p>
+
+<pre><code>collector-docker -d example.com --webapp-scan</code></pre>
+
+<p>O que entrega: <code>scan/nuclei/nuclei_scan.result</code> e <code>nuclei_scan_diff.txt</code> contra <code>webapp_consolidated.txt</code>.</p>
+
+<p>Recon contra uma lista de alvos (cron/agenda em massa) com filtro de escopo:</p>
+
+<pre><code>collector-docker -dl /opt/collector/outputs/targets.list \
+  --recon --webapp-discovery --webapp-short-detection \
+  -el /opt/collector/outputs/exclude.list</code></pre>
+
+<p>O que entrega: o pipeline completo executado por alvo, com lock independente por domínio e cada alvo gerando seu próprio <code>outputs/&lt;domain&gt;/recon_YYYYMMDD/</code>.</p>
+
+<p>URL única (sem recon de subdomínios, sem nmap/Shodan, sem vhost):</p>
+
+<pre><code>collector-docker -u https://app.example.com \
+  --webapp-wordlists /opt/collector/wordlists/common.txt</code></pre>
+
+<p>O que entrega: pipeline de webapp completo (enum + robots + sitemap + crawler + nuclei + aquatone) contra apenas a URL informada. Ideal para escopos restritos a uma única aplicação.</p>
+
+<p>Duas outras flags restringem ou redirecionam tráfego em vez de adicionar uma etapa ao pipeline: <code>-l|--limit-urls &lt;n&gt;</code> limita quantas URLs o <code>webapp_enum</code> de fato testa (o loop em <code>functions/webapp_enum.sh</code> para assim que <code>urls_tested</code> alcança <code>limit_urls</code>) — útil pra validar uma wordlist contra um punhado de URLs antes de rodar contra o <code>webapp_consolidated.txt</code> completo. <code>-p|--proxy &lt;ip:porta&gt;</code> roteia toda requisição curl/httpx/gobuster/ffuf/git-dumper feita durante a run (<code>webapp_discovery.sh</code>, <code>webapp_enum.sh</code>, <code>git.sh</code>) por aquele proxy — útil pra inspecionar o próprio tráfego do collector no Burp/mitmproxy ou pra manter um caminho de saída controlado.</p>
+
+<h3>5.4. Comando completo do collector</h3>
+
+<p>Pipeline end-to-end — recon + descoberta web + vhost + enumeração + crawler + scan de vulnerabilidades — em um único disparo:</p>
+
+<pre><code>collector-docker -d example.com \
+  --recon \
+  --webapp-discovery --webapp-short-detection \
+  --vhost-check --vhost-probe --vhost-probe-wordlist /opt/collector/support/runtime/wordlists/vhost-probe-names.txt \
+  --webapp-enum --webapp-wordlists /opt/collector/wordlists/common.txt \
+  --webapp-crawler \
+  --webapp-scan</code></pre>
+
+<p>O que entrega: <strong>todos</strong> os artefatos descritos na seção 4, incluindo <code>llm-prompt.txt</code>, <code>&lt;domain&gt;_history.csv</code> atualizado e ingestão no <code>collector-results</code>. Adicione <code>--report-up</code> a esse comando se também quiser o dashboard no ar depois (veja abaixo) — normalmente fica de fora na invocação agendada em cron/systemd (semanal), onde só o diff por artefato precisa chegar ao canal de notificação.</p>
+
+<h3>5.5. O dashboard — sob demanda, via <code>--report-up</code></h3>
+
+<p>O dashboard nunca sobe por conta própria. O <code>collector</code> roda como PID 1 do container, então um dashboard apenas deixado em background seria derrubado no instante em que o recon termina e o PID 1 sai — o kernel destrói todo o namespace de PIDs no momento em que seu processo init morre, independente de <code>docker run --rm</code>. Por isso o dashboard só sobe quando <code>-ru|--report-up</code> é explicitamente passado, e quando isso ocorre, o próprio container permanece vivo (em background, sem <code>--rm</code>, porta publicada) por exatamente o tempo que o dashboard deve continuar servindo:</p>
+
+<pre><code># Dashboard isolado, lendo resultados de um scan anterior (sem novo recon):
+collector-docker --report-up          # background, http://0.0.0.0:8001, persiste até ser parado
+collector-docker --shutdown           # encerra a partir de outro shell
+
+# Ou combinado com um recon novo, no mesmo container:
+collector-docker -d example.com --recon --report-up
+collector-docker --shutdown           # encerra quando terminar</code></pre>
+
+<p><code>--report-up</code> isolado exige um <code>collector-results</code> dentro de <code>support/database/</code> (aborta com mensagem clara caso contrário, antes mesmo de iniciar um container); combinado com um recon, é esse recon que cria o DB, então essa verificação não se aplica. De qualquer forma, recusa iniciar quando outra instância já estiver rodando (via colisão de nome de container + pidfile), e o dashboard em si é estritamente read-only — o Flask abre o SQLite com <code>mode=ro</code>. O wrapper nomeia o container como <code>collector-reconnaissance</code> (sobrescreva via <code>COLLECTOR_CONTAINER_NAME=&lt;nome&gt;</code> no ambiente), que é o alvo de <code>--shutdown</code> no host independente de qual das duas formas acima o iniciou (e independente de o servidor MCP também estar rodando ali — veja 5.6 abaixo).</p>
+
+<p><code>--shutdown</code> tem que ser usado isolado — passar qualquer outra flag junto (uma flag de alvo, <code>--report-up</code>, qualquer uma) é rejeitado com erro de uso em vez de ser silenciosamente ignorado. Isso é verificado duas vezes: pelo <code>collector-docker</code> no host (antes de tocar no Docker) e pelo próprio <code>collector</code> dentro do container (então a regra vale mesmo chamando o <code>collector</code> direto, sem passar pelo wrapper).</p>
+
+<p>Sem <code>--report-up</code>, nada muda em relação a um recon simples: o container roda em foreground, usa <code>--rm</code>, e a porta do dashboard nunca é publicada — não há dashboard para alcançar de qualquer forma, então publicar a porta seria inútil. Quando <code>--report-up</code> <em>é</em> passado e a porta host já está ocupada, o <code>collector-docker</code> agora falha rápido com uma mensagem clara em vez de omitir silenciosamente o <code>-p</code> — um container persistente, sem <code>--rm</code>, que nunca publicou de fato sua porta ficaria ali sem utilidade.</p>
+
+<p>Toda configuração que afeta a exposição do dashboard mora em <code>conf.d/operation.conf</code> — o <code>collector-docker</code> lê esse arquivo em vez de fixar seus próprios valores; um fallback fixo de <code>127.0.0.1</code>/<code>8000</code> só entra em cena como último recurso, se esse arquivo não existir ou não puder ser lido (um caso bem mais raro que o default normal de operação abaixo). A porta é dividida em duas variáveis independentes: <code>web_report_container_port</code> (default <code>8000</code>) é o que o gunicorn vincula <em>dentro</em> do container, e <code>web_report_host_port</code> (default <code>8001</code>) é o que é publicado do lado host do <code>-p</code> — o <code>collector-docker</code> lê as duas do mesmo arquivo pra montar o <code>-p</code>, e <code>web_report_host_port</code> cai pro valor de <code>web_report_container_port</code> se não for definida, então mudar só uma mantém a outra sincronizada. O endereço publicado, <code>web_report_host_address</code>, <strong>tem default <code>0.0.0.0</code></strong> (publicado em toda interface) — essa é a ÚNICA variável que controla se outra máquina consegue acessar o dashboard; defina como <code>127.0.0.1</code> pra restringir à máquina que roda o collector, ou pro IP de LAN/público daquela máquina pra publicar numa interface específica — a URL impressa sempre usa esse mesmo valor, então ela já fica acessível automaticamente de onde você está acessando. <code>web_report_container_address</code> no mesmo arquivo é uma configuração diferente, interna ao container (o próprio endereço de bind do gunicorn dentro do namespace de rede do container), e não precisa mudar pra isso. As variáveis de ambiente <code>WEB_REPORT_HOST_ADDRESS</code>/<code>WEB_REPORT_HOST_PORT</code> existem só pra sobrescrever isso numa única invocação do <code>collector-docker</code>, tendo prioridade sobre <code>conf.d/operation.conf</code> quando definidas. O <code>docker-compose.yaml</code> não consegue executar lógica de shell pra ler o <code>conf.d/operation.conf</code>, então a linha <code>ports:</code> carrega seu próprio fallback <code>127.0.0.1</code>/<code>8000</code> fixado direto no YAML (<code>${WEB_REPORT_HOST_ADDRESS:-127.0.0.1}:${WEB_REPORT_CONTAINER_PORT:-8000}</code>) — mantido em sincronia com o <code>operation.conf</code> manualmente via <code>.env</code>, não lido dele.</p>
+
+<p>Vale notar que <code>--report-up</code> nomeia um único container fixo (<code>COLLECTOR_CONTAINER_NAME</code>, default <code>collector-reconnaissance</code>) e publica uma única porta fixa — é feito pra rodar uma vez, não várias em paralelo. Rodar vários recons ao mesmo tempo contra domínios diferentes funciona bem sem <code>--report-up</code> (lock por alvo + containers anônimos + banco de resultados em modo WAL tornam isso seguro); suba um único dashboard compartilhado depois pra ver todos juntos.</p>
+
+<h3>5.6. O servidor MCP — sob demanda, via <code>--mcp-up</code></h3>
+
+<p><code>support/mcp/collector-mcp.py</code> (veja <code>support/mcp/MCP.md</code>) expõe os resultados do collector como tools MCP pra um cliente de agente. Normalmente um cliente MCP (Claude Desktop/Code) sobe esse script sozinho via stdio — nada no CLI do <code>collector</code> entra nessa jogada. <code>-mu|--mcp-up</code> acrescenta uma segunda forma de rodá-lo: como um serviço <code>streamable-http</code> de longa duração, gerenciado exatamente como o dashboard, útil pra um cliente em outra máquina ou só pra manter o servidor no ar independente do ciclo de vida de um cliente específico.</p>
+
+<p><code>functions/mcp_server.sh</code> espelha <code>functions/web_report.sh</code> ponto a ponto — o mesmo <code>run_mcp_server()</code> de modo duplo background/foreground, o mesmo pidfile compartilhado (<code>support/mcp/run/collector-mcp.pid</code>, montado via <code>MCP_RUN_DIR</code>) pra que <code>--shutdown</code> consiga parar qualquer um dos dois modos de início, a mesma desambiguação via <code>/proc/&lt;pid&gt;/cmdline</code> pra evitar confundir o PID 1 do container com o processo de um pidfile obsoleto, e o mesmo SIGTERM→espera de 5s→SIGKILL pra parar:</p>
+
+<pre><code># Servidor MCP isolado:
+collector-docker --mcp-up             # background, http://0.0.0.0:8010, persiste até ser parado
+collector-docker --shutdown           # encerra a partir de outro shell
+
+# Ou combinado com um recon novo, no mesmo container, depois do próprio dashboard de --report-up se ambos forem passados:
+collector-docker -d example.com --recon --report-up --mcp-up
+collector-docker --shutdown           # encerra o container inteiro (os dois serviços)</code></pre>
+
+<p>Um requisito obrigatório só do <code>--mcp-up</code>: <code>collector_mcp_transport</code> em <code>conf.d/operation.conf</code> já precisa estar como <code>"streamable-http"</code>, não o default <code>"stdio"</code> — stdio é um subprocesso por cliente, sem porta de rede, não há o que um serviço em background/foreground vincule. <code>--mcp-up</code> recusa iniciar com uma mensagem clara nomeando a correção, verificado tanto pelo <code>collector-docker</code> no host (antes de tocar no Docker) quanto pelo próprio <code>collector</code> dentro do container (<code>run_mcp_server()</code> em <code>functions/mcp_server.sh</code>).</p>
+
+<p>As portas seguem a mesma divisão container-vs-host do dashboard acima: <code>collector_mcp_container_port</code> (default <code>8010</code>) é a porta que o <code>collector-mcp.py</code> vincula <em>dentro</em> do container; <code>collector_mcp_host_address</code>/<code>collector_mcp_host_port</code> (com default <code>0.0.0.0</code>/<code>collector_mcp_container_port</code>) são o que é publicado e impresso na mensagem "servidor MCP está no ar". As variáveis de ambiente <code>MCP_HOST_ADDRESS</code>/<code>MCP_HOST_PORT</code> sobrescrevem esse segundo par numa única invocação, mesmo padrão de <code>WEB_REPORT_HOST_ADDRESS</code>/<code>WEB_REPORT_HOST_PORT</code>.</p>
+
+<p><code>--mcp-up</code> e <code>--report-up</code> compartilham o MESMO container persistente e o mesmo nome (<code>COLLECTOR_CONTAINER_NAME</code>) quando ambos são passados — um único container publicando as duas portas, não dois containers. <code>--shutdown</code> sempre encerra o container inteiro, os dois serviços inclusos, seja qual for a combinação rodando ali — não existe mais um modo restrito de "parar só um serviço" (um design anterior tinha um <code>--mcp-down</code> que entrava no container via <code>docker exec</code> cirurgicamente, deixando o web-report intocado; essa assimetria foi removida em favor de uma única flag "encerra tudo", igual ao que <code>docker stop</code> já faz). A própria trap SIGTERM do <code>collector</code> chama <code>stop_web_report</code> e <code>stop_mcp_server</code> antes de sair, então isso é gracioso, não um SIGKILL do kernel.</p>
+
+<p>Quando combinado com um alvo de recon, a ordem importa: <code>start_web_report</code> sempre roda antes de <code>start_mcp_server</code> no final de <code>domains_recon</code>/<code>url_recon</code> (veja <code>functions/domains_recon.sh</code>/<code>functions/url_recon.sh</code>), então a linha "está no ar" do dashboard aparece antes da do servidor MCP, independente de qual flag foi digitada primeiro na linha de comando.</p>
+
+<p><code>--report-up --mcp-up</code> passados juntos sem nenhuma flag de alvo é tratado como caso especial dentro do <code>collector</code>: os dois serviços sobem em BACKGROUND, e o <code>collector</code> mantém o processo aberto depois (<code>_collector_hold_for_dashboard</code> + <code>_collector_hold_for_mcp_server</code>) em vez de fazer <code>exec</code> substituindo a si mesmo por um dos dois serviços em foreground — não existe forma de fazer <code>exec</code> do PID 1 por dois programas ao mesmo tempo, então rodar os dois exige esse formato background+hold, independente de como <code>--shutdown</code> vá pará-los depois.</p>
+
+<h3>5.7. Configuração específica de vhost (conf.d/functions.conf)</h3>
+
+<p>A descoberta de vhosts tem sua própria seção de tuning no <code>conf.d/functions.conf</code>. <code>vhost_baseline_samples</code>/<code>vhost_connect_timeout</code>/<code>vhost_max_time</code>/<code>vhost_prefilter_timeout</code>/<code>vhost_fingerprint_cluster_min</code> são compartilhadas pelas duas ferramentas; <code>vhost_check_*</code> só importa com <code>-vc|--vhost-check</code>, <code>vhost_probe_*</code>/<code>vhost_use_ffuf</code> só com <code>-vp|--vhost-probe</code>:</p>
+
+<pre><code># vhost - performance tuning
+vhost_baseline_samples=3           # amostras independentes (host aleatório cada) que formam a baseline "vhost não existe"
+vhost_fingerprint_cluster_min=3    # candidatos compartilhando um fingerprint antes de ser tratado como catch-all, não N vhosts
+vhost_check_processes=16           # workers paralelos para vhost_check (cada worker roda um lote de nomes)
+vhost_check_batch_size=20          # nomes por worker no vhost_check (curl+httpx por nome, por isso é menor que o do probe)
+vhost_probe_processes=50           # workers paralelos para vhost_probe (single curl leve cada)
+vhost_probe_batch_size=50          # words por worker no vhost_probe (reduz overhead de fork)
+vhost_connect_timeout=3            # timeout de connect do curl para vhost (segundos)
+vhost_max_time=5                   # max-time do curl para vhost (segundos)
+vhost_prefilter_timeout=3          # timeout do pré-filtro TCP (segundos) — descarta portas sem resposta
+vhost_use_ffuf="no"                # usar ffuf para vhost_probe em vez do loop bash (yes/no)
+vhost_ffuf_threads=50              # threads do ffuf quando habilitado</code></pre>
+
+<p>Não há lista de portas própria do vhost: <code>vhost_check</code>/<code>vhost_probe</code> sempre usam <code>webapp_port_detect</code> — a mesma lista definida pela flag de webapp-detection escolhida na execução (<code>-wsd</code>/<code>-wcp</code>/<code>-wld</code>).</p>
+
+<p>Comportamentos chave controlados por essas variáveis:</p>
+
+<ul>
+<li><strong>Pré-filtro TCP:</strong> antes de forçar uma porta, um teste rápido de TCP connect (<code>vhost_prefilter_timeout</code>) descarta portas fechadas — evita milhares de timeouts desperdiçados na lista longa de portas.</li>
+<li><strong>Early-exit em baselines mortos:</strong> se todas as amostras de baseline (hosts aleatórios) retornam status <code>000</code> (connection refused), aquele par (IP, porta) é inteiramente ignorado.</li>
+<li><strong>Baseline por múltiplas amostras:</strong> uma única amostra não distingue um alvo com resposta padrão estável de um alvo cuja página padrão varia a cada request (token CSRF, timestamp, request-id) — nesse segundo caso, todo candidato pareceria "diferente" da amostra única, gerando avalanche de falso positivo. <code>vhost_baseline_samples</code> amostras (host aleatório cada) formam um conjunto; um candidato só é tratado como diferente se não bater com <strong>nenhuma</strong> amostra do conjunto, e mesmo assim é testado de novo (mesma pergunta, mesmo host) antes de ser reportado — um vhost real reproduz a mesma resposta; ruído normalmente não.</li>
+<li><strong>Dedup por cluster de fingerprint:</strong> o handler "vhost não existe" de um alvo às vezes retorna a página byte-idêntica para qualquer <code>Host</code> plausível — estável, então passa pela baseline+reprodutibilidade pra <em>todo</em> candidato, mas é uma página genérica, não dezenas de aplicações reais. <code>vhost_dedupe_fingerprint_clusters()</code> (<code>functions/utils.sh</code>) descarta todo hit que compartilha uma tupla (IP, porta, fingerprint) atingida por <code>vhost_fingerprint_cluster_min</code> ou mais hostnames candidatos distintos — dois ou três vhosts reais legitimamente servindo conteúdo idêntico (aliases do mesmo app) acontece por acaso; dezenas de entradas de wordlist caindo nos mesmos bytes exatos não.</li>
+<li><strong>Modo ffuf:</strong> configurar <code>vhost_use_ffuf=yes</code> substitui o loop Bash do probe por uma única invocação de <code>ffuf</code> por par (IP, porta) — ordens de magnitude mais rápido para wordlists grandes. O <code>-fs</code> recebe a lista de tamanhos de todas as amostras de baseline (separados por vírgula), e cada candidato que passar o filtro do ffuf ainda é reverificado (tamanho + hash + reprodutibilidade) antes de entrar no resultado. Cai no loop Bash se <code>ffuf</code> não estiver no PATH.</li>
+</ul>
+
+
+<h3>5.8. Fluxo progressivo e retomada por etapa</h3>
+
+<p>Esta seção não introduz nenhum artefato ou regra nova — é um resumo de referência rápida que reúne, em duas tabelas e uma lista, combinações de flags já documentadas em prosa nas seções 5.0-5.7 acima. Onde algo já foi explicado em detalhe ali, o texto abaixo aponta de volta em vez de repetir.</p>
+
+<p><strong>A. Do comando mais simples ao mais completo</strong></p>
+
+<p>Cada linha adiciona exatamente uma capacidade sobre a anterior. Confirme a ordem real das chamadas em <code>functions/domains_recon.sh</code> antes de assumir que uma flag nova muda a ordem de uma existente — ela não muda, só insere uma chamada extra no ponto já documentado no passo 9 do fluxo em §3.</p>
+
+<table>
+<thead>
+<tr><th>Comando</th><th>O que adiciona sobre a linha anterior</th><th>Funções/artefatos novos</th></tr>
+</thead>
+<tbody>
+<tr><td><code>collector-docker -d example.com --recon</code></td><td>Ponto de partida: recon puro de perímetro</td><td><code>subdomains_recon</code>, <code>github_secrets_scan</code>, <code>joining_subdomains</code>, <code>diff_domains</code>, <code>organizing_subdomains</code>, <code>infra_data</code>, <code>infra_cloud_provider_label</code>, <code>takeover_scan</code>, <code>asn_sweep</code>+<code>ptr_sweep</code>, <code>nmap_scan</code>, <code>shodan_scan</code>, <code>s3_bucket_scan</code> → <code>domains_found.txt</code>, <code>domains_alive.txt</code>, <code>infra_*.txt</code>, <code>infra_cloud_providers.txt</code>, <code>domains_takeover.txt</code>, <code>s3_buckets_found.txt</code>, <code>github_secrets_findings.txt</code>, <code>github_derived_wordlist.txt</code></td></tr>
+<tr><td><code>... --webapp-discovery --webapp-short-detection</code></td><td>Descoberta de app web viva na lista curta de portas</td><td><code>webapp_alive</code>, <code>webapp_risky_content_scan</code>, <code>webapp_exposure_scan</code>, <code>graphql_introspection_scan</code>, <code>mcp_exposure_scan</code>, <code>webapp_security_headers_scan</code>, <code>webapp_cors_scan</code>, <code>webapp_http_methods_scan</code>, <code>build_consolidated_urls</code>, <code>webapp_tech</code> → <code>webapp_consolidated.txt</code>, <code>mcp_exposure_findings.txt</code>, <code>webapp_security_headers.txt</code>, <code>webapp_cors_findings.txt</code>, <code>webapp_dangerous_methods.txt</code>, <code>webapp_waf_detected.txt</code></td></tr>
+<tr><td><code>... --vhost-check --vhost-probe --vhost-probe-wordlist &lt;arquivo&gt;</code></td><td>Descoberta de vhosts (duas flags independentes, ambas aqui)</td><td><code>vhost_check</code>, <code>vhost_probe</code> → <code>vhost_subdomains_strong/weak.txt</code>, <code>vhost_probe_hits.txt</code>, <code>etc_hosts_file.txt</code> (realimenta <code>build_consolidated_urls</code>)</td></tr>
+<tr><td><code>... --webapp-enum --webapp-wordlists &lt;arquivo&gt;</code></td><td>Brute-force de diretórios/arquivos + screenshots</td><td><code>webapp_enum</code>, <code>robots_txt</code>, <code>sitemap_xml</code>, <code>aquatone_screenshot</code>, <code>git_rebuild</code> (se houver <code>.git/</code> exposto) → <code>webapp/enum/</code>, <code>robots_urls.txt</code>, <code>sitemap_urls.txt</code>, <code>webapp/aquatone/</code></td></tr>
+<tr><td><code>... --webapp-crawler</code></td><td>Crawler de JS, mineração de parâmetros, reflexão</td><td><code>crawler_js</code> (+ <code>beautify_js_files</code>/<code>deobfuscate_js_files</code>/<code>scan_js_api</code>/<code>scan_js_secrets</code>), <code>crawler_params</code> (+ <code>scan_js_params</code>), <code>extract_internal_packages</code>, <code>dependency_confusion_scan</code>, <code>webapp_reflection_scan</code>, <code>webapp_open_redirect_confirm</code>, <code>spider_src</code> → <code>webapp/javascript/</code>, <code>webapp_js_secrets.txt</code> (curado) + <code>webapp_js_secrets_imported.txt</code>/<code>webapp_pii.txt</code> (demais tiers), <code>webapp_js_params.txt</code>, <code>webapp_js_api*</code>, <code>webapp_reflection_candidates.txt</code>, <code>webapp_open_redirect_confirmed.txt</code></td></tr>
+<tr><td><code>... --webapp-xss-confirm</code></td><td><strong>Exploração ativa, opt-in</strong>: confirma com dalfox/sqlmap os candidatos que <code>webapp_reflection_scan</code> já sinalizou — não escaneia o corpus inteiro de novo</td><td><code>webapp_xss_confirm</code> (dalfox), <code>webapp_sqli_confirm</code> (sqlmap) → <code>webapp_xss_confirmed.txt</code>, <code>webapp_sqli_confirmed.txt</code></td></tr>
+<tr><td><code>... --webapp-scan</code></td><td>Scan de vulnerabilidades contra o consolidado</td><td><code>nuclei_scan</code>, <code>nuclei_scan_by_stack</code>, <code>nuclei_cve_enrich</code> → <code>scan/nuclei/nuclei_scan.result</code>, <code>nuclei_web_fuzzing.result</code>, <code>nuclei_cve_enrichment.txt</code></td></tr>
+<tr><td><code>collector-docker --report-up --watch</code> (sem flag de alvo; cada alvo já conhecido precisa ter rodado ao menos uma vez antes, com qualquer subconjunto das linhas acima)</td><td>Deixa o dashboard no ar e passa a re-rodar recon periodicamente para <strong>todo</strong> alvo já presente na tabela <code>targets</code>, reaproveitando a combinação de flags recon-shaping do último run de cada um (persistida em <code>targets.last_recon_args</code>) — sem precisar reinvocar <code>collector-docker</code> a cada ciclo</td><td><code>start_web_report</code>, <code>_collector_watch_loop_start</code> → <code>_collector_watch_cycle</code> (a cada <code>watch_interval_hours</code>, default 24h em <code>conf.d/operation.conf</code>) dispara <code>collector -d &lt;alvo&gt; &lt;últimas flags&gt;</code> por alvo</td></tr>
+</tbody>
+</table>
+
+<p>A última linha é a combinação mais completa em outro sentido: não soma mais uma etapa de scan, soma a automação de repetir qualquer uma das etapas acima indefinidamente, sem operador presente.</p>
+
+<p><strong>B. Retomando por etapa — "já fiz X, agora só quero Y"</strong></p>
+
+<p>Toda reutilização abaixo depende do <code>recon_YYYYMMDD/</code> (ou <code>url_YYYYMMDD/</code>) mais recente contra o mesmo alvo — <code>create_directory_structure</code> escolhe automaticamente o mais recente que tenha <code>domains_alive.txt</code> (veja §3, passo 7). As mensagens de erro citadas são o texto literal de <code>check_parameter_dependency()</code> em <code>functions/check_execution.sh</code>.</p>
+
+<table>
+<thead>
+<tr><th>Quero fazer</th><th>Comando</th><th>Depende de</th><th>Erro se faltar</th></tr>
+</thead>
+<tbody>
+<tr><td>Já rodei <code>-r</code>, agora só quero <code>-wd</code></td><td><code>collector-docker -d example.com --webapp-discovery --webapp-short-detection</code></td><td><code>domains_alive.txt</code> de um <code>-r</code> anterior</td><td><em>"The -wd|--webapp-discovery option requires -r|--recon to discover alive domains first. Run with -r|--recon to generate domains_alive.txt, then run web application discovery."</em></td></tr>
+<tr><td>Já tenho <code>-wd</code>, agora só quero <code>-wc</code></td><td><code>collector-docker -d example.com --webapp-crawler</code></td><td><code>webapp_consolidated.txt</code> de um <code>-wd</code> anterior</td><td><em>"The -wc|--webapp-crawler option requires -wd|--webapp-discovery to discover web applications first. Run with -wd|--webapp-discovery (and -wsd, -wld, or -wcp) to generate webapp_consolidated.txt, then run crawler."</em></td></tr>
+<tr><td>Só quero <code>-ws</code> (nuclei) contra as URLs já existentes</td><td><code>collector-docker -d example.com --webapp-scan</code></td><td><code>webapp_consolidated.txt</code> de um <code>-wd</code> anterior</td><td><em>"The -ws|--webapp-scan option requires -wd|--webapp-discovery to discover web applications first. Run with -wd|--webapp-discovery (and -wsd, -wld, or -wcp) to generate webapp_consolidated.txt, then run scan."</em></td></tr>
+<tr><td>Só quero <code>-we</code> (fuzzing de diretórios/arquivos) isolado</td><td><code>collector-docker -d example.com --webapp-enum --webapp-wordlists /opt/collector/wordlists/common.txt</code></td><td><code>webapp_consolidated.txt</code> de um <code>-wd</code> anterior <strong>e</strong> <code>-ww</code> na própria chamada</td><td><em>"The -we|--webapp-enum option requires -wd|--webapp-discovery to discover web applications first..."</em> (sem <code>webapp_consolidated.txt</code>) ou <em>"The -we|--webapp-enum option requires at least one wordlist for directory and file discovery. Add -ww|--webapp-wordlists /path/to/wordlist to specify wordlists for enumeration."</em> (sem <code>-ww</code>)</td></tr>
+<tr><td>Só quero o dashboard no ar contra resultados existentes, sem recon novo</td><td><code>collector-docker --report-up</code></td><td>um <code>collector-results</code> existente em <code>support/database/</code></td><td>mensagem de <code>run_web_report</code>: <em>"${tag}: ${collector_db_name} not found at ${db}."</em> seguida de <em>"no scan has completed on this outputs dir, so there is nothing to render."</em> (veja §5.5)</td></tr>
+<tr><td>Só quero o servidor MCP, sem recon</td><td><code>collector-docker --mcp-up</code></td><td><code>collector_mcp_transport="streamable-http"</code> em <code>conf.d/operation.conf</code> (default é <code>"stdio"</code>)</td><td><em>"${tag}: collector_mcp_transport is '${collector_mcp_transport}', not 'streamable-http'."</em> seguida da dica para ajustar o config (veja §5.6)</td></tr>
+<tr><td><code>-sd|--shutdown</code> isolado</td><td><code>collector-docker --shutdown</code></td><td>nada — encerra o que estiver no ar (dashboard e/ou MCP), é no-op para o que já estiver parado</td><td>combinar com qualquer outra flag é rejeitado: <em>"-sd|--shutdown must be used alone, with no other parameters."</em> (checado tanto pelo <code>collector-docker</code> no host quanto pelo <code>collector</code> dentro do container — veja §5.5)</td></tr>
+<tr><td>Só validar a configuração, sem gerar tráfego</td><td>—</td><td>ver <strong>§5.1</strong> (<code>-dr|--dry-run</code>) — não repetido aqui</td><td>—</td></tr>
+</tbody>
+</table>
+
+<p><strong>C. Regras de dependência entre flags — referência rápida</strong></p>
+
+<ul>
+<li><code>-wd|--webapp-discovery</code> exige <code>-r|--recon</code> (ou um <code>domains_alive.txt</code> de um <code>-r</code> anterior) <strong>e</strong> um modo de detecção de porta: <code>-wsd</code>, <code>-wld</code> ou <code>-wcp</code>.</li>
+<li><code>-wc|--webapp-crawler</code>, <code>-ws|--webapp-scan</code> e <code>-we|--webapp-enum</code> exigem <code>-wd|--webapp-discovery</code> (ou um <code>webapp_consolidated.txt</code> de um <code>-wd</code> anterior); <code>-we</code> exige também <code>-ww|--webapp-wordlists</code>.</li>
+<li><code>-vc|--vhost-check</code> e <code>-vp|--vhost-probe</code> exigem <code>-wd|--webapp-discovery</code>; <code>-vp</code> exige também <code>-vpw|--vhost-probe-wordlist</code>. São independentes entre si — use uma ou as duas.</li>
+<li><code>-wxc|--webapp-xss-confirm</code> só dispara combinada com <code>-wc|--webapp-crawler</code> — sem crawler não há <code>webapp_reflection_candidates.txt</code> para confirmar, então a flag simplesmente não tem efeito sozinha (não há uma checagem dedicada rejeitando a combinação; o gate real é <code>webapp_xss_confirm_check</code> só ser consultado dentro dos blocos de crawler em <code>functions/domains_recon.sh</code>).</li>
+<li><code>-w|--watch</code> só é aceito combinado com <code>-ru|--report-up</code> <strong>sem</strong> nenhuma flag de alvo (<code>-d</code>/<code>-dl</code>/<code>-u</code>) — qualquer outra combinação é rejeitada: <em>"The -w|--watch option requires -ru|--report-up — a watch cycle is only useful while the dashboard container stays up to run it."</em></li>
+<li><code>-ru|--report-up</code> e <code>-mu|--mcp-up</code> sozinhos (sem flag de alvo) não disparam nenhum recon — apenas sobem o serviço correspondente contra o que já existe em <code>support/database/</code>.</li>
+<li><code>-sd|--shutdown</code> precisa ser usado isolado — qualquer outra flag junto é rejeitada com erro de uso, verificado tanto no <code>collector-docker</code> (host) quanto no <code>collector</code> (dentro do container).</li>
+</ul>
+
+
+<p><strong>D. Exemplo guiado — etapas encadeadas (com dependência explícita)</strong></p>
+
+<p>O comando mais completo possível numa chamada só — todo o pipeline contra um domínio, de ponta a ponta — é:</p>
+
+<pre><code>collector-docker -d dominio.com -r -wd -wsd -vc -vp -vpw wordlist_vhost.txt -we -ww wordlist_dirs.txt -wc -wxc -ws</code></pre>
+
+<p>Dá pra quebrar esse mesmo pipeline em etapas separadas — por exemplo, pra revisar os achados de uma etapa antes de decidir rodar a próxima, ou rodá-las em janelas de tempo diferentes:</p>
+
+<table>
+<thead>
+<tr><th>#</th><th>Comando</th><th>Depende de</th><th>Erro se a dependência faltar</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td><code>collector-docker -d dominio.com -r</code></td><td>nada — é o ponto de partida</td><td>—</td></tr>
+<tr><td>2</td><td><code>collector-docker -d dominio.com -wd -wsd -vc -vp -vpw wordlist_vhost.txt</code></td><td><code>domains_alive.txt</code> da etapa 1</td><td><em>"The -wd|--webapp-discovery option requires -r|--recon to discover alive domains first..."</em></td></tr>
+<tr><td>3</td><td><code>collector-docker -d dominio.com -we -ww wordlist_dirs.txt</code></td><td><code>webapp_consolidated.txt</code> da etapa 2</td><td><em>"The -we|--webapp-enum option requires -wd|--webapp-discovery to discover web applications first..."</em></td></tr>
+<tr><td>4</td><td><code>collector-docker -d dominio.com -wc -wxc</code></td><td><code>webapp_consolidated.txt</code> da etapa 2 (não da 3)</td><td><em>"The -wc|--webapp-crawler option requires -wd|--webapp-discovery to discover web applications first..."</em></td></tr>
+<tr><td>5</td><td><code>collector-docker -d dominio.com -ws</code></td><td><code>webapp_consolidated.txt</code> da etapa 2 (não da 3 ou 4)</td><td><em>"The -ws|--webapp-scan option requires -wd|--webapp-discovery to discover web applications first..."</em></td></tr>
+</tbody>
+</table>
+
+<p><strong>Cada etapa depende da anterior ter rodado contra o mesmo domínio — isso é dependência de dado, não bug.</strong> Cada uma checa se o arquivo que ela precisa já existe no run mais recente daquele domínio (<code>create_directory_structure</code> escolhe automaticamente o <code>recon_*/</code> mais recente que tenha o arquivo certo — veja §3, passo 7). Pular uma etapa (por exemplo, rodar a etapa 3 sem nunca ter rodado a etapa 2 antes) <strong>não trava nem falha silenciosamente</strong> — o collector imprime a mensagem de erro exata da coluna acima e para, antes de tentar qualquer coisa. Rodar fora de ordem não é "o collector não funciona", é a checagem de dependência fazendo exatamente o que ela deveria fazer.</p>
+
+<p>Duas ressalvas sobre separar em etapas assim:</p>
+
+<ul>
+<li><strong>A etapa 2 não dá pra quebrar mais</strong> — <code>-vc</code>/<code>-vp</code> exigem a <strong>flag</strong> <code>-wd</code> presente na própria chamada (não um <code>webapp_consolidated.txt</code> já existente), diferente das etapas 3-5. Não existe jeito de rodar vhost numa chamada separada reaproveitando um <code>-wd</code> anterior; elas têm que vir sempre juntas.</li>
+<li><strong>Rodar as etapas 4/5 separadas da 3 cobre menos URL do que rodá-las juntas.</strong> <code>-wc</code>/<code>-ws</code> sozinhas processam só <code>webapp_consolidated.txt</code>; não pegam as URLs que a etapa 3 (<code>-we</code>) descobriu via <code>robots.txt</code>/<code>sitemap.xml</code> (<code>robots_urls.txt</code>/<code>sitemap_urls.txt</code>). Pra cobertura completa incluindo essas URLs, rode <code>-wc</code>/<code>-ws</code> <strong>junto</strong> com <code>-we</code> na mesma chamada: <code>collector-docker -d dominio.com -we -ww wordlist_dirs.txt -wc -wxc -ws</code>.</li>
+</ul>
+
+
+<h2>6. Mais detalhes</h2>
+
+<p>Para a referência completa de todas as flags, variáveis de ambiente do wrapper (<code>COLLECTOR_IMAGE</code>, <code>OUTPUTS_DIR</code>, <code>WORDLISTS_DIR</code>, <code>DATABASE_DIR</code>, <code>CONF_D_DIR</code>, <code>WEB_REPORT_HOST_ADDRESS</code>, <code>WEB_REPORT_HOST_PORT</code>, <code>MCP_HOST_ADDRESS</code>, <code>MCP_HOST_PORT</code>, <code>NOTIFY_CONFIG</code>), parâmetros do <code>conf.d/*.conf</code> (timeouts, threads, listas de portas, chaves de API, opções do Cloudflare quick-tunnel), templates de cron/systemd, integração com o <code>projectdiscovery/notify</code>, schema do banco SQLite e consultas prontas, <strong>consulte o <code>README.md</code> do repositório do collector</strong>.</p>
+
+<blockquote class="warn">
+<p><strong>Aviso:</strong> o collector gera um volume significativo de tráfego. Use apenas contra alvos para os quais você tenha autorização explícita.</p>
+</blockquote>
+
+<footer class="back-link"><a href="index.html">← Voltar ao índice</a></footer>
+
+</div>
+</body>
+</html>
