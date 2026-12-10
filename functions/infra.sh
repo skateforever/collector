@@ -108,6 +108,50 @@ infra_data(){
     fi
 }
 
+# infra_cloud_provider_label — item 2.7. infra_as.txt (populated above by
+# infra_data(), whois.cymru.com -v output, pipe-separated with AS Name as
+# field 7 — same real format functions/llm_prompt.sh's _llm_infra_summary()
+# already parses for item 2.2) carries raw ASN data per IP, never
+# classified into a provider label. infra_data()'s own netblock sweep a
+# few lines above already greps a short provider list (Google, Microsoft,
+# Azure, AWS, Amazon, Cloudflare) OUT of the AS Name field to skip
+# cloud-provider IPs before the whois-block sweep — same real substrings,
+# reused here (plus a few more) as a label map instead of an exclusion
+# filter. Zero network call: this only reads+labels a file infra_data()
+# already wrote to disk, so there's nothing for log_source_error() to
+# report on a real failure — the only failure mode is a missing/empty
+# input, handled by a silent early return like _llm_infra_summary() does
+# for the same file.
+infra_cloud_provider_label(){
+    local as_file="${report_dir}/infra_as.txt"
+    [[ -s "${as_file}" ]] || return 0
+    [[ -s "${collector_asn_provider_map}" ]] || return 0
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Labeling cloud providers from ASN... "
+    : > "${report_dir}/infra_cloud_providers.txt"
+    local fragment provider
+    while IFS='|' read -r fragment provider; do
+        [[ -z "${fragment}" || "${fragment}" =~ ^[[:space:]]*# ]] && continue
+        # NR>1 skips the one-time header line infra_data() writes before
+        # the whois loop; NF>=7 guards a malformed/short whois reply from
+        # producing a bogus match. Both the AS Name (field 7) and IP
+        # (field 2) are whitespace-padded in the real whois.cymru.com -v
+        # output, trimmed here the same way _llm_infra_summary() already
+        # does for field 7.
+        awk -F'|' -v frag="${fragment}" -v prov="${provider}" '
+            NR>1 && NF>=7 {
+                name=$7; gsub(/^[ \t]+|[ \t]+$/, "", name)
+                ip=$2;   gsub(/^[ \t]+|[ \t]+$/, "", ip)
+                if (name != "" && index(toupper(name), toupper(frag)) > 0) {
+                    print ip "\t" name "\t" prov
+                }
+            }
+        ' "${as_file}" >> "${report_dir}/infra_cloud_providers.txt"
+    done < "${collector_asn_provider_map}"
+    [[ -s "${report_dir}/infra_cloud_providers.txt" ]] && \
+        sort -u -o "${report_dir}/infra_cloud_providers.txt" "${report_dir}/infra_cloud_providers.txt"
+    # echo "Done!"
+}
+
 # nmap_scan and shodan_scan were moved to scans/nmap.sh and scans/shodan.sh
 # so the IP-surface scanners live next to nuclei_scan (web vuln scan) in
 # one dedicated directory. The collector main sources scans/*.sh after

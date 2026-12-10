@@ -102,6 +102,36 @@ build_llm_prompt(){
         "sitemap_urls.txt"
         "webapp_js_secrets.txt"
         "webapp_js_params.txt"
+        "webapp_params.txt"
+        "webapp_reflection_candidates.txt"
+        "webapp_xss_confirmed.txt"
+        "webapp_sqli_confirmed.txt"
+        "webapp_403_bypass.txt"
+        "webapp_internal_packages.txt"
+        "dependency_confusion_candidates.txt"
+        "webapp_jwt_findings.txt"
+        "webapp_keyhack_results.txt"
+        "webapp_risky_content.txt"
+        "webapp_saas_misconfig.txt"
+        "webapp_graphql_introspection.txt"
+        "github_secrets_findings.txt"
+        "github_derived_wordlist.txt"
+        "s3_buckets_found.txt"
+        # The 5 entries below are produced by scanners this session's
+        # concurrent agents are implementing in parallel with item 0.4
+        # (items 1.9/1.11/1.12/1.13, 1.10, 2.7, 2.8) — added speculatively
+        # from docs/TODO.md's own spec since the producing code hadn't
+        # landed on `testing` yet when this array was last synced. Each
+        # one is a no-op via llm_emit_artifact's existing `[[ ! -s ]]`
+        # guard until its scanner actually lands and writes the file, so
+        # listing them early is safe either way.
+        "webapp_security_headers.txt"
+        "webapp_cors_findings.txt"
+        "webapp_open_redirect_confirmed.txt"
+        "webapp_dangerous_methods.txt"
+        "webapp_waf_detected.txt"
+        "infra_cloud_providers.txt"
+        "nuclei_cve_enrichment.txt"
         "scan/nmap/nmap_scan.txt"
         "scan/nuclei/nuclei_scan.result"
         "scan/nuclei/nuclei_scan_diff.txt"

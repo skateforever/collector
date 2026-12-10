@@ -32,7 +32,16 @@
 #    (Pinpoint specific subdomains/IPs that look most promising or vulnerable)
 #
 # ## 3. Triage & Analysis of Automated Findings
-#    (Analyze findings from nuclei, nmap, and js_secrets/js_params. Flag suspicious tokens/sinks)
+#    (Analyze findings from nuclei, nmap, and js_secrets/js_params, plus
+#     whichever of the following are present: missing security headers,
+#     CORS misconfiguration, confirmed open redirects, dangerous HTTP
+#     methods, WAF detection, SaaS/CMS misconfiguration fingerprints,
+#     GraphQL introspection, S3 bucket exposure, dependency-confusion
+#     candidates, GitHub-sourced secrets, JWT findings, validated leaked
+#     API keys, cloud-provider-labeled infrastructure. Flag suspicious
+#     tokens/sinks. If nuclei_cve_enrichment is present, use its CVSS
+#     score/description for any CVE-tagged nuclei finding instead of
+#     guessing severity from the template name alone.)
 #
 # ## 4. Tactical Attack Plan & Next Steps (THE MAIN SECTION)
 #    (Provide concrete manual testing methodologies, parameter fuzzing ideas,
@@ -62,6 +71,28 @@
 # robots_urls                     — paths extracted from robots.txt
 # webapp_js_secrets               — hardcoded keys/tokens/JWTs in JS
 # webapp_js_params                — param names + DOM/JS sinks worth poking
+# webapp_params                   — raw crawled URL params (waybackurls/katana), pre-sink-classification
+# webapp_reflection_candidates    — params that reflect a unique marker unencoded (XSS candidate)
+# webapp_xss_confirmed            — dalfox-confirmed XSS against reflection candidates (opt-in scan)
+# webapp_sqli_confirmed           — sqlmap-confirmed SQLi (opt-in scan)
+# webapp_403_bypass               — paths that returned 403 but bypassed via header/path mutation
+# webapp_internal_packages        — private-scope JS import names found in crawled code
+# dependency_confusion_candidates — internal package names unclaimed on the public npm registry
+# webapp_jwt_findings             — JWT algorithm-confusion/weak-secret analysis
+# webapp_keyhack_results          — leaked API keys confirmed still active against the real provider
+# webapp_risky_content            — generic risk signals in response bodies (debug mode, stack traces, dir listing)
+# webapp_saas_misconfig           — SaaS/CMS misconfiguration fingerprint hits (Jira, Grafana, AEM, etc.)
+# webapp_graphql_introspection    — hosts with GraphQL introspection enabled
+# webapp_security_headers         — hosts missing HSTS/CSP/X-Frame-Options/X-Content-Type-Options
+# webapp_cors_findings            — hosts reflecting an arbitrary Origin (+ credentials flag)
+# webapp_open_redirect_confirmed  — confirmed open redirects (not just candidate params)
+# webapp_dangerous_methods        — hosts allowing PUT/DELETE/TRACE via OPTIONS
+# webapp_waf_detected             — hosts behind a detected WAF (excluded from active scan)
+# github_secrets_findings         — secrets found in cloned GitHub repos matching this target
+# github_derived_wordlist         — identifiers/routes mined from those same repos
+# s3_buckets_found                — S3 bucket name permutations found public-read or existing-private
+# infra_cloud_providers           — ASN entries labeled by cloud provider (AWS/Azure/GCP/Cloudflare/...)
+# nuclei_cve_enrichment           — CVSS score + description per CVE-tagged nuclei finding, via the NVD API
 # scan/nmap/nmap_scan             — port + service fingerprints
 # scan/nuclei/nuclei_scan*        — template-based findings
 # scan/nuclei/nuclei_web_fuzzing  — fuzzing-template findings

@@ -175,6 +175,7 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "ips":                         {"file": "infra_ipv4.txt",                   "label": "IPs",                       "hint": "ip"},
     "infra_as":                    {"file": "infra_as.txt",                     "label": "AS / BGP info",             "hint": "raw"},
     "infra_blocks":                {"file": "infra_blocks.txt",                 "label": "Netblocks",                 "hint": "raw"},
+    "cloud_providers":             {"file": "infra_cloud_providers.txt",        "label": "Cloud provider by ASN",     "hint": "raw"},
     "s3_buckets":                  {"file": "s3_buckets_found.txt",             "label": "S3 buckets found",          "hint": "raw"},
     # Web
     "webapp_consolidated":         {"file": "webapp_consolidated.txt",          "label": "Consolidated URLs",         "hint": "url"},
@@ -189,6 +190,12 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "reflection":                  {"file": "webapp_reflection_candidates.txt", "label": "Reflected parameter candidates", "hint": "url"},
     "bypass_403":                  {"file": "webapp_403_bypass.txt",            "label": "403 bypass hits",           "hint": "url"},
     "dependency_confusion":        {"file": "dependency_confusion_candidates.txt", "label": "Dependency confusion candidates", "hint": "comment"},
+    "open_redirect":               {"file": "webapp_open_redirect_confirmed.txt", "label": "Confirmed open redirects", "hint": "url"},
+    "security_headers":            {"file": "webapp_security_headers.txt",      "label": "Missing security headers", "hint": "host"},
+    "cors":                        {"file": "webapp_cors_findings.txt",          "label": "CORS misconfiguration",     "hint": "host"},
+    "http_methods":                {"file": "webapp_dangerous_methods.txt",      "label": "Dangerous HTTP methods enabled", "hint": "host"},
+    "waf_detected":                {"file": "webapp_waf_detected.txt",           "label": "WAF detected (excluded from active scan)", "hint": "host"},
+    "cve_enrichment":              {"file": "nuclei_cve_enrichment.txt",         "label": "CVE details (NVD)",         "hint": "comment"},
 }
 
 

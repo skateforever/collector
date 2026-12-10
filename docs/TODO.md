@@ -144,6 +144,60 @@ inequívoco, sem meio-termo MEDIUM aqui). `_TAKEOVER_SEVERITY` (`app.py`/
 `collector-mcp.py`) já mapeia STRONG→high — zero mudança de dashboard
 necessária.
 
+#### 0.4. ~~Sincronizar as superfícies voltadas a LLM (bundle, header de prompt, docstrings do MCP) com os achados novos~~ **done — `functions/llm_prompt.sh`: array `artifacts` ganhou 20 entradas reais confirmadas contra o código de produção (`webapp_params.txt`, `webapp_reflection_candidates.txt`, `webapp_xss_confirmed.txt`/`webapp_sqli_confirmed.txt`, `webapp_403_bypass.txt`, `webapp_internal_packages.txt`/`dependency_confusion_candidates.txt`, `webapp_jwt_findings.txt`, `webapp_keyhack_results.txt`, `webapp_risky_content.txt`, `webapp_saas_misconfig.txt`, `webapp_graphql_introspection.txt`, `github_secrets_findings.txt`/`github_derived_wordlist.txt`, `s3_buckets_found.txt`) + 7 entradas especulativas marcadas em comentário (itens 1.9/1.10/1.11/1.12/1.13/2.7/2.8, sendo implementados em paralelo nesta rodada — `llm_emit_artifact()` já ignora arquivo ausente, então listar antecipado é seguro). `webapp_pii.txt` NÃO foi adicionado — confirmado que 0.5.4 (split curado/importado) ainda não aterrissou, PII continua dentro de `webapp_js_secrets.txt`. `llm-header.txt`: seção 3 (triagem) e o glossário de artefatos atualizados com as categorias novas, incluindo nota condicional sobre `nuclei_cve_enrichment.txt` (2.8). `collector-mcp.py`: `get_findings()`'s docstring já estava sincronizada com as 6 fontes reais de `ingest_findings()` (mantida por outro item anterior) e `list_artifact_kinds()` já é dinâmica — nenhuma edição necessária em nenhum dos dois, confirmado por leitura, não suposição.**
+
+O collector tem 3 trilhos de exportação pra IA: `llm-prompt.txt`
+(`functions/llm_prompt.sh`, whitelist fixa concatenada + header de
+instrução), `collector-report-<target>.json` (`functions/llm_json.sh`,
+varre `report_dir` inteiro dinamicamente — não tem esse problema) e o
+servidor MCP (`support/mcp/collector-mcp.py`, tools read-only sobre o
+SQLite). O array `artifacts` de `build_llm_prompt()` é uma whitelist
+**fixa** de nomes de arquivo — e não foi atualizado conforme a sessão foi
+adicionando scanners novos. Resultado: um LLM recebendo `llm-prompt.txt`
+hoje é cego pra ~15 categorias de achado que o collector já produz
+(security headers, CORS, open redirect confirmado, métodos HTTP
+perigosos, WAF detectado, SaaS misconfig, GraphQL introspection, S3
+buckets, dependency confusion, secrets de repositório GitHub, JWT
+findings, keyhack, PII/risky-content, JS secrets importados). O header
+do prompt (`support/runtime/prompts/llm-header.txt`) tem a mesma lacuna:
+pede "triagem de achados do nuclei, nmap e js_secrets/js_params" sem
+mencionar nenhuma das categorias novas.
+
+```
+functions/llm_prompt.sh                        (array `artifacts`, adicionar as entradas que faltam)
+support/runtime/prompts/llm-header.txt         (seção 3 "Triage & Analysis", citar as categorias novas)
+support/mcp/collector-mcp.py                   (docstrings de get_findings()/list_artifact_kinds(), citar as fontes novas da tabela findings)
+```
+- `functions/llm_prompt.sh`: acrescentar ao array `artifacts` (em ordem,
+  junto das entradas já existentes do mesmo tema) — `webapp_security_headers.txt`,
+  `webapp_cors_findings.txt`, `webapp_open_redirect_confirmed.txt`,
+  `webapp_dangerous_methods.txt`, `webapp_waf_detected.txt`,
+  `webapp_reflection_candidates.txt`, `webapp_xss_confirmed.txt`,
+  `webapp_sqli_confirmed.txt`, `webapp_403_bypass.txt`,
+  `webapp_internal_packages.txt`, `dependency_confusion_candidates.txt`,
+  `github_secrets_findings.txt`, `github_derived_wordlist.txt`,
+  `webapp_jwt_findings.txt`, `webapp_keyhack_results.txt`,
+  `webapp_saas_misconfig.txt`, `webapp_graphql_introspection.txt`,
+  `s3_buckets_found.txt`, `webapp_pii.txt`, `webapp_risky_content.txt`,
+  `webapp_js_secrets_imported.txt` — confirmar nome exato de cada arquivo
+  lendo a função real que o produz antes de adicionar (alguns podem ter
+  sido nomeados diferente do que o texto do item original sugeria,
+  mesmo cuidado já tomado em itens anteriores desta sessão).
+- `llm-header.txt`: expandir a seção "## 3. Triage & Analysis of Automated
+  Findings" pra citar as categorias novas por nome, e adicionar uma nota
+  curta sobre correlacionar o enriquecimento de CVE (item 2.8) quando
+  presente.
+- `collector-mcp.py`: `get_findings()` já lê a tabela `findings` (item
+  2.1), que hoje tem 5 fontes reais (`nuclei_scan.result`,
+  `nuclei_web_fuzzing.result`, `domains_takeover.txt`,
+  `webapp_saas_misconfig.txt`, `webapp_graphql_introspection.txt`,
+  `s3_buckets_found.txt`) — atualizar a docstring pra listar essas fontes
+  explicitamente, já que um agente MCP decide se vale chamar a tool
+  com base no que a docstring promete.
+- **Esforço: baixo.** É sincronização de lista — nenhuma lógica nova,
+  nenhum scanner novo; o cuidado real é não esquecer nenhum arquivo e
+  confirmar o nome exato de cada um contra o código real.
+
 ### Etapa 0.5 — ruleset de regex: secrets/params
 
 Hoje `support/runtime/patterns/secrets.txt` (27 linhas) + `params.txt` (46
@@ -671,6 +725,161 @@ github_wordlist_build(){
 acumulando em `tmp_dir` entre runs) é o trabalho real; `scan_js_secrets` em
 si precisa de zero mudança.
 
+#### 1.9. ~~Security headers check (HSTS, CSP, X-Frame-Options, X-Content-Type-Options)~~ **done — `webapp_security_headers_scan()` nova em `functions/webapp_discovery.sh` (mesmo arquivo de `webapp_alive`), checa os 4 headers via `curl -I` por host vivo. Ausência é resultado normal (não logado como erro); falha real de curl vai por `log_source_error()`. Saída `webapp_security_headers.txt`, entrada `security_headers` em `ARTIFACT_KINDS`/`collector-mcp.py`. Chamada nos 2 call sites onde `webapp_alive` já roda.**
+
+Nenhum equivalente hoje. Cabeçalhos de segurança ausentes por subdomínio vivo
+— sinal de baixo custo, alto volume (praticamente todo host tem alguma
+lacuna) que serve de triagem rápida de postura de segurança.
+
+```
+functions/webapp_discovery.sh      (função nova, mesmo arquivo de webapp_alive)
+```
+```bash
+webapp_security_headers_scan(){
+    local alive_file="$1"          # domains_alive.txt
+    local url headers missing
+    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Checking security headers... "
+    : > "${report_dir}/webapp_security_headers.txt"
+    while IFS= read -r url; do
+        headers="$(curl "${curl_options_fast[@]}" -s -I "https://${url}")"
+        missing=""
+        echo "${headers}" | grep -qi "strict-transport-security" || missing+="HSTS,"
+        echo "${headers}" | grep -qi "content-security-policy"    || missing+="CSP,"
+        echo "${headers}" | grep -qi "x-frame-options"            || missing+="X-Frame-Options,"
+        echo "${headers}" | grep -qi "x-content-type-options"     || missing+="X-Content-Type-Options,"
+        [[ -n "${missing}" ]] && echo -e "${url}\t${missing%,}" >> "${report_dir}/webapp_security_headers.txt"
+    done < "${alive_file}"
+    echo "Done!"
+}
+```
+- Chamada em `domains_recon.sh`, mesmo ponto onde `webapp_alive` já roda.
+- Dashboard: `"security_headers": {"file": "webapp_security_headers.txt", "label": "Missing security headers", "hint": "host"}`.
+- **Esforço: baixo.** Loop de curl + grep contra um cabeçalho HTTP já obtido em toda
+  outra chamada — a única decisão real é quais headers valem o ruído (começar pelos 4
+  mais comuns evita listar HPKP/Expect-CT, já obsoletos).
+
+#### 1.10. ~~Open Redirect: confirmação ativa, não só candidato~~ **done — `webapp_open_redirect_confirm()` (`functions/webapp_crawler.sh`, irmã de `webapp_reflection_scan()` — 1.3) testa só nomes de parâmetro em `collector_open_redirect_params` (`conf.d/functions.conf`, array curto, não wordlist), substitui o valor por uma URL `.invalid` (impossível resolver de verdade) e confirma via `%{redirect_url}` do próprio curl — comparação de string exata contra o destino real do redirect, não suposição sobre o corpo da resposta. Saída em `webapp_open_redirect_confirmed.txt`, dashboard (`open_redirect` em `ARTIFACT_KINDS`/`collector-mcp.py`), chamada nos mesmos 3 pontos onde `webapp_reflection_scan()` já roda em `functions/domains_recon.sh`.**
+
+`support/runtime/patterns/params.txt`'s `OPEN_REDIRECT` já marca candidato via grep em
+JS baixado (passivo) — mas nunca testa se o redirect de fato acontece. Mesmo
+princípio de "candidato → confirmação" já usado pelo item 1.3 (reflection scanning) e
+1.5 (XSS/SQLi confirm).
+
+```
+functions/webapp_crawler.sh      (função nova, mesmo arquivo de webapp_reflection_scan — item 1.3)
+```
+```bash
+webapp_open_redirect_confirm(){
+    local urls_file="$1"            # webapp_consolidated.txt (urls com query string)
+    local marker="https://c0llector-redirect-probe.invalid/"
+    local url param probe_url location
+    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Confirming open redirect candidates... "
+    : > "${report_dir}/webapp_open_redirect_confirmed.txt"
+    while IFS= read -r url; do
+        [[ "${url}" == *"?"* ]] || continue
+        for param in $(echo "${url}" | grep -oP '(?<=[?&])(url|redirect|next|return|dest|continue)(?==)'); do
+            probe_url="$(echo "${url}" | sed "s/${param}=[^&]*/${param}=$(printf '%s' "${marker}" | sed 's/[&/\]/\\&/g')/")"
+            location="$(curl "${curl_options_fast[@]}" -s -o /dev/null -w '%{redirect_url}' "${probe_url}")"
+            [[ "${location}" == "${marker}"* ]] && echo -e "${url}\t${param}" >> "${report_dir}/webapp_open_redirect_confirmed.txt"
+        done
+    done < "${urls_file}"
+    echo "Done!"
+}
+```
+- Lista de nomes de parâmetro (`url`, `redirect`, `next`, etc.) fica em
+  `conf.d/functions.conf` (`collector_open_redirect_params`), não hardcoded.
+- Dashboard: `"open_redirect": {"file": "webapp_open_redirect_confirmed.txt", "label": "Confirmed open redirects", "hint": "url"}`.
+- **Esforço: médio.** A lógica de confirmação é simples (um curl + comparação de
+  `%{redirect_url}`); o cuidado real é a lista de nomes de parâmetro não virar uma
+  wordlist gigante testada contra todo parâmetro de toda URL — restringir a nomes
+  plausíveis mantém o custo de request baixo.
+
+#### 1.11. ~~CORS misconfiguration (origin wildcard + credentials)~~ **done — `webapp_cors_scan()` nova em `functions/webapp_discovery.sh` (mesmo arquivo de 1.9), manda `Origin` forjado e checa reflexão em `Access-Control-Allow-Origin` + `Access-Control-Allow-Credentials: true`. Saída `webapp_cors_findings.txt`, entrada `cors` em `ARTIFACT_KINDS`/`collector-mcp.py`.**
+
+Nenhum equivalente hoje. Checagem simples e de alto valor: enviar um `Origin`
+arbitrário e verificar se a resposta reflete esse origin em
+`Access-Control-Allow-Origin` junto com `Access-Control-Allow-Credentials: true` —
+combinação clássica de CORS mal configurado que permite roubo de sessão
+cross-origin.
+
+```
+functions/webapp_discovery.sh      (função nova, mesmo arquivo de 1.9)
+```
+```bash
+webapp_cors_scan(){
+    local alive_file="$1"
+    local url probe_origin headers
+    probe_origin="https://c0llector-cors-probe.invalid"
+    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Checking CORS misconfiguration... "
+    : > "${report_dir}/webapp_cors_findings.txt"
+    while IFS= read -r url; do
+        headers="$(curl "${curl_options_fast[@]}" -s -I -H "Origin: ${probe_origin}" "https://${url}")"
+        if echo "${headers}" | grep -qi "access-control-allow-origin: ${probe_origin}"; then
+            if echo "${headers}" | grep -qi "access-control-allow-credentials: *true"; then
+                echo -e "${url}\treflects-origin-with-credentials" >> "${report_dir}/webapp_cors_findings.txt"
+            else
+                echo -e "${url}\treflects-origin" >> "${report_dir}/webapp_cors_findings.txt"
+            fi
+        fi
+    done < "${alive_file}"
+    echo "Done!"
+}
+```
+- Dashboard: `"cors": {"file": "webapp_cors_findings.txt", "label": "CORS misconfiguration", "hint": "host"}`.
+- **Esforço: baixo.** Mesma forma de 1.9 — um request extra com header forjado por
+  host vivo, sem nenhum scanner novo.
+
+#### 1.12. ~~Dangerous HTTP methods (PUT, DELETE, TRACE habilitados)~~ **done — `webapp_http_methods_scan()` nova em `functions/webapp_discovery.sh` (mesmo arquivo de 1.9/1.11), `curl -X OPTIONS` + grep no header `Allow`. Ausência de `Allow` é resultado comum, não erro. Saída `webapp_dangerous_methods.txt`, entrada `http_methods` em `ARTIFACT_KINDS`/`collector-mcp.py`.**
+
+Nenhum equivalente hoje. `OPTIONS` revela quais métodos o servidor aceita — presença
+de `PUT`/`DELETE`/`TRACE` sem autenticação é achado de triagem rápida.
+
+```
+functions/webapp_discovery.sh      (função nova, mesmo arquivo de 1.9/1.11)
+```
+```bash
+webapp_http_methods_scan(){
+    local alive_file="$1"
+    local url allowed
+    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Checking dangerous HTTP methods... "
+    : > "${report_dir}/webapp_dangerous_methods.txt"
+    while IFS= read -r url; do
+        allowed="$(curl "${curl_options_fast[@]}" -s -X OPTIONS -o /dev/null -D - "https://${url}" | grep -i '^allow:')"
+        echo "${allowed}" | grep -qiE 'PUT|DELETE|TRACE' && echo -e "${url}\t${allowed#*: }" >> "${report_dir}/webapp_dangerous_methods.txt"
+    done < "${alive_file}"
+    echo "Done!"
+}
+```
+- Dashboard: `"http_methods": {"file": "webapp_dangerous_methods.txt", "label": "Dangerous HTTP methods enabled", "hint": "host"}`.
+- **Esforço: baixo.** Request `OPTIONS` + grep no header `Allow` — nenhuma lógica
+  nova, mesmo padrão de 1.9.
+
+#### 1.13. ~~Surfacar detecção de WAF como achado, não só como filtro interno~~ **done — uma linha extra dentro do loop de WAF que já existia em `webapp_alive()` (`functions/webapp_discovery.sh`): quando `webapp_waf_regex` casa, grava `${url}\tWAF detected` em `webapp_waf_detected.txt` em vez de só descartar e excluir a URL de `webapp_urls.txt` (que continua acontecendo, comportamento de filtro inalterado). Entrada `waf_detected` em `ARTIFACT_KINDS`/`collector-mcp.py`.**
+
+`webapp_waf_regex` (`conf.d/functions.conf`) já existe e já roda dentro de
+`functions/webapp_discovery.sh` — mas hoje só serve para **excluir** URLs
+WAF-protegidas de `webapp_urls.txt` (provavelmente pra evitar poluir a lista de
+alvos de scan ativo com hosts que vão bloquear a maioria das requests). O dado
+"esse host está atrás de WAF X" nunca é reportado — é descartado depois de usado
+como filtro.
+
+```
+functions/webapp_discovery.sh      (mesma função que já roda o grep de webapp_waf_regex)
+```
+```bash
+# dentro do loop que já existe em functions/webapp_discovery.sh (linha ~100):
+if curl "${curl_options[@]}" "${curl_proxy_args[@]}" -H "User-agent: ${user_agent}" "${url}" 2>/dev/null \
+    | grep -qiE "${webapp_waf_regex}"; then
+    echo -e "${url}\tWAF detected" >> "${report_dir}/webapp_waf_detected.txt"   # linha nova
+else
+    echo "${url}"
+fi
+```
+- Dashboard: `"waf_detected": {"file": "webapp_waf_detected.txt", "label": "WAF detected (excluded from active scan)", "hint": "host"}`.
+- **Esforço: baixo.** Uma linha extra dentro de um `if` que já existe e já faz
+  exatamente essa checagem — hoje o resultado positivo é simplesmente descartado, só
+  precisa de um `echo` pra um arquivo novo no lugar onde já é descartado.
+
 ### Etapa 2 — infraestrutura: dados que já existem e podem virar sinal melhor
 
 #### 2.1. ~~Esquema do banco: granularidade por achado, não só contagem agregada (pré-requisito de boa parte da Etapa 3)~~ **done — tabela `findings` nova em `collector-results.sql` (CREATE TABLE IF NOT EXISTS, cobre DB novo e existente sem migração extra). `ingest_findings()` em `functions/db_usage.sh` popula uma linha por achado das 4 fontes reais já existentes (nuclei_scan.result, nuclei_web_fuzzing.result, domains_takeover.txt, webapp_saas_misconfig.txt, webapp_graphql_introspection.txt — TODO.md original só previa nuclei+takeover; saas-misconfig/graphql-introspection já existiam por 2.5/2.6/1.1 quando este item foi implementado), com parser bash/awk próprio por fonte espelhando (não compartilhando código com) os parsers Python já existentes em `app.py`. Idempotente por `(domain, run_id, source)` via DELETE antes do INSERT — re-ingerir o mesmo run_id não duplica linha. `first_seen_run_id` carrega o run_id mais antigo entre linhas com o mesmo `(domain, template, url)`, não só repete o run atual — testado de ponta a ponta com dados sintéticos das 4 fontes, confirmando parsing correto, idempotência e o carry-forward do first_seen_run_id entre dois runs.**
@@ -880,6 +1089,106 @@ feature própria.
 
 **Esforço: baixo**, condicionado a 2.5 já existir (reaproveita a função, só
 adiciona linhas de fingerprint).
+
+#### 2.7. ~~Rotular provider de nuvem a partir do ASN/CNAME já coletado~~ **done — `infra_cloud_provider_label()` nova em `functions/infra.sh`, chamada logo depois de `infra_data()` em `functions/domains_recon.sh`. `infra_as.txt` confirmado pipe-separated (`whois.cymru.com -v`, campo 7 = AS Name, mesmo formato que `_llm_infra_summary()` do item 2.2 já documenta) — reaproveita exatamente os mesmos 6 substrings (Google/Microsoft/Azure/AWS/Amazon/Cloudflare) que `infra_data()`'s próprio sweep de netblock já usa pra EXCLUIR IP de cloud provider do whois de bloco, agora como mapa de label em vez de filtro de exclusão. `support/runtime/patterns/asn-to-provider.txt` com 12 providers reais (os 6 do item + Akamai/Fastly/OVH/Oracle Cloud/Vultr/Linode). Saída `<ip>\t<as_name>\t<provider>` em `infra_cloud_providers.txt` (não o dump da linha raw do whois — formato mais consistente com os outros arquivos TAB do projeto), dashboard `cloud_providers` em `ARTIFACT_KINDS`/`collector-mcp.py`. Zero rede, zero scan novo — `index(toupper(...))` em awk em vez de regex, pra não quebrar se um provider tiver caractere especial no nome.**
+
+`sources/asn-sweep.sh` já coleta ASN por IP, mas não classifica isso em "AWS",
+"Cloudflare", "Azure", etc. — fica como número de ASN cru, exigindo lookup manual do
+operador.
+
+```
+support/runtime/patterns/asn-to-provider.txt     (mapa simples: <substring do nome do ASN>|<provider>)
+functions/infra.sh                                (função nova, consome infra_as.txt já existente)
+```
+```
+# asn-to-provider.txt
+AMAZON|AWS
+CLOUDFLARENET|Cloudflare
+MICROSOFT-CORP|Azure
+GOOGLE|GCP
+DIGITALOCEAN|DigitalOcean
+HEROKU|Heroku
+```
+```bash
+infra_cloud_provider_label(){
+    local as_file="${report_dir}/infra_as.txt"     # já existe, coletado por infra_as()
+    [[ -s "${as_file}" ]] || return 0
+    : > "${report_dir}/infra_cloud_providers.txt"
+    while IFS='|' read -r fragment provider; do
+        [[ -z "${fragment}" || "${fragment}" =~ ^[[:space:]]*# ]] && continue
+        grep -i "${fragment}" "${as_file}" | while IFS= read -r line; do
+            echo -e "${line}\t${provider}" >> "${report_dir}/infra_cloud_providers.txt"
+        done
+    done < "${collector_asn_provider_map}"
+}
+```
+- Chamada em `domains_recon.sh`, logo depois de `infra_as` já rodar — zero scan novo,
+  é só rotulagem de dado que já existe em disco.
+- Dashboard: `"cloud_providers": {"file": "infra_cloud_providers.txt", "label": "Cloud provider by ASN", "hint": "raw"}`.
+- **Esforço: baixo.** Mesmo espírito do item 2.2 (AS/Netblock enrichment) — leitura +
+  formatação de arquivo que já existe, sem scan novo. A curadoria do mapa
+  ASN→provider é o único trabalho real, e pode começar pequeno (5-10 providers mais
+  comuns).
+
+#### 2.8. ~~Enriquecimento de CVE via NVD API (dado determinístico, sem IA embutida)~~ **done — `nuclei_cve_enrich()` (`scans/nuclei.sh`) extrai IDs `CVE-YYYY-NNNNN` únicos de `nuclei_scan_file`/`nuclei_web_fuzzing_file` (dedup via `sort -u` antes de consultar), consulta a NVD pública (testado contra a API real com `CVE-2021-44228` — CVSS `10.0` e descrição extraídos corretamente), grava `nuclei_cve_enrichment.txt`. Corrigido um bug real no sketch original: `"${nvd_api_key:+0.6}${nvd_api_key:-6}"` com a key setada produz `"0.6<valor-da-key>"` (lixo), não `"0.6"` — `${var:-default}` só substitui quando a variável está vazia, não quando setada; trocado por um `if` simples. Chamada nos 3 call sites reais de `nuclei_scan_by_stack()` em `domains_recon.sh`. Dashboard: entrada `cve_enrichment` em `ARTIFACT_KINDS`/`collector-mcp.py`.**
+
+O God's Eye faz correlação de CVE via function-calling contra a NVD dentro
+da sua camada de IA local (Ollama) — mas o valor real (CVSS/descrição por
+CVE) não depende de LLM nenhum, é só consulta a uma API pública. `template`
+nos resultados de `nuclei_scan.result`/`nuclei_web_fuzzing.result` já
+carrega o ID do template nuclei entre `[...]` (ver `_NUCLEI_RE` em
+`app.py`), e boa parte dos templates de CVE do nuclei usa o próprio ID do
+CVE como nome de template (`CVE-YYYY-NNNNN`). Extrair esses IDs e
+consultar a NVD (`https://services.nvd.nist.gov/rest/json/cves/2.0`, API
+pública, sem key — key opcional só aumenta o rate limit de 5 req/30s pra
+50 req/30s) dá o mesmo enriquecimento que o God's Eye entrega, sem
+nenhuma dependência de modelo/runtime nova.
+
+```
+scans/nuclei.sh                                   (função nova, mesmo arquivo de nuclei_scan/nuclei_scan_by_stack)
+conf.d/functions.conf                             (nvd_api_key opcional, cap de rate limit)
+```
+```bash
+nuclei_cve_enrich(){
+    local result_files=("${nuclei_scan_file}" "${report_dir}/scan/nuclei/nuclei_web_fuzzing.result")
+    local cve_ids cve_id response cvss desc
+    local -a nvd_auth=()
+    [[ -n "${nvd_api_key}" ]] && nvd_auth=(-H "apiKey: ${nvd_api_key}")
+    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Enriching CVE findings via NVD... "
+    : > "${report_dir}/nuclei_cve_enrichment.txt"
+    cve_ids="$(grep -ohE '^\[CVE-[0-9]{4}-[0-9]+\]' "${result_files[@]}" 2>/dev/null \
+        | tr -d '[]' | sort -u)"
+    [[ -z "${cve_ids}" ]] && { echo "Done! (no CVE-tagged findings)"; return 0; }
+    while IFS= read -r cve_id; do
+        [[ -z "${cve_id}" ]] && continue
+        echo "curl ${nvd_auth[*]} \"https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=${cve_id}\"" >> "${log_execution_file}"
+        response="$(curl "${curl_options[@]}" "${nvd_auth[@]}" \
+            "https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=${cve_id}" 2>>"${log_execution_file}")"
+        cvss="$(echo "${response}" | jq -r '.vulnerabilities[0].cve.metrics.cvssMetricV31[0].cvssData.baseScore // .vulnerabilities[0].cve.metrics.cvssMetricV2[0].cvssData.baseScore // "n/a"' 2>/dev/null)"
+        desc="$(echo "${response}" | jq -r '.vulnerabilities[0].cve.descriptions[0].value // "n/a"' 2>/dev/null | tr '\t\n' '  ')"
+        if [[ "${cvss}" != "n/a" || "${desc}" != "n/a" ]]; then
+            echo -e "${cve_id}\t${cvss}\t${desc:0:200}" >> "${report_dir}/nuclei_cve_enrichment.txt"
+        else
+            log_source_error "nuclei_cve_enrich" "no NVD data for ${cve_id}"
+        fi
+        # Sem key: 5 req/30s (6s de intervalo) — com key: 50 req/30s (0.6s).
+        sleep "${nvd_api_key:+0.6}${nvd_api_key:-6}"
+    done <<< "${cve_ids}"
+    echo "Done! → ${report_dir}/nuclei_cve_enrichment.txt"
+}
+```
+- Chamada logo depois de `nuclei_scan_by_stack()` nos 3 call sites onde
+  `nuclei_scan()` já roda — reaproveita os mesmos 2 arquivos de resultado,
+  nenhuma chamada de rede duplicada por CVE (dedup via `sort -u` antes do
+  loop).
+- Dashboard: `"cve_enrichment": {"file": "nuclei_cve_enrichment.txt", "label": "CVE details (NVD)", "hint": "comment"}`.
+- Sem CVE encontrado é resultado normal (maioria dos templates nuclei não
+  é CVE-named), não é erro; falha real de consulta à NVD (timeout, 404,
+  rate-limit) vai por `log_source_error()`.
+- **Esforço: médio.** A extração de ID é trivial; o cuidado real é o rate
+  limit da NVD sem key (5 req/30s é restritivo pra um alvo com muitos
+  CVEs distintos) — por isso o `sleep` condicional e a key opcional via
+  `conf.d/functions.conf`.
 
 ### Etapa 3 — dashboard: do incremental ao estrutural
 

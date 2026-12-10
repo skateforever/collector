@@ -7,6 +7,7 @@
 #                                                           #
 #   * nuclei_scan                                           #
 #   * nuclei_scan_by_stack                                  #
+#   * nuclei_cve_enrich                                     #
 #                                                           #
 #############################################################
 
@@ -146,4 +147,61 @@ nuclei_scan_by_stack(){
     done < "${tech_map}"
 
     echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Nuclei by-stack pass done."
+}
+
+# nuclei_cve_enrich — item 2.8. nuclei's own result lines already carry
+# the template id as the first bracketed field (see app.py's _NUCLEI_RE),
+# and a CVE-detection template's id is conventionally the CVE id itself
+# (CVE-YYYY-NNNNN). Querying the NVD's public REST API for each unique id
+# found gives the same CVSS/description enrichment God's Eye gets from
+# its local-Ollama CVE-correlation step — no LLM/model dependency needed,
+# it's a deterministic lookup against data that's already structured.
+#
+# nuclei_web_fuzzing_file (functions/check_structure.sh) is defined but
+# nothing in this pipeline writes it yet — read it anyway (guarded by
+# -s) the same defensive way app.py/collector-mcp.py/db_usage.sh already
+# do for that same file, so this keeps working once something does.
+nuclei_cve_enrich(){
+    local -a result_files=("${nuclei_scan_file}" "${nuclei_web_fuzzing_file}")
+    local -a existing_files=()
+    local f cve_ids cve_id response cvss desc
+    local -a nvd_auth=()
+    local nvd_sleep_interval="6"   # 5 req/30s without a key = 1 every 6s
+
+    for f in "${result_files[@]}"; do
+        [[ -n "${f}" && -s "${f}" ]] && existing_files+=("${f}")
+    done
+    [[ "${#existing_files[@]}" -eq 0 ]] && return 0
+
+    if [[ -n "${nvd_api_key}" ]]; then
+        nvd_auth=(-H "apiKey: ${nvd_api_key}")
+        nvd_sleep_interval="0.6"   # 50 req/30s with a key
+    fi
+
+    echo -ne "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Enriching CVE findings via NVD... "
+    : > "${report_dir}/nuclei_cve_enrichment.txt"
+
+    cve_ids="$(grep -ohE '^\[CVE-[0-9]{4}-[0-9]+\]' "${existing_files[@]}" 2>/dev/null \
+        | tr -d '[]' | sort -u)"
+    if [[ -z "${cve_ids}" ]]; then
+        echo "Done! (no CVE-tagged findings)"
+        return 0
+    fi
+
+    while IFS= read -r cve_id; do
+        [[ -z "${cve_id}" ]] && continue
+        echo "curl ${nvd_auth[*]} \"https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=${cve_id}\"" >> "${log_execution_file}"
+        response="$(curl "${curl_options[@]}" "${nvd_auth[@]}" \
+            "https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=${cve_id}" 2>>"${log_execution_file}")"
+        cvss="$(echo "${response}" | jq -r '.vulnerabilities[0].cve.metrics.cvssMetricV31[0].cvssData.baseScore // .vulnerabilities[0].cve.metrics.cvssMetricV2[0].cvssData.baseScore // "n/a"' 2>/dev/null)"
+        desc="$(echo "${response}" | jq -r '.vulnerabilities[0].cve.descriptions[0].value // "n/a"' 2>/dev/null | tr '\t\n' '  ')"
+        if [[ -n "${cvss}" && "${cvss}" != "n/a" ]] || [[ -n "${desc}" && "${desc}" != "n/a" ]]; then
+            echo -e "${cve_id}\t${cvss:-n/a}\t${desc:0:200}" >> "${report_dir}/nuclei_cve_enrichment.txt"
+        else
+            log_source_error "nuclei_cve_enrich" "no NVD data for ${cve_id}"
+        fi
+        sleep "${nvd_sleep_interval}"
+    done <<< "${cve_ids}"
+
+    echo "Done! → ${report_dir}/nuclei_cve_enrichment.txt"
 }
