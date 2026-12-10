@@ -46,7 +46,7 @@ graphql_introspection_scan(){
     : > "${report_dir}/webapp_graphql_introspection.txt"
     while IFS= read -r host; do
         [[ -z "${host}" ]] && continue
-        url="${host}/graphql"
+        url="https://${host}/graphql"
         echo "curl ${curl_options_fast[*]} ${curl_proxy_args[*]} -s -X POST -H \"Content-Type: application/json\" -d '${introspection_query}' \"${url}\"" >> "${log_execution_file}"
         response="$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" -s -X POST -H "Content-Type: application/json" \
             -d "${introspection_query}" "${url}" 2>>"${log_execution_file}")"
