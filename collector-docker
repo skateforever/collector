@@ -485,6 +485,25 @@ for _required_conf in operation functions; do
 done
 unset _required_conf
 
+# -h|--help|help (and bare, no-args invocation) need zero Docker —
+# banner()/usage() are plain bash with no container dependency, so answer
+# them here, the same way -i|--image's own -h|--help short-circuits
+# _image_usage above, instead of letting the image-not-built check below
+# reject a help request with an error that has nothing to do with help.
+if [[ -z "${1:-}" || "${1:-}" == "-h" || "${1:-}" == "--help" || "${1:-}" == "help" ]]; then
+    # red/yellow/reset deliberately left unset (not sourced from
+    # operation.conf): usage()'s echo -e calls then substitute them as
+    # empty, so this stays plain text on any host bash. The container's
+    # own GNU bash interprets operation.conf's "\e[..." color vars fine
+    # through echo -e, but macOS ships bash 3.2, whose echo -e does not
+    # — coloring this host-side path would print the literal "\e[33m"
+    # escape text instead of a color on a Mac.
+    source "${DEFAULT_ROOT}/functions/utils.sh"
+    source "${DEFAULT_ROOT}/functions/usage.sh"
+    banner
+    usage
+fi
+
 # Sanity check: fail fast and clearly if the image isn't built yet, instead
 # of letting `docker run` try (and fail) to pull "collector" from Docker
 # Hub — a confusing "pull access denied" error that has nothing to do with
