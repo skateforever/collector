@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en-US">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>collector documentation</title>
+<meta name="description" content="Index of collector's documentation: usage manual, collaboration guide, architecture/sequence diagrams, and backlog.">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="page">
+
+<h1>collector documentation</h1>
+
+<p class="lang-switch"><a href="index-pt-br.html">Leia isso em Português</a></p>
+
+<p>Entry point into the docs under <code>docs/</code>. The order below is the
+suggested reading order — from day-to-day usage to what only matters if
+you're extending the project.</p>
+
+<ul class="doc-list">
+  <li>
+    <a href="collector_how_works_en-us.md">collector usage manual</a>
+    <p>Repo tree, the full execution flow, every flag/config variable, and
+    the stage-by-stage command reference (§5.8). Main read for anyone who
+    just wants to <strong>use</strong> collector.</p>
+  </li>
+  <li>
+    <a href="CONTRIBUTING-en-us.md">Collaboration guide</a>
+    <p>Review checklist built on the extension-point contract, done-criteria,
+    and session handoff practices. Recommended reading before opening a
+    PR.</p>
+  </li>
+  <li>
+    <a href="SEQUENCE-DIAGRAM-en-us.md">Architecture &amp; sequence diagrams</a>
+    <p>Source document (Markdown, with Mermaid diagrams): how the processes
+    talk to each other across the host/container boundary, the full call
+    sequence, and the data contract for integrating a new OSINT source/
+    scanner/output.</p>
+    <span class="status">Prerequisite: the usage manual, above</span>
+  </li>
+  <li>
+    <a href="sequence-diagram-en-us.html">Browser-navigable version</a>
+    <p>The same content as the document above, with the diagrams rendered
+    inline and a clickable table of contents — no dependency on Mermaid
+    support in the viewer.</p>
+  </li>
+  <li>
+    <a href="TODO.md">Backlog / points of attention</a>
+    <p>Not required reading for normal use. Lists only what was deliberately
+    left open: one pending architecture decision and scope exclusions that
+    may be worth revisiting.</p>
+  </li>
+</ul>
+
+</div>
+</body>
+</html>

@@ -72,6 +72,10 @@ a{color:var(--accent);}
 .lang-row a{text-decoration:none; padding:3px 10px; border:1px solid var(--line); border-radius:6px; color:var(--muted);}
 .lang-row a.current{color:var(--fg); border-color:var(--accent); background:var(--accent-soft);}
 
+.doc-nav{display:flex; gap:10px; flex-wrap:wrap; margin:14px 0 0; font-family:var(--font-display); font-size:0.78rem;}
+.doc-nav a{text-decoration:none; padding:3px 10px; border:1px solid var(--line); border-radius:6px; color:var(--muted);}
+.doc-nav a:hover{color:var(--accent); border-color:var(--accent);}
+
 .part-divider{
   margin:56px 0 8px; padding-top:18px; border-top:2px solid var(--accent);
   font-family:var(--font-display); font-size:0.78rem; letter-spacing:0.08em;
@@ -146,6 +150,12 @@ svg .band{opacity:0.5;}
     <a href="sequence-diagram-en-us.html">EN</a>
     <a class="current" href="sequence-diagram-pt-br.html">PT-BR</a>
   </div>
+  <nav class="doc-nav" aria-label="Outros documentos">
+    <a href="index-pt-br.html">Índice da documentação</a>
+    <a href="collector_how_works_pt-br.md">Manual de uso</a>
+    <a href="CONTRIBUTING-pt-br.md">Guia de colaboração</a>
+    <a href="TODO.md">Backlog</a>
+  </nav>
   <div class="badge-row">
     <span class="badge">Orquestrador Bash</span>
     <span class="badge">Runtime exclusivo Docker</span>
