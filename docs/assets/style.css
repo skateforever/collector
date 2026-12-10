@@ -1,7 +1,8 @@
-/* Shared style for docs/index-*.html (the documentation hub pages only —
-   the sequence-diagram-*.html pages are self-contained artifact-style
-   pages with their own inline CSS and are not meant to use this file).
-   No JavaScript, no external dependencies. Pattern borrowed from
+/* Shared style for docs/index.html and the plain-content HTML mirrors
+   (collector_how_works_*.html, CONTRIBUTING_*.html) — the
+   sequence-diagram-*.html pages are self-contained artifact-style pages
+   with their own inline CSS and are not meant to use this file. No
+   JavaScript, no external dependencies. Pattern borrowed from
    proxyneta-ng-v2/docs/assets/style.css. */
 
 :root {
@@ -13,6 +14,11 @@
   --link-visited: #5b3a9b;
   --code-bg: #f3f3f3;
   --table-header-bg: #f0f0f0;
+  --table-stripe: #fafafa;
+  --note-bg: #fff8d9;
+  --note-border: #e0c74a;
+  --warn-bg: #fdecec;
+  --warn-border: #e07a7a;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -25,6 +31,11 @@
     --link-visited: #c39bff;
     --code-bg: #2a2a30;
     --table-header-bg: #26262c;
+    --table-stripe: #222226;
+    --note-bg: #3a3420;
+    --note-border: #6b5d20;
+    --warn-bg: #3a2222;
+    --warn-border: #7a3a3a;
   }
 }
 
@@ -51,11 +62,28 @@ body {
   padding: 32px 0 80px;
 }
 
+h1, h2, h3, h4 {
+  line-height: 1.3;
+  color: var(--fg);
+}
+
 h1 {
   font-size: 1.9rem;
   border-bottom: 2px solid var(--border);
   padding-bottom: 0.4rem;
   margin-top: 0;
+}
+
+h2 {
+  font-size: 1.4rem;
+  margin-top: 2.2rem;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.3rem;
+}
+
+h3 {
+  font-size: 1.15rem;
+  margin-top: 1.8rem;
 }
 
 p, li {
@@ -77,6 +105,88 @@ code {
   padding: 0.1em 0.35em;
   font-family: "SF Mono", Menlo, Consolas, monospace;
   font-size: 0.92em;
+}
+
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px 14px;
+  overflow-x: auto;
+}
+
+pre code {
+  background: none;
+  padding: 0;
+  font-size: 0.88em;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1rem 0;
+  font-size: 0.93rem;
+}
+
+caption {
+  text-align: left;
+  font-style: italic;
+  color: var(--muted);
+  margin-bottom: 0.4rem;
+}
+
+th, td {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+th {
+  background: var(--table-header-bg);
+}
+
+tbody tr:nth-child(even) {
+  background: var(--table-stripe);
+}
+
+blockquote {
+  margin: 1rem 0;
+  padding: 0.6rem 1rem;
+  border-left: 4px solid var(--note-border);
+  background: var(--note-bg);
+  border-radius: 0 4px 4px 0;
+}
+
+blockquote p {
+  margin: 0.2rem 0;
+}
+
+.warn {
+  background: var(--warn-bg);
+  border-left: 4px solid var(--warn-border);
+  padding: 0.6rem 1rem;
+  border-radius: 0 4px 4px 0;
+}
+
+nav.crosslinks {
+  margin: 1.2rem 0 2rem;
+  padding: 10px 14px;
+  background: var(--table-header-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 0.92rem;
+}
+
+nav.crosslinks a {
+  margin-right: 14px;
+}
+
+footer.back-link {
+  margin-top: 3rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.92rem;
 }
 
 .lang-switch {
