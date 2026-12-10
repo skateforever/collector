@@ -145,13 +145,77 @@ cada um precisa de decisão própria antes. Ordenados por impacto.
   Risco: médio — toca função usada em 2 blocos de `domains_recon.sh` e
   no loop de `url_recon.sh`, precisa testar os 3.**
 - **`-dl` processa a lista de domínios inteiramente em série**
-  (`collector`, loop do modo domain-list). Cada alvo roda a pipeline
-  completa antes do próximo começar, mesmo já existindo
+  (`collector`, loop do modo domain-list, `collector:599-675`). Cada alvo
+  roda a pipeline completa antes do próximo começar, mesmo já existindo
   `collector_acquire_lock` **por domínio** (não um lock global) — o
   travamento que permitiria paralelismo já existe e nunca é explorado.
-  **Impacto: médio. Risco: médio — precisa de teto de alvos concorrentes
-  (CPU/rede/rate-limit das mesmas APIs do item anterior), não paralelismo
-  irrestrito.**
+
+  **Decisão de desenho tomada (ainda não implementada): paralelizar via
+  containers Docker separados por domínio, não via subshell em background
+  dentro de um container só.** Avaliei as duas; a versão por-container é
+  melhor porque reaproveita mais do que já existe e evita um problema que
+  a versão por-subshell teria que resolver sozinha (saída de múltiplos
+  alvos embaralhada no mesmo terminal) — o Docker já separa isso por
+  natureza (`docker logs <container>` por container).
+
+  - **Por que funciona com o que já existe, sem mudar:**
+    `collector_acquire_lock()` (`functions/check_execution.sh:48-63`)
+    tranca via `flock` num arquivo em `${output_dir}/${key}/.collector.lock`
+    — é o outputs dir montado do host, não algo interno ao container, então
+    o lock por-domínio já protege containers paralelos de verdade sem
+    precisar mudar nada ali. `collector-docker` já tem precedente de
+    gerenciar nome/ciclo de vida de container (`--report-up`/`--mcp-up`
+    usam `--name collector-reconnaissance` e recusam se já tiver um
+    rodando, `collector-docker:741`) — nomear um container por domínio
+    (`collector-dl-<domínio-sanitizado>`) e gerenciar N deles é a mesma
+    ideia, só que N vezes.
+  - **Risco novo que essa abordagem introduz e a versão por-subshell não
+    tinha: concorrência real no SQLite.** `support/runtime/schema/
+    collector-results.sql:10-11` já liga `PRAGMA journal_mode = WAL` +
+    `synchronous = NORMAL`, mas **nenhuma chamada `sqlite3` em
+    `functions/db_usage.sh` seta `PRAGMA busy_timeout`**. Hoje isso nunca
+    importou porque só existe um processo escrevendo por vez (tudo
+    serial, um container só). Com containers de verdade em paralelo, se
+    dois `db_usage()` escreverem quase ao mesmo tempo, o segundo recebe
+    `SQLITE_BUSY` ("database is locked") **imediatamente**, sem esperar —
+    e `functions/db_usage.sh:58` (o `INSERT` em `findings`), por exemplo,
+    não tem `if ! ...; then` nenhum, só redireciona stderr pro log: um
+    achado pode se perder silenciosamente. **Obrigatório** incluir no
+    mesmo pacote: `sqlite3 -cmd "PRAGMA busy_timeout=5000" "${db}" "..."`
+    (ou `PRAGMA busy_timeout=5000;` embutido na própria query) em toda
+    escrita de `db_usage.sh`.
+  - **Desenho concreto:**
+    1. `conf.d/operation.conf`: `collector_domainlist_max_parallel=1` —
+       default serial (preserva comportamento atual), aumentar é decisão
+       explícita do operador por causa do rate-limit de API do item
+       anterior (shodan, virustotal, ...), que não muda só por virar
+       container em vez de subshell.
+    2. `collector-docker`: antes do `exec docker run --rm ...` final
+       (linha 888), detectar `-dl|--domain-list <arquivo>` em `"$@"` e,
+       se presente, ler o arquivo no host e, por domínio válido, montar
+       `docker run --rm --name "collector-dl-${domain//./-}"
+       ${docker_common_args[@]} ${COLLECTOR_IMAGE} collector -d
+       "${domain}" ${outros_args_sem_o_-dl}` em background, com o mesmo
+       idioma de throttle já usado em `scans/nuclei.sh:54-71` (array de
+       PIDs, `kill -0`, `sleep 1`) — só que agora o "PID" rastreado é o
+       processo `docker run` no host, não uma subshell interna.
+    3. O resumo final (successful/failed/skipped, hoje em
+       `collector:651-659`) migra pra dentro de `collector-docker`. O
+       `-dl` interno de `collector` continua existindo só como fallback
+       de quem exec'a manualmente dentro de um container — deixa de ser
+       o caminho principal.
+  - **Custo que essa abordagem tem e a por-subshell não tinha:**
+    `collector-docker` hoje é deliberadamente "burro" (só monta mounts/
+    portas e repassa `"$@"` — toda validação de flag vive em
+    `functions/menu.sh`, dentro do container). Isso obriga
+    `collector-docker` a entender `-dl` especificamente no host, uma
+    categoria de lógica nova ali — mudança de responsabilidade entre os
+    dois scripts que vale documentar explicitamente quando implementar,
+    não é só "mais uma flag".
+
+  **Impacto: médio. Risco: médio-alto — toca `collector-docker` (script
+  mais sensível a regressão silenciosa do projeto) e exige o fix de
+  `busy_timeout` em `db_usage.sh` como pré-requisito, não como opcional.**
 
 O que já está bem ordenado, confirmado na mesma auditoria (não revisitar):
 `takeover_scan` roda antes de `vhost_check` de propósito (comentário
