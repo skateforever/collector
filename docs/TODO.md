@@ -426,7 +426,7 @@ template.
 
 ### Etapa 1 — reconhecimento web: lacunas pontuais e autocontidas
 
-#### 1.1. Exposição de artefatos sensíveis (Swagger/OpenAPI/GraphQL, `.git`, Docker)
+#### 1.1. ~~Exposição de artefatos sensíveis (Swagger/OpenAPI/GraphQL, `.git`, Docker)~~ **done**
 
 **Escopo original revisado:** a varredura direta por paths estáticos
 (`/swagger.json`, `/.env`, `/docker-compose.yml`, `/Dockerfile`,
@@ -475,21 +475,24 @@ autenticado, severidade `medium`. Saída: `mcp_exposure_findings.txt` (TAB:
 rotas que leem arquivo direto — `findings()` (per-run) e
 `_collect_findings_for_run()` (usado pelo export standalone, item 3.3) —
 espelhado em `collector-mcp.py`, incluindo a docstring de `get_findings()`.
-**Gap conhecido, não resolvido nesta entrega**: `/findings` cross-target
+**Gap corrigido em follow-up imediato**: `/findings` cross-target
 (`findings_global()`, item 3.1) lê da tabela `findings` (item 2.1), não
-dos arquivos direto — como esse achado não foi adicionado a
-`ingest_findings()` (`functions/db_usage.sh`), ele não aparece ali, só
-nas duas rotas que leem arquivo. Precedente: 2.4 (S3) adicionou sua 5ª
-branch de ingestão quando implementado; este item não o fez por estar
-fora do escopo explícito dessa entrega especificamente — fica como
-follow-up direto, não decisão de produto.
-Bug real encontrado fora do escopo desta entrega, não corrigido aqui:
-`graphql_introspection_scan()` (acima) monta `url="${host}/graphql"` sem
-prefixo de esquema — como `domains_alive.txt` só tem hostname nu, isso cai
-no default `http://` do curl em vez de `https://`, inconsistente com toda
-outra função desta rodada (`webapp_exposure_scan`/`webapp_security_headers_scan`/
-etc. já prefixam `https://${host}` explicitamente). Vale um fix pontual
-separado.
+dos arquivos direto — o achado de MCP não tinha branch de ingestão em
+`ingest_findings()` (`functions/db_usage.sh`) quando essa entrega
+fechou. Adicionada `_ingest_mcp_exposure_line()` (mesmo shape de
+`_ingest_graphql_introspection_line()`, mesmo mapeamento
+template/severidade de `parse_mcp_exposure()`), testada ponta a ponta
+contra SQLite descartável com achado sintético de cada severidade —
+agora aparece em `/findings` e no exposure-score de `/assets` (item 4.3)
+também, não só nas duas rotas que já liam arquivo direto.
+
+Bug real corrigido no mesmo follow-up: `graphql_introspection_scan()`
+(acima) montava `url="${host}/graphql"` sem prefixo de esquema — como
+`domains_alive.txt` só tem hostname nu, isso caía no default `http://`
+do curl em vez de `https://`, inconsistente com toda outra função desta
+rodada (`webapp_exposure_scan`/`webapp_security_headers_scan`/etc. já
+prefixam `https://${host}` explicitamente). Trocado para
+`url="https://${host}/graphql"`.
 
 #### 1.2. ~~Backup file discovery com múltiplas estratégias de nome~~ **done — `support/runtime/scripts/gen_backup_names.py` (variações as-is/sem pontos/reverso × 6 sufixos × 6 extensões, 108 candidatos deduplicados, sem produto cartesiano maior) chamado por `webapp_enum()` a cada invocação, concatenado num array LOCAL (`enum_wordlists`) em vez do `webapp_wordlists` global — essa função roda várias vezes por recon (passes consolidated/robots/sitemap), então mutar o array global acumularia wordlists de runs anteriores a cada chamada. Caminho configurável via `collector_backup_name_generator` (`conf.d/operation.conf`).**
 
