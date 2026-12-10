@@ -228,12 +228,21 @@ cada um precisa de decisão própria antes. Ordenados por impacto.
          (se a lista for grande, mostrar só os primeiros N e "... e mais
          M");
        - "Concluídos: X sucesso, Y falha, Z pulado (de TOTAL)";
-       - uma linha fixa de dica: *"Acompanhar um alvo específico:
-         `docker logs -f collector-dl-<domínio-com-hífen>`"* — não
-         precisa de arquivo de log próprio por domínio, o container já
-         dá isso de graça via `docker logs`, desde que o container não
-         seja removido antes da hora (reforça o ponto do item 2 acima,
-         sem `--rm` imediato).
+       - uma linha fixa de dica com as duas formas de acompanhar um
+         alvo específico, porque cada uma mostra uma coisa diferente:
+         *"`docker logs -f collector-dl-<domínio-com-hífen>`"* pra ver a
+         narração de progresso (confirmado: `ENTRYPOINT ["/opt/collector/collector"]`
+         no `Dockerfile:190` faz do próprio `collector` o PID 1 do
+         container, e `domains_recon()` — `functions/domains_recon.sh:602`
+         — só manda **stdout** pro `docker logs` via `tee`; **stderr**
+         vai só pro log file, por desenho, mesmo motivo de sempre); e
+         *"`tail -f ${OUTPUTS_DIR}/<domínio>/recon_*/log/recon_*.log`"*
+         pra ver o log verboso completo (comando por comando, erros de
+         ferramenta) — esse já existe hoje, só acessível direto no host
+         porque é o outputs dir montado. Não precisa criar arquivo de
+         log novo nenhum pra isso, os dois já existem; só não remover o
+         container antes da hora (reforça o ponto do item 2 acima, sem
+         `--rm` imediato) pro primeiro continuar funcionando.
     4. O resumo final (successful/failed/skipped, hoje em
        `collector:651-659`) migra pra dentro de `collector-docker`, e é
        o que fica na tela quando a fila e a lista de "em execução"
