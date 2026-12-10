@@ -781,6 +781,24 @@ if [[ "${want_shutdown}" == "yes" ]]; then
     else
         echo "collector-docker: no container named ${COLLECTOR_CONTAINER_NAME}"
     fi
+
+    # Also sweep any collector-dl-* containers (item 3's per-domain
+    # -dl containers) left behind by an interrupted/killed
+    # collector-docker — the loop in _collector_dl_run() above only
+    # removes each one right after reading its exit code, which stops
+    # happening the instant that loop itself is gone (Ctrl-C, terminal
+    # closed, etc.). --shutdown is the one command that already means
+    # "stop whatever collector-docker left running", so it should cover
+    # these too instead of leaving them for a separate manual `docker rm`.
+    # while read, not mapfile — mapfile/readarray need bash 4+, and this
+    # runs on the operator's host (macOS ships bash 3.2, same constraint
+    # _collector_dl_run() above already works around).
+    local dl_name
+    while IFS= read -r dl_name; do
+        [[ -z "${dl_name}" ]] && continue
+        docker rm -f "${dl_name}" >/dev/null 2>&1 && \
+            echo "collector-docker: stopped/removed ${dl_name}"
+    done < <(docker ps -a --filter "name=collector-dl-" --format '{{.Names}}')
     exit 0
 fi
 
