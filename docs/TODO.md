@@ -52,28 +52,8 @@ qualquer esforço de implementação fazer sentido.
   ampliar a cobertura de tipo de arquivo é trabalho separado, sem
   vincular à lógica de detecção em si (que não precisa mudar).
 
-## Performance / ordem de execução — achados de auditoria (2026-12-09)
+## O que já está bem ordenado, confirmado em auditoria (2026-12-09, não revisitar)
 
-Auditoria do fluxo de execução de ponta a ponta, feita sob demanda, pra
-achar retrabalho/ordenação ruim — nenhum item abaixo foi implementado,
-cada um precisa de decisão própria antes. Ordenados por impacto.
-
-- **`subdomains_recon()` roda as ~60 fontes OSINT 100% em série**
-  (`functions/domains_sources.sh:27` — um `for` sourcing cada
-  `sources/*.sh`, cada um se auto-invocando na última linha). 51 dos 67
-  arquivos em `sources/` têm um `sleep 1` próprio — só isso soma ~51s de
-  sleep puro, em série com a latência de rede de cada API. Cada fonte
-  escreve no seu próprio arquivo isolado e só depois `joining_subdomains()`
-  lê tudo junto — zero estado compartilhado entre fontes, paralelizável
-  sem risco de corrida. O padrão certo já existe no código
-  (`dns_parallel_worker`/`merge_parallel_dns_results`,
-  `functions/domains_recon.sh:12-44`, hoje só usado no sweep de DNS) —
-  aplicar o mesmo aqui (N workers em background com teto de concorrência,
-  merge no final) é reforço do que já existe. Provavelmente a maior fatia
-  de tempo do pipeline inteiro de recon.
-  **Impacto: alto. Risco: baixo.**
-
-O que já está bem ordenado, confirmado na mesma auditoria (não revisitar):
 `takeover_scan` roda antes de `vhost_check` de propósito (comentário
 explícito em `domains_recon.sh` — vhost_check tira hosts confirmados de
 `domains_without_resolution.txt`, escondendo-os do takeover se rodasse
