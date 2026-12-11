@@ -510,8 +510,16 @@ _collector_dl_run() {
         if docker ps -a --format '{{.Names}}' | grep -qx "${cname}"; then
             docker rm "${cname}" >/dev/null 2>&1
         fi
+        # No leading "collector" argument here — the image's own
+        # ENTRYPOINT (Dockerfile: ["/opt/collector/collector"]) already
+        # IS that binary; everything after the image name becomes CLI
+        # args to it, same as the default single-target path at the
+        # bottom of this file. A stray leading "collector" token here
+        # was getting parsed as an unrecognized first argument by
+        # menu.sh, sending every container straight to usage()/exit 1
+        # within ~1s instead of actually running recon — confirmed live.
         docker run -d --name "${cname}" "${docker_common_args[@]}" \
-            "${COLLECTOR_IMAGE}" collector -d "${domain}" "${base_args[@]}" >/dev/null 2>&1
+            "${COLLECTOR_IMAGE}" -d "${domain}" "${base_args[@]}" >/dev/null 2>&1
         dl_running_names+=("${cname}")
         dl_running_domains+=("${domain}")
     }
