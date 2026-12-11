@@ -43,6 +43,43 @@ merge_parallel_dns_results(){
     sort -u -o "${report_dir}/${file_prefix}.txt" "${report_dir}/${file_prefix}.txt"
 }
 
+# _webapp_enum_merged_urls — merges every non-empty file passed in into one
+# deduplicated file at ${tmp_dir}/webapp_enum_merged_urls.txt, echoing its
+# path (nothing, and no file left behind, if every input was empty/missing).
+#
+# docs/TODO.md item 2: both webapp_enum_check blocks below (and
+# url_recon.sh's own copy of the same shape) used to loop over
+# webapp_consolidated.txt/robots_urls.txt/sitemap_urls.txt SEPARATELY,
+# calling the same crawler/scan functions once per file. That wasn't just
+# 3x slower (nuclei_scan() re-runs `nuclei -update`/`-update-templates`
+# every call) — it silently LOST findings: webapp_reflection_scan(),
+# webapp_open_redirect_confirm() and webapp_xss_confirm() (functions/
+# webapp_crawler.sh) all truncate their own output file (`: > file`) at
+# the top of every call, so only whichever file the loop processed LAST
+# (sitemap_urls.txt) survived in the final artifact — the candidates/
+# confirmations found while processing webapp_consolidated.txt and
+# robots_urls.txt existed on disk during that iteration (webapp_xss_confirm/
+# webapp_sqli_confirm, when -wxc is on, did see them) but were gone by the
+# time the run finished. Merging first makes every one of those calls a
+# single pass over the union of URLs, so the final artifact actually holds
+# every finding instead of just the last file's.
+_webapp_enum_merged_urls(){
+    local merged="${tmp_dir}/webapp_enum_merged_urls.txt"
+    local merged_tmp="${tmp_dir}/webapp_enum_merged_urls.tmp"
+    local f
+    : > "${merged_tmp}"
+    for f in "$@"; do
+        [[ -s "${f}" ]] && cat "${f}" >> "${merged_tmp}"
+    done
+    if [[ -s "${merged_tmp}" ]]; then
+        sort -u -o "${merged}" "${merged_tmp}"
+        rm -f "${merged_tmp}"
+        echo "${merged}"
+    else
+        rm -f "${merged_tmp}"
+    fi
+}
+
 domains_recon(){
     (# Show the directory structure
     cleanup_on_exit(){
@@ -247,29 +284,28 @@ domains_recon(){
           sitemap_xml "${report_dir}/webapp_consolidated.txt"
           [[ -s "${report_dir}/sitemap_urls.txt" ]] && webapp_enum "${domain}" "${report_dir}/sitemap_urls.txt"
 
-          local current_urls_file
-          for current_urls_file in "${report_dir}/webapp_consolidated.txt" "${report_dir}/robots_urls.txt" "${report_dir}/sitemap_urls.txt"; do
-              if [[ -s "${current_urls_file}" ]]; then
-                  aquatone_screenshot "${domain}" "${current_urls_file}"
-                  if [[ "${webapp_crawler_check}" == "yes" ]]; then
-                      crawler_js "${domain}" "${current_urls_file}"
-                      crawler_params "${domain}" "${current_urls_file}"
-                      webapp_reflection_scan "${current_urls_file}"
-                      webapp_open_redirect_confirm "${current_urls_file}"
-                      if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
-                          webapp_xss_confirm
-                          webapp_sqli_confirm
-                      fi
-                  fi
-                  if [[ "${webapp_scan_check}" == "yes" ]]; then
-                      echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Initializing the web application scan..."
-                      echo -e "\t\t    ${red}Warning:${reset} It can take a long time to execute the scan functions!"
-                      nuclei_scan "${domain}" "${current_urls_file}"
-                      nuclei_scan_by_stack "${domain}" "${current_urls_file}"
-                      nuclei_cve_enrich
+          local merged_urls
+          merged_urls="$(_webapp_enum_merged_urls "${report_dir}/webapp_consolidated.txt" "${report_dir}/robots_urls.txt" "${report_dir}/sitemap_urls.txt")"
+          if [[ -n "${merged_urls}" ]]; then
+              aquatone_screenshot "${domain}" "${merged_urls}"
+              if [[ "${webapp_crawler_check}" == "yes" ]]; then
+                  crawler_js "${domain}" "${merged_urls}"
+                  crawler_params "${domain}" "${merged_urls}"
+                  webapp_reflection_scan "${merged_urls}"
+                  webapp_open_redirect_confirm "${merged_urls}"
+                  if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
+                      webapp_xss_confirm
+                      webapp_sqli_confirm
                   fi
               fi
-          done
+              if [[ "${webapp_scan_check}" == "yes" ]]; then
+                  echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Initializing the web application scan..."
+                  echo -e "\t\t    ${red}Warning:${reset} It can take a long time to execute the scan functions!"
+                  nuclei_scan "${domain}" "${merged_urls}"
+                  nuclei_scan_by_stack "${domain}" "${merged_urls}"
+                  nuclei_cve_enrich
+              fi
+          fi
           if [[ "${webapp_crawler_check}" == "yes" ]]; then
               extract_internal_packages
               dependency_confusion_scan
@@ -549,35 +585,29 @@ domains_recon(){
         sitemap_xml "${report_dir}/webapp_consolidated.txt"
         [[ -s "${report_dir}/sitemap_urls.txt" ]] && webapp_enum "${domain}" "${report_dir}/sitemap_urls.txt"
 
-        # Use a loop variable name that doesn't collide with the global
-        # `urls_file` used (and unset) inside aquatone_screenshot /
-        # nuclei_scan / webapp_tech / webapp_enum. Otherwise, after the
-        # first callee runs, `${urls_file}` is empty for the remaining
-        # callees in the same iteration (report B-05).
-        local current_urls_file
-        for current_urls_file in "${report_dir}/webapp_consolidated.txt" "${report_dir}/robots_urls.txt" "${report_dir}/sitemap_urls.txt"; do
-            if [[ -s "${current_urls_file}" ]]; then
-                aquatone_screenshot "${domain}" "${current_urls_file}"
-                if [[ "${webapp_crawler_check}" == "yes" ]]; then
-                    crawler_js "${domain}" "${current_urls_file}"
-                    crawler_params "${domain}" "${current_urls_file}"
-                    webapp_reflection_scan "${current_urls_file}"
-                    webapp_open_redirect_confirm "${current_urls_file}"
-                    if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
-                        webapp_xss_confirm
-                        webapp_sqli_confirm
-                    fi
-                fi
-                if [[ "${webapp_scan_check}" == "yes" ]]; then
-		    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Initializing the web application scan..."
-		    echo -e "\t\t    ${red}Warning:${reset} It can take a long time to execute the scan functions!"
-                    nuclei_scan "${domain}" "${current_urls_file}"
-                    nuclei_scan_by_stack "${domain}" "${current_urls_file}"
-                    nuclei_cve_enrich
-                    #acunetix_scan "${domain}" "${current_urls_file}"
+        local merged_urls
+        merged_urls="$(_webapp_enum_merged_urls "${report_dir}/webapp_consolidated.txt" "${report_dir}/robots_urls.txt" "${report_dir}/sitemap_urls.txt")"
+        if [[ -n "${merged_urls}" ]]; then
+            aquatone_screenshot "${domain}" "${merged_urls}"
+            if [[ "${webapp_crawler_check}" == "yes" ]]; then
+                crawler_js "${domain}" "${merged_urls}"
+                crawler_params "${domain}" "${merged_urls}"
+                webapp_reflection_scan "${merged_urls}"
+                webapp_open_redirect_confirm "${merged_urls}"
+                if [[ "${webapp_xss_confirm_check}" == "yes" ]]; then
+                    webapp_xss_confirm
+                    webapp_sqli_confirm
                 fi
             fi
-        done
+            if [[ "${webapp_scan_check}" == "yes" ]]; then
+		    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Initializing the web application scan..."
+		    echo -e "\t\t    ${red}Warning:${reset} It can take a long time to execute the scan functions!"
+                nuclei_scan "${domain}" "${merged_urls}"
+                nuclei_scan_by_stack "${domain}" "${merged_urls}"
+                nuclei_cve_enrich
+                #acunetix_scan "${domain}" "${merged_urls}"
+            fi
+        fi
         # Single pass over the whole accumulated webapp_js_dir once the loop
         # above is done crawling every URL-list file — crawler_js downloads
         # cumulatively across iterations, so running extract/scan per
