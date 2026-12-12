@@ -138,3 +138,18 @@ CREATE TABLE IF NOT EXISTS assets (
 );
 
 CREATE INDEX IF NOT EXISTS idx_assets_domain ON assets(domain, asset_type);
+
+-- Cross-target full-text index for /search (support/web-report/app.py),
+-- replacing the live grep-over-every-*.txt-file that route used to do on
+-- every request. Populated by ingest_search_index() in db_usage.sh, one
+-- row per line of every *.txt file in a run's report_dir — same file set
+-- /search's old grep loop walked. Only the latest run per domain stays
+-- indexed (ingest_search_index deletes a domain's old rows before
+-- inserting the new run's), mirroring /search's own "latest_run only"
+-- behavior from before this table existed. No rowid/external-content
+-- mapping: this table is rebuilt from scratch per domain each run, it
+-- never needs to track a separate source-of-truth table.
+CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
+    domain, run_id, file, line_no UNINDEXED, content,
+    tokenize = 'unicode61'
+);

@@ -341,6 +341,62 @@ ingest_assets(){
     fi
 }
 
+# ingest_search_index — populates the search_index FTS5 table (schema:
+# see support/runtime/schema/collector-results.sql) from every *.txt file
+# in this run's report_dir, the same file set /search
+# (support/web-report/app.py) used to live-grep before this table
+# existed. Unlike ingest_assets/ingest_findings (one sqlite3 subprocess
+# per line — fine for a bounded list of assets/findings), the volume here
+# is every line of every .txt artifact, so this reuses db_usage()'s own
+# stage-table + `.import` pattern (see the recon_runs ingestion above)
+# instead of a per-line INSERT. Content is CSV-quoted by hand (double any
+# embedded `"`, wrap in `"..."`) because report lines routinely contain
+# commas and, since the JWT/keyhack findings, literal tabs — a plain
+# `.mode tabs` or unquoted CSV would misalign on either.
+#
+# DELETE-before-INSERT per domain: only the latest run stays indexed,
+# matching /search's pre-existing "latest_run only" behavior — there's no
+# value in keeping a stale run's lines searchable once a newer run exists.
+ingest_search_index(){
+    local db="$1" f_domain="$2" f_run_id="$3"
+    local domain_safe stage txt_file
+
+    [[ -d "${report_dir}" ]] || return 0
+    domain_safe="$(sql_escape "${f_domain}")"
+    stage="$(mktemp -t collector-search-stage.XXXXXX.csv)" || return 1
+
+    for txt_file in "${report_dir}"/*.txt; do
+        [[ -f "${txt_file}" ]] || continue
+        awk -v d="${f_domain}" -v r="${f_run_id}" -v f="$(basename "${txt_file}")" '
+            {
+                content = $0
+                gsub(/"/, "\"\"", content)
+                printf "%s,%s,%s,%d,\"%s\"\n", d, r, f, NR, content
+            }
+        ' "${txt_file}" >> "${stage}"
+    done
+
+    if [[ ! -s "${stage}" ]]; then
+        rm -f "${stage}"
+        return 0
+    fi
+
+    db_exec "${db}" 2>> "${log_execution_file}" <<SQL
+.bail on
+BEGIN IMMEDIATE;
+DELETE FROM search_index WHERE domain = '${domain_safe}';
+CREATE TEMP TABLE search_index_stage (domain TEXT, run_id TEXT, file TEXT, line_no INTEGER, content TEXT);
+.mode csv
+.import '${stage}' search_index_stage
+INSERT INTO search_index (domain, run_id, file, line_no, content)
+SELECT domain, run_id, file, line_no, content FROM search_index_stage;
+DROP TABLE search_index_stage;
+COMMIT;
+SQL
+
+    rm -f "${stage}"
+}
+
 # Ingest the current run's row from ${domain}_history.csv into a local
 # SQLite database. The DB lives at support/database/collector-results (see
 # collector_db in conf.d/operation.conf) so every target on this host
@@ -608,6 +664,11 @@ SQL
     # Same separate-pass reasoning as ingest_findings() above: N assets
     # per run, not a single-row upsert.
     ingest_assets "${db}" "${target}" "${run_id}"
+
+    # Full-text index for /search — same report_dir, same "separate pass"
+    # reasoning, just over every line of every .txt artifact instead of a
+    # handful of specific files.
+    ingest_search_index "${db}" "${target}" "${run_id}"
 
     if [[ "${fresh}" -eq 1 ]]; then
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} db_usage: ${target} ${run_id} ingested into fresh DB → ${db}"

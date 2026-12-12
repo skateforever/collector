@@ -1173,49 +1173,53 @@ def export_run(domain: str, run_id: str):
 SEARCH_MIN_QUERY_LEN = 3
 
 
+def _fts5_match_query(q: str) -> str:
+    """Turns free-text user input into a safe FTS5 MATCH query. Each
+    whitespace-separated word becomes a quoted phrase-prefix term
+    (`"word"*`) — quoting makes any FTS5-reserved character in the word
+    (`"`, `*`, `:`, `(`, parens, hyphens, ...) literal instead of query
+    syntax (embedded `"` is doubled, the standard FTS5 string-literal
+    escape), and the trailing `*` keeps the old grep's "found this
+    substring, not necessarily a whole word" feel for the last token of
+    the term. Multiple words are implicitly ANDed by FTS5, same as typing
+    them space-separated with no operator."""
+    return " ".join(f'"{word.replace(chr(34), chr(34) * 2)}"*' for word in q.split())
+
+
 @app.route("/search")
 def search():
-    """Cross-target text search: grep-on-demand over every known run's
-    report_dir/*.txt files. Deliberately not FTS5-indexed — TODO.md's own
-    text for this item says not to build that until the grep version
-    actually hurts in practice. Only searches each target's LATEST run
-    (via the latest_run view), not every historical run, to keep this
-    bounded as the number of runs grows."""
+    """Cross-target text search over search_index (schema: see
+    support/runtime/schema/collector-results.sql), an FTS5 virtual table
+    populated by ingest_search_index() (functions/db_usage.sh) from every
+    *.txt file in each run's report_dir, replacing the grep-on-demand
+    this route used to do live on every request. ingest_search_index()
+    only keeps the latest run per domain indexed, so this already has the
+    same "latest run only" scope the old grep loop (via the latest_run
+    view) enforced by construction."""
     q = request.args.get("q", "").strip()
     if not q or len(q) < SEARCH_MIN_QUERY_LEN:
         return render_template("search.html", results=[], q=q, too_short=bool(q and len(q) < SEARCH_MIN_QUERY_LEN))
 
-    needle = q.lower()
-    results: list[dict] = []
-    for run in query("SELECT domain, run_id, report_dir FROM latest_run"):
-        if not run["report_dir"]:
-            continue
-        try:
-            base = safe_report_path(run["report_dir"])
-        except Exception:
-            continue
-        if not base.is_dir():
-            continue
-        for txt_file in sorted(base.glob("*.txt")):
-            try:
-                text = txt_file.read_text(errors="replace")
-            except OSError:
-                continue
-            for line_no, line in enumerate(text.splitlines(), 1):
-                if needle in line.lower():
-                    results.append({
-                        "domain": run["domain"],
-                        "run_id": run["run_id"],
-                        "file": txt_file.name,
-                        "line_no": line_no,
-                        "line": line,
-                    })
-                    if len(results) >= 200:
-                        break
-            if len(results) >= 200:
-                break
-        if len(results) >= 200:
-            break
+    rows = query(
+        """
+        SELECT domain, run_id, file, line_no, content
+        FROM search_index
+        WHERE search_index MATCH ?
+        ORDER BY rank
+        LIMIT 200
+        """,
+        (_fts5_match_query(q),),
+    )
+    results = [
+        {
+            "domain": r["domain"],
+            "run_id": r["run_id"],
+            "file": r["file"],
+            "line_no": r["line_no"],
+            "line": r["content"],
+        }
+        for r in rows
+    ]
 
     return render_template("search.html", results=results, q=q, too_short=False)
 
