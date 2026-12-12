@@ -21,36 +21,11 @@ read-only (`mode=ro` no SQLite, `app.py` nunca escreve nem executa nada). É
 mudança de postura de segurança que merece decisão explícita antes de
 qualquer esforço de implementação fazer sentido.
 
-## Exclusões de escopo que podem valer revisitar
-
-- **SSRF via callback do DAM (AEM).** O misconfiguration mapper de SaaS
-  (`webapp_exposure_scan()`, `support/runtime/patterns/saas-fingerprints.txt`)
-  já tem fingerprints AEM (`/content/dam`, `/crx/de`,
-  `/libs/granite/core/content/login.html`), mas o SSRF via callback do DAM
-  é uma superfície de ataque real que não cabe no formato
-  `path|regex|serviço|severidade` desse scanner — precisaria de uma função
-  própria, não mais uma linha de fingerprint.
-- **FTS5 para busca global.** `/search` (`support/web-report/app.py`) é
-  grep on-demand sobre o `latest_run` de cada domínio (cap de 200
-  resultados, guarda de tamanho mínimo de query). O schema
-  (`support/runtime/schema/collector-results.sql`) já habilita FTS5/JSON1
-  via `PRAGMA` mas nunca usa — só migrar pra uma tabela virtual FTS5
-  indexada se o volume de runs/domínios crescer o suficiente pra a versão
-  grep doer em latência real, não antecipadamente.
-- **Confusão de algoritmo JWT — passo de re-assinatura.** `jwt_analyze()`
-  (`scans/js_scans.sh`) já sonda e reporta o JWKS exposto do alvo (achado
-  em si, chave pública reaproveitável como secret HS256), mas não forja e
-  verifica a assinatura RS256→HS256 de fato — isso exige conversão
-  JWK→PEM, avaliado como fora do que vale a pena implementar em bash puro.
-  Só revisitar se aparecer necessidade concreta de confirmar a exploração,
-  não só detectar a exposição da chave.
-- **`scan_js_secrets()` restrita a arquivos `.js`.** Afeta principalmente o
-  GitHub recon (`github_repos_scan_and_wordlist()`, `sources/github.sh`):
-  um secret em `.py`/`.env`/arquivo de config dentro de um repositório
-  clonado não é pego, porque o scanner reaproveitado faz
-  `grep --include='*.js'`. Aceito como limitação da entrega original —
-  ampliar a cobertura de tipo de arquivo é trabalho separado, sem
-  vincular à lógica de detecção em si (que não precisa mudar).
+**Orquestração host-side (`collector-docker`) baseada em eventos + estado
+persistido, em vez de polling + arrays bash.** Ver detalhamento abaixo —
+não é um item pronto pra implementar, é uma direção de arquitetura que
+só vale a pena avaliar se os sintomas do "porquê" abaixo continuarem
+aparecendo.
 
 ## O que já está bem ordenado, confirmado em auditoria (2026-12-09, não revisitar)
 
@@ -62,3 +37,74 @@ zero-scan-novo sobre dado já coletado; `build_llm_prompt` roda antes de
 `record_history` de propósito, documentado; a cadeia de dependência entre
 flags em `functions/check_execution.sh` está completa, sem aresta
 faltando.
+
+## Detalhamento: orquestração host-side baseada em eventos (2026-12-12)
+
+### Por que isso é diferente do resto do projeto
+
+O pipeline dentro do container (`collector`, `functions/*.sh`, `sources/*.sh`,
+`scans/*.sh`) roda inteiro como **um processo bash só**, do início ao fim —
+`functions/*.sh` são sourced uma vez no boot e ficam vivas pra sempre nesse
+processo; `sources/*.sh` rodam em subshells paralelas só durante a etapa de
+recon e morrem quando terminam. Toda a complexidade fica dentro da memória
+de um processo (bash é bom nisso).
+
+`collector-docker` (host-side, roda fora de qualquer container) é outra
+categoria de problema: no modo `-dl`, ele orquestra **múltiplos containers
+Docker independentes**, cada um um processo isolado gerenciado pelo daemon
+do Docker, não pelo script. Isso introduz 3 dificuldades estruturais que
+não existem no lado in-container:
+
+1. **O estado real vive em outro lugar.** O script não sabe se um
+   container ainda está rodando — pergunta ao daemon via `docker ps`/
+   `docker inspect`, chamadas de IPC/rede pra um processo separado, que
+   podem vir vazias/erradas sob carga (`docker ps -f status=running`
+   retornando vazio com o container genuinamente ainda rodando — causa
+   confirmada, em teste real, de um container `collector-dl-*` ficar
+   órfão rodando sem rastreamento, enquanto o script já tinha contado
+   "sucesso" pra ele; mitigado em 2026-12-12 com `docker inspect
+   .State.Status` como fonte única + contador de 3 tentativas antes de
+   desistir, em `_collector_dl_run()`).
+2. **Containers não morrem com o script que os lançou** — ao contrário de
+   uma subshell interna, que morre com o processo pai. Ótimo pra "deixar
+   rodando em background" depois de um Ctrl-C, mas significa que todo
+   controle de ciclo de vida (parar, saber o que é seu, limpar) precisa
+   ser reconstruído manualmente, sem nada "de fábrica".
+3. **"É meu ou é de outro engajamento?"** só é respondível com convenção
+   de nome ou metadado explícito, nunca escopo de memória de processo. Um
+   filtro de nome mal pensado (`collector-dl-*` batendo em qualquer
+   coisa, no `--shutdown` de antes de 2026-12-12) já causou um incidente
+   real: matou 11 domínios de um engajamento ativo que não tinham nada a
+   ver com o comando disparado.
+
+### 3 direções concretas, não mutuamente exclusivas
+
+- **`docker events` em vez de polling a cada 2s.** O Docker já emite um
+  stream de eventos (start/die/...) — consumir isso diretamente
+  eliminaria a classe de race do item 1 acima na raiz (nunca pergunta
+  "ainda tá rodando?", só reage a "acabou de morrer"), em vez de só
+  mitigar com retry como o fix de 2026-12-12 fez.
+- **Estado persistido em arquivo, reconciliado contra `docker ps` no
+  início.** Hoje, se `collector-docker` morrer (terminal fechado, Ctrl-C
+  sem o --shutdown duplo), a memória de "o que eu lancei" desaparece com
+  o processo — só sobra a label/nome do container pra reconstruir depois.
+  Um arquivo de estado simples (json ou linha-a-linha, um por invocação
+  de `-dl`) tornaria isso recuperável: uma nova invocação poderia
+  perguntar "o que EU já tinha lançado antes?" em vez de só "o que existe
+  no host agora com essa label?".
+- **Mover a orquestração pra uma ferramenta dedicada (não bash).** bash
+  não tem fila, não tem struct, não tem concorrência real além de job
+  control — e ainda fica restrito a bash 3.2 no host (macOS), sem array
+  associativo. Um script pequeno em Python/Go só pra essa parte ganharia
+  estrutura de dados de verdade sem essas limitações. Não precisa
+  substituir `collector-docker` inteiro — só a parte de orquestração de
+  múltiplos containers (`_collector_dl_run()`).
+
+### Quando revisitar
+
+Não é urgente — o pipeline de recon em si não tem esse problema (é um
+processo só). Só faz sentido investir nisso se os sintomas continuarem
+aparecendo com frequência real: containers órfãos mesmo depois do fix de
+2026-12-12, operadores perdendo rastro do que lançaram depois de fechar o
+terminal, ou o próprio `-dl` crescendo pra orquestrar volumes grandes o
+suficiente pra polling a cada 2s virar custo real de CPU/rede no host.
