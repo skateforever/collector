@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guia de colaboração do collector</title>
+<meta name="description" content="Guia de colaboração do collector: contrato de pontos de extensão, checklist de revisão, criterio de pronto e praticas de handoff entre sessoes.">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="page">
+
+<h1>Contribuindo com o collector</h1>
+
+<p class="lang-switch"><a href="CONTRIBUTING-en-us.html">Read this in English</a></p>
+
+<nav class="crosslinks" aria-label="Links cruzados entre documentos">
+<a href="index.html">Índice</a>
+<a href="collector_how_works_pt-br.html">Manual de uso</a>
+<a href="sequence-diagram-pt-br.html">Diagramas de sequência</a>
+<a href="TODO.md">Backlog</a>
+</nav>
+
+<p>Este documento é o manual de colaboração do collector: como propor, revisar<br>
+e integrar uma mudança de forma que outra pessoa — outro contribuidor, ou<br>
+você mesmo numa sessão futura sem memória desta — consiga continuar de onde<br>
+você parou sem precisar re-derivar o contexto do zero.</p>
+
+<p>Ele pressupõe que você já leu<br>
+<a href="collector_how_works_pt-br.md"><code>docs/collector_how_works_pt-br.md</code></a> (o que o<br>
+collector faz) e <a href="SEQUENCE-DIAGRAM-pt-br.md"><code>docs/SEQUENCE-DIAGRAM-pt-br.md</code></a><br>
+(como ele está montado, arquivo por arquivo). Este guia não repete nenhum dos<br>
+dois — ele trata do <em>processo</em> em torno de uma mudança, não da arquitetura em<br>
+si.</p>
+
+<p>As práticas abaixo adaptam ideias do artigo da Anthropic<br>
+<a href="https://www.anthropic.com/research/harness-design-long-running-apps">"Harness design for long-running applications"</a><br>
+— escrito sobre harnesses de agentes de IA, mas os problemas de fundo (viés<br>
+de autoavaliação, perda de contexto entre sessões, perguntas vagas do tipo<br>
+"isso está bom?", complexidade crescente) se aplicam igualmente a uma base<br>
+pequena de contribuidores humanos trabalhando ao longo do tempo, ainda mais<br>
+numa que mistura sessões humanas e assistidas por IA.</p>
+
+<h2>1. Já existe um contrato — use-o, não o reinvente</h2>
+
+<p>Antes de escrever código, leia<br>
+<a href="SEQUENCE-DIAGRAM-pt-br.md#9-extension-points-overview">SEQUENCE-DIAGRAM §9 "Extension points overview"</a>.<br>
+A tabela dessa seção é a resposta já existente do collector para "como é uma<br>
+integração correta" — quatro pontos de extensão independentes, cada um com<br>
+um arquivo de entrada fixo e um conjunto fixo de lugares onde precisa se<br>
+registrar:</p>
+
+<table>
+<thead>
+<tr><th>#</th><th>Você está adicionando...</th><th>Precisa se integrar com</th></tr>
+</thead>
+<tbody>
+<tr><td>①</td><td>Uma fonte de descoberta de subdomínio/host</td><td><code>domains_sources.sh</code> (sourcing) + <code>files.sh::joining_subdomains()</code> (parsing)</td></tr>
+<tr><td>②</td><td>Um scanner</td><td>Loop de sourcing do <code>collector</code> + ponto de chamada em <code>domains_recon.sh</code>/<code>url_recon.sh</code></td></tr>
+<tr><td>③</td><td>Um novo artefato exposto a jusante</td><td><code>llm_prompt.sh</code>/<code>llm_json.sh</code> + whitelist em <code>app.py</code>/<code>collector-mcp.py</code></td></tr>
+<tr><td>④</td><td>Uma seção de config, API key ou provedor de notificação</td><td><code>conf.d/*.conf(.example)</code> + <code>check_binaries.sh</code> se precisar de um binário novo</td></tr>
+</tbody>
+</table>
+
+<p>§11–§14 trazem o checklist de registro detalhado e o diagrama de sequência<br>
+para cada um. Não escreva uma explicação paralela de "como adicionar um<br>
+scanner" na descrição de um PR ou num doc novo — linke a seção. Se o que<br>
+você está construindo não se encaixa em nenhum dos quatro formatos, isso é<br>
+sinal para perguntar antes de codar, não para inventar unilateralmente um<br>
+quinto padrão.</p>
+
+<h2>2. Simplificação é o padrão, não um bônus</h2>
+
+<p>A própria introdução do <code>docs/TODO.md</code> declara a filosofia vigente do<br>
+projeto: nenhuma abstração nova é introduzida para implementar um item do<br>
+backlog — sem classes, sem framework de plugin, sem config DSL. O collector<br>
+é bash + um arquivo de padrão por integração + uma rota Flask por feature, e<br>
+toda extensão é "só mais uma instância desse mesmo molde." Trate isso como<br>
+vinculante para contribuições novas também, não só para itens de backlog já<br>
+escritos nesse molde.</p>
+
+<p>Concretamente:</p>
+
+<ul>
+<li><strong>Não</strong> adicione um loader dinâmico que faz glob em <code>sources/*.sh</code> ou<br>
+<code>scans/*.sh</code> e registra automaticamente o que encontrar. Os arrays<br>
+explícitos (<code>source_files</code> em <code>domains_sources.sh</code>, o loop <code>for scan in<br>
+...</code> em <code>collector</code>) <strong>são</strong> o mecanismo de extensão, por design — a<br>
+fricção de ter que adicionar uma linha é o que torna "essa fonte está de<br>
+fato cadastrada" uma resposta de um único grep, em vez de um mistério em<br>
+tempo de execução (ver §10.3: "não há registro de plugin nem descoberta<br>
+dinâmica").</li>
+<li><strong>Não</strong> introduza uma hierarquia de classes ou um wrapper de objeto em<br>
+torno de uma fonte/scanner "para deixar mais extensível." Os esqueletos de<br>
+arquivo em §11.1/§12.1 já são o mecanismo de extensibilidade; uma camada de<br>
+abstração por cima disso cria uma segunda coisa para manter sincronizada<br>
+com o array/loop e uma segunda coisa para o próximo contribuidor aprender.</li>
+<li><strong>Reuse</strong> o estado compartilhado já existente antes de criar estado novo:<br>
+<code>curl_options</code>, <code>IPv4_regex</code>/<code>IPv6_regex</code>, <code>notify_options</code> (§10.1) existem<br>
+justamente para que uma nova integração não invente sua própria política<br>
+de timeout ou regex. Se você se pegar duplicando um desses, esse é o bug a<br>
+corrigir, não motivo para adicionar um sexto array de flags de curl.</li>
+</ul>
+
+
+<p>Se você genuinamente acredita que algum ponto precisa de mais estrutura do<br>
+que o molde atual oferece, diga isso explicitamente na descrição do<br>
+commit/PR, com a limitação concreta que você encontrou — não contorne a<br>
+convenção silenciosamente.</p>
+
+<h2>3. Decomponha ao longo dos pontos de extensão existentes, não por arquivo</h2>
+
+<p>Os quatro pontos de extensão em §9 são independentes entre si por<br>
+construção: uma fonte não sabe que scanners existem, um scanner não sabe da<br>
+whitelist de artefatos, mudanças de config não tocam em nenhum dos dois. Se<br>
+sua mudança toca em dois deles — por exemplo, um scanner novo (②) <strong>e</strong><br>
+expor sua saída como artefato do dashboard (③) — trate isso como duas<br>
+unidades revisáveis:</p>
+
+<ul>
+<li>Dois commits (ou, no mínimo, dois trechos de diff/parágrafos claramente<br>
+separados numa única mensagem de commit), cada um descritível contra seu<br>
+próprio checklist de ponto de extensão.</li>
+<li>Revise cada metade contra sua própria seção (§12 para o scanner, §13 para<br>
+a exposição do artefato) independentemente, em vez de passar o olho no<br>
+diff inteiro como um bloco só. Um scanner corretamente registrado mas cujo<br>
+artefato está faltando numa das duas cópias da whitelist (<code>app.py</code> <strong>e</strong><br>
+<code>collector-mcp.py</code> — ver §13.2, "não esqueça o outro arquivo") é um defeito<br>
+na metade ③, não um vago "quase pronto."</li>
+</ul>
+
+
+<p>Isso reflete o ponto do artigo sobre decomposição: uma revisão monolítica de<br>
+"toda a mudança do takeover-scan" tem mais chance de deixar passar que o<br>
+espelho da whitelist do MCP foi esquecido do que uma revisão que percorre<br>
+explicitamente o checklist de cada ponto de extensão.</p>
+
+<h2>4. Escreva a definição de pronto antes de começar, não depois</h2>
+
+<p>Antes de começar um item do <code>docs/TODO.md</code> (ou qualquer mudança de tamanho<br>
+comparável), escreva — na descrição do commit/PR, ou como comentário no<br>
+próprio item do backlog antes de tocar no código — duas coisas:</p>
+
+<ol>
+<li><strong>O que "pronto" significa para este item específico.</strong> Não "melhorar as<br>
+fontes que usam API" (vago demais para verificar), mas a afirmação<br>
+concreta e checável: por exemplo, "toda fonte com key em <code>sources/*.sh</code><br>
+imprime uma linha de log <code>Fail</code> quando sua chamada curl retorna resposta<br>
+vazia/inválida, seguindo o formato de log padrão em §10.2."</li>
+<li><strong>Como você vai verificar isso antes de chamar de pronto.</strong> Nomeie a<br>
+checagem real: qual script você vai rodar contra qual alvo, qual seção do<br>
+doc você vai reler depois de editá-la, qual arquivo em disco você vai<br>
+inspecionar (conteúdo de <code>tmp_dir</code>/<code>report_dir</code>, uma página do dashboard,<br>
+a resposta de uma chamada de ferramenta MCP) — não "eu testei."</li>
+</ol>
+
+
+<p>Isso é a versão do tamanho deste projeto do "contrato de sprint" do artigo: o<br>
+gerador (você, escrevendo a mudança) e o avaliador (você mesmo revisando<br>
+depois, ou outra pessoa) precisam de algo escrito para checar, em vez de<br>
+negociar "isso está bom?" depois do fato, sem um alvo compartilhado.</p>
+
+<p>Quando o item estiver de fato pronto, marque-o no <code>docs/TODO.md</code> usando a<br>
+convenção já existente do próprio arquivo — <code>~~strikethrough~~ **done — &lt;nota<br>
+curta&gt;**</code> — não invente um esquema de status paralelo (lista de checkbox,<br>
+seção separada de "concluídos", marcador diferente). A nota curta deve<br>
+nomear o que foi verificado, não só o que foi escrito — por exemplo, "done —<br>
+ffuf runs in parallel with gobuster/dirsearch inside webapp_enum()" (um<br>
+exemplo já existente no arquivo) em vez de "done — implementado."</p>
+
+<h2>5. Transforme "isso está correto" num checklist, não numa sensação</h2>
+
+<p>"Isso parece certo?" não tem resposta objetiva, e todo mundo (inclusive você<br>
+mesmo, relendo seu próprio diff) tende a responder de forma generosa demais.<br>
+Substitua por perguntas com resposta sim/não, específicas para o que mudou:</p>
+
+<p><strong>Código que toca um ponto de extensão</strong> — use a tabela da §9 mais a seção<br>
+de checklist correspondente como lista de revisão literal:</p>
+
+<ul>
+<li>Fonte (①): <code>&lt;name&gt;.sh</code> está em <code>source_files</code> em <code>domains_sources.sh</code>?<br>
+Existe um bloco correspondente <code>if [ -s "${tmp_dir}/&lt;name&gt;_output.&lt;ext&gt;" ]</code><br>
+em <code>joining_subdomains()</code>? A API key (se houver) existe <strong>tanto</strong> em<br>
+<code>apis-recon.conf.example</code> quanto no <code>apis-recon.conf</code> real?</li>
+<li>Scanner (②): <code>&lt;name&gt;.sh</code> está no loop <code>for scan in ...</code> em <code>collector</code>?<br>
+<code>&lt;name&gt;_scan</code> é de fato chamada a partir de <code>domains_recon.sh</code>/<br>
+<code>url_recon.sh</code>? Se recebe um arquivo de URLs como argumento, ele é passado<br>
+posicionalmente como todos os outros scanners (não fixado no código)?</li>
+<li>Exposição de artefato (③): a entrada em <code>ARTIFACT_KINDS</code>/<code>RAW_FILES</code> está<br>
+presente <strong>tanto</strong> em <code>app.py</code> quanto em <code>collector-mcp.py</code>? Se ela se<br>
+mescla aos findings, <code>parse_&lt;name&gt;()</code> existe nos dois arquivos também?</li>
+<li>Config/secret (④): uma nova dependência binária foi adicionada a<br>
+<code>check_binaries.sh</code>? Um segredo novo foi colocado no <code>conf.d/apis-*.conf</code><br>
+correto (recon vs. email) e <strong>não</strong> em <code>functions.conf</code>/<code>operation.conf</code>?</li>
+</ul>
+
+
+<p><strong>Mudanças de documentação</strong> (baseadas na própria prática de acurácia deste<br>
+projeto, reformulada de forma que não pressuponha que você tem ferramental<br>
+pessoal de alguém):</p>
+
+<ul>
+<li><code>grep -rn</code> o nome/valor antigo em todo o repositório — não só no arquivo<br>
+que você editou — antes de considerar um rename ou mudança de valor<br>
+default como "atualizado." Árvores ASCII espalhadas, exemplos de comando<br>
+trabalhados e labels de diagrama ficam obsoletos silenciosamente senão.</li>
+<li>Se você tocou num par bilíngue (<code>*-en-us.md</code>/<code>*-pt-br.md</code>, ou seus<br>
+espelhos HTML), compare as listas de headings dos dois arquivos<br>
+(<code>grep -n "^#" file-en-us.md</code> vs. <code>file-pt-br.md</code>) e confirme que<br>
+coincidem um a um, mesmos números de seção, mesma ordem. Uma renumeração<br>
+em um idioma que não se propagou para o outro quebra toda referência<br>
+cruzada no arquivo que ficou desatualizado.</li>
+<li>Se um diagrama de sequência/arquitetura retrata o pipeline que você<br>
+mudou, atualize-o explicitamente — não assuma que o ajuste na prosa "já<br>
+cobre isso." Diagramas são a parte mais provável de ficar sem atualização<br>
+porque editá-los dá mais trabalho que editar uma frase.</li>
+</ul>
+
+
+<p>Escreva critérios de revisão com esse nível de concretude para qualquer<br>
+mudança não trivial, mesmo que você seja o único revisor. Um checklist com<br>
+nomes reais de arquivo/função é muito mais difícil de passar por acidente do<br>
+que um "parece bom para mim."</p>
+
+<h2>6. Um bloqueador real reprova a revisão — ele não se dilui na média</h2>
+
+<p>Não classifique uma mudança como "90% pronta" ou "ok, com um detalhe menor"<br>
+quando um dos itens do checklist da §5 falha. Para este projeto, trate estes<br>
+como bloqueadores reais, não observações de estilo:</p>
+
+<ul>
+<li>Uma fonte/scanner/artefato novo que está faltando em <strong>qualquer um</strong> dos<br>
+seus pontos de registro obrigatórios (tabela da §9) — isso não é "uma<br>
+versão menor da feature," é algo invisível para o pipeline e vai produzir<br>
+silenciosamente nada. A §10.3 é explícita sobre isso: uma fonte sem o<br>
+bloco correspondente em <code>joining_subdomains()</code> executa sua chamada curl e<br>
+nada a jusante nunca vê o resultado.</li>
+<li>Um artefato cadastrado em <code>app.py</code> mas não em <code>collector-mcp.py</code> (ou<br>
+vice-versa) — o dashboard e o servidor MCP devem oferecer os mesmos dados;<br>
+uma entrada de whitelist unilateral é uma regressão para quem quer que<br>
+tenha sido deixado de fora, não um "TODO para depois."</li>
+<li>Uma edição de doc que quebra a paridade estrutural bilíngue (contagens/<br>
+números de seção diferentes entre <code>-en-us</code> e <code>-pt-br</code>, ou entre o espelho<br>
+Markdown e o HTML) — isso corrompe toda referência cruzada depois do ponto<br>
+de divergência, não só o parágrafo que estava sendo atualizado.</li>
+<li>Um segredo novo fixado em <code>functions.conf</code>/<code>operation.conf</code> em vez de um<br>
+arquivo <code>apis-*.conf</code> ignorado pelo git.</li>
+</ul>
+
+
+<p>Coisas que são reais mas não são bloqueadoras — sinalize, não bloqueie o<br>
+merge só por elas: espaçamento inconsistente, uma mensagem de log com<br>
+redação levemente diferente do formato padrão da §10.2 (corrija, mas isso<br>
+não invalida o resto da mudança), uma oportunidade perdida de reusar um<br>
+regex existente quando um novo que também funciona foi escrito (vale uma<br>
+nota de follow-up, não um revert).</p>
+
+<h2>7. Revise seu próprio diff como se outra pessoa fosse revisar — contra o checklist, não contra sua memória de tê-lo escrito</h2>
+
+<p>O collector atualmente não tem mais do que um número pequeno de<br>
+contribuidores regulares, e boa parte das mudanças chega como commit de uma<br>
+única pessoa. Quando não há uma segunda pessoa disponível para revisar antes<br>
+do merge, a autorrevisão é o fallback — mas autorrevisão contra <em>sensação</em><br>
+é praticamente inútil: pessoas (e sessões assistidas por IA) tendem<br>
+consistentemente a avaliar seu próprio trabalho recente de forma mais<br>
+generosa do que uma revisão independente faria. Dois ajustes fazem a<br>
+autorrevisão solo pegar coisas de fato:</p>
+
+<ul>
+<li><strong>Revise contra o checklist da §5, não contra "isso parece certo."</strong> O<br>
+checklist não sabe que você escreveu o código há cinco minutos e já<br>
+acredita que funciona; uma pergunta sim/não como "o espelho de<br>
+<code>parse_&lt;name&gt;()</code> está presente em <code>collector-mcp.py</code>" ou passa ou não<br>
+passa.</li>
+<li><strong>Coloque um intervalo entre escrever e revisar.</strong> Releia o diff depois de<br>
+uma pausa — mesmo curta — em vez de imediatamente após escrevê-lo. A<br>
+autorrevisão que pega um ponto de registro esquecido é aquela feita com<br>
+distância suficiente para ler o diff como código desconhecido, não a<br>
+feita enquanto ainda se tem em mente todo o modelo mental de "acabei de<br>
+escrever isso e está certo."</li>
+<li>Se um segundo contribuidor <strong>estiver</strong> disponível, prefira que ele revise<br>
+— mesmo uma passada rápida de alguém que não escreveu a mudança supera uma<br>
+releitura solo cuidadosa, pelo mesmo motivo: essa pessoa não compartilha<br>
+seus pontos cegos sobre o que você assumiu em vez de checar.</li>
+</ul>
+
+
+<h2>8. O checklist de revisão em si precisa ser revisitado, não só o código</h2>
+
+<p>Se uma revisão (sua ou de outra pessoa) continua deixando passar a mesma<br>
+categoria de problema — digamos, o espelho em <code>collector-mcp.py</code> continua<br>
+sendo esquecido, ou a paridade bilíngue continua escapando — isso é sinal<br>
+para adicionar essa checagem exata à lista da §5 explicitamente, não só<br>
+corrigir a instância e seguir adiante. O checklist deste documento é uma<br>
+ferramenta viva: quando você perceber que ele deixou passar algo real,<br>
+estenda-o no mesmo PR que corrige a falha, para que o próximo contribuidor<br>
+herde a versão mais afiada em vez de repetir a mesma lacuna.</p>
+
+<h2>9. Deixando um handoff limpo no meio de uma tarefa</h2>
+
+<p>O collector é majoritariamente trabalhado por uma ou poucas pessoas,<br>
+frequentemente ao longo de sessões diferentes — incluindo sessões assistidas<br>
+por IA que não carregam memória entre si. Parar no meio de uma tarefa com<br>
+apenas um modelo mental implícito de "onde eu parei" é a forma mais fácil de<br>
+perder o contexto de uma sessão. Antes de parar o trabalho em algo não<br>
+trivial, escreva (mensagem de commit, uma nota no item do <code>docs/TODO.md</code>, ou<br>
+uma nota de rascunho explícita se ainda não estiver pronto para commitar):</p>
+
+<ul>
+<li><strong>Qual item</strong> você estava trabalhando (linke a linha/bullet exata do<br>
+<code>docs/TODO.md</code>, não parafraseie de memória).</li>
+<li><strong>O que está de fato pronto</strong> vs. o que está planejado mas não iniciado —<br>
+seja específico sobre quais arquivos foram tocados, não "praticamente<br>
+pronto."</li>
+<li><strong>O que você verificou</strong> vs. <strong>o que você está assumindo que ainda é<br>
+verdade</strong>. Ex.: "confirmei que a fonte nova parseia corretamente contra um<br>
+domínio real; <strong>não</strong> chequei se o fallback de API key para <code>.example</code><br>
+ainda funciona com ela presente" — a próxima sessão (sua ou de outra<br>
+pessoa) precisa saber quais afirmações são fatos checados e quais são<br>
+suposições não testadas, ou vai perder tempo reverificando as partes já<br>
+checadas e pular a lacuna real.</li>
+<li>Qualquer desvio do plano e por quê, para que a próxima sessão não tente de<br>
+novo, silenciosamente, algo já tentado e rejeitado.</li>
+</ul>
+
+
+<p>Isso é a ideia do contrato de sprint da §4 aplicada ao contrário: assim como<br>
+você escreve o que "pronto" significa antes de começar, escreva o que de<br>
+fato é verdade sobre o estado do trabalho antes de parar.</p>
+
+<h2>10. Este guia em si não é fixo</h2>
+
+<p>Estas práticas foram dimensionadas para o estado atual do collector: sem CI,<br>
+sem suíte de testes automatizada, uma base pequena de contribuidores, bash +<br>
+Flask com o contrato de pontos de extensão em SEQUENCE-DIAGRAM §9–§14 como a<br>
+coisa mais próxima de uma especificação. Se algo disso mudar — uma suíte de<br>
+testes for adicionada, CI começar a rodar checagens estruturais, a base de<br>
+contribuidores crescer — revisite este documento em vez de assumir que ele<br>
+ainda é o processo certo. Uma etapa de revisão só merece seu lugar enquanto<br>
+pega problemas reais; se uma checagem automatizada futura tornar redundante<br>
+um dos itens manuais do checklist da §5, remova-o da lista manual em vez de<br>
+manter os dois para sempre.</p>
+
+<footer class="back-link"><a href="index.html">← Voltar ao índice</a></footer>
+
+</div>
+</body>
+</html>

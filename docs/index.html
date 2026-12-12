@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>collector — documentação / documentation</title>
+<meta name="description" content="Índice da documentação do collector, em PT-BR e EN-US. / Index of collector's documentation, in PT-BR and EN-US.">
+<link rel="stylesheet" href="assets/style.css">
+<style>
+/* CSS-only language toggle — no JavaScript. The two radio inputs are
+   visually hidden; the labels right after them act as toggle buttons via
+   the "for" attribute, and :checked ~ sibling selectors show/hide each
+   language's <section> and highlight the active label. */
+.lang-radio{position:absolute; opacity:0; width:0; height:0; pointer-events:none;}
+.lang-toggle{display:flex; gap:8px; margin:0 0 1.6rem;}
+.lang-toggle label{cursor:pointer; padding:5px 14px; border:1px solid var(--border); border-radius:999px; font-size:0.9rem; color:var(--muted);}
+.lang-content{display:none;}
+#lang-pt:checked ~ .lang-pt{display:block;}
+#lang-en:checked ~ .lang-en{display:block;}
+#lang-pt:checked ~ .lang-toggle label[for="lang-pt"],
+#lang-en:checked ~ .lang-toggle label[for="lang-en"]{
+  color:var(--fg); border-color:var(--link); background:var(--table-header-bg);
+}
+</style>
+</head>
+<body>
+<div class="page">
+
+<input class="lang-radio" type="radio" name="lang" id="lang-pt" checked>
+<input class="lang-radio" type="radio" name="lang" id="lang-en">
+
+<h1>collector — documentação / documentation</h1>
+
+<div class="lang-toggle">
+  <label for="lang-pt">PT-BR</label>
+  <label for="lang-en">EN-US</label>
+</div>
+
+<section class="lang-content lang-pt" lang="pt-BR">
+  <p>Ponto de entrada pra documentação em <code>docs/</code>. A ordem abaixo é a ordem
+  de leitura sugerida — do uso do dia a dia até o que é relevante só pra
+  quem for estender o projeto.</p>
+
+  <ul class="doc-list">
+    <li>
+      <a href="collector_how_works_pt-br.html">Manual de uso do collector</a>
+      <p>Árvore do repositório, fluxo de execução completo, toda flag/variável
+      de configuração, e a referência de comandos por etapa (§5.8). Leitura
+      principal pra quem só vai <strong>usar</strong> o collector.</p>
+    </li>
+    <li>
+      <a href="CONTRIBUTING-pt-br.html">Guia de colaboração</a>
+      <p>Checklist de revisão baseado no contrato dos pontos de extensão,
+      critério de "pronto", e práticas de handoff entre sessões. Leitura
+      recomendada antes de abrir um PR.</p>
+    </li>
+    <li>
+      <a href="SEQUENCE-DIAGRAM-pt-br.md">Arquitetura &amp; diagramas de sequência</a>
+      <p>Documento-fonte (Markdown, com diagramas Mermaid): como os processos
+      se comunicam através da fronteira host/container, a sequência completa
+      de chamadas, e o contrato de dados pra integrar uma fonte OSINT/
+      scanner/saída nova.</p>
+      <span class="status">Pré-requisito: Manual de uso, acima</span>
+    </li>
+    <li>
+      <a href="sequence-diagram-pt-br.html">Versão navegável no browser</a>
+      <p>O mesmo conteúdo do documento acima, com os diagramas renderizados
+      inline e sumário clicável — sem depender de suporte a Mermaid no
+      visualizador.</p>
+    </li>
+    <li>
+      <a href="TODO.md">Backlog / pontos de atenção</a>
+      <p>Não é leitura necessária pro uso normal. Lista só o que ficou
+      deliberadamente aberto: uma decisão de arquitetura pendente e
+      exclusões de escopo que podem valer revisitar.</p>
+    </li>
+  </ul>
+</section>
+
+<section class="lang-content lang-en" lang="en-US">
+  <p>Entry point into the docs under <code>docs/</code>. The order below is the
+  suggested reading order — from day-to-day usage to what only matters if
+  you're extending the project.</p>
+
+  <ul class="doc-list">
+    <li>
+      <a href="collector_how_works_en-us.html">collector usage manual</a>
+      <p>Repo tree, the full execution flow, every flag/config variable, and
+      the stage-by-stage command reference (§5.8). Main read for anyone who
+      just wants to <strong>use</strong> collector.</p>
+    </li>
+    <li>
+      <a href="CONTRIBUTING-en-us.html">Collaboration guide</a>
+      <p>Review checklist built on the extension-point contract, done-criteria,
+      and session handoff practices. Recommended reading before opening a
+      PR.</p>
+    </li>
+    <li>
+      <a href="SEQUENCE-DIAGRAM-en-us.md">Architecture &amp; sequence diagrams</a>
+      <p>Source document (Markdown, with Mermaid diagrams): how the processes
+      talk to each other across the host/container boundary, the full call
+      sequence, and the data contract for integrating a new OSINT source/
+      scanner/output.</p>
+      <span class="status">Prerequisite: the usage manual, above</span>
+    </li>
+    <li>
+      <a href="sequence-diagram-en-us.html">Browser-navigable version</a>
+      <p>The same content as the document above, with the diagrams rendered
+      inline and a clickable table of contents — no dependency on Mermaid
+      support in the viewer.</p>
+    </li>
+    <li>
+      <a href="TODO.md">Backlog / points of attention</a>
+      <p>Not required reading for normal use. Lists only what was
+      deliberately left open: one pending architecture decision and scope
+      exclusions that may be worth revisiting.</p>
+    </li>
+  </ul>
+</section>
+
+</div>
+</body>
+</html>

@@ -422,6 +422,190 @@ _read_operation_conf_var() {
     grep -E "^${name}=" "${operation_conf}" | tail -1 | sed -E "s/^${name}=\"?([^\"]*)\"?\$/\1/"
 }
 
+# -dl|--domain-list (docs/TODO.md item 3) — real parallel Docker
+# containers per domain, one `docker run -d --name collector-dl-<domain>`
+# each, throttled by collector_domainlist_max_parallel, instead of
+# forwarding the whole list into ONE container that loops internally
+# (the collector-side -dl loop in collector:599-675 still exists as a
+# fallback for someone exec'ing into a container manually — this
+# wrapper is now the normal path). Deliberately scoped to the plain
+# case only: the caller (right before the final `exec docker run` below)
+# only takes this branch when --report-up/--mcp-up/--shutdown are ALL
+# absent — combining real multi-container -dl with a persistent
+# dashboard/MCP container is a separate design question, not tackled
+# here, so that combination still falls through to today's
+# single-container behavior.
+#
+# docker_common_args/COLLECTOR_IMAGE/DEFAULT_ROOT/OUTPUTS_DIR referenced
+# below aren't assigned yet at this point in the file — fine, bash only
+# resolves them when this function actually RUNS (after the call site
+# near the bottom, by which point they're all set).
+_collector_dl_run() {
+    local dl_file="$1"
+    shift
+    # "$@" here is still the FULL original argument list (collector-docker
+    # was called with -dl <file> among other flags) — drop just those two
+    # tokens, keep every other flag to replay per-domain with -d instead.
+    local -a base_args=()
+    local skip_next=no a
+    for a in "$@"; do
+        if [[ "${skip_next}" == "yes" ]]; then
+            skip_next=no
+            continue
+        fi
+        if [[ "${a}" == "-dl" || "${a}" == "--domain-list" ]]; then
+            skip_next=yes
+            continue
+        fi
+        base_args+=("${a}")
+    done
+
+    if [[ ! -s "${dl_file}" ]]; then
+        echo "collector-docker: domain list not found or empty: ${dl_file}" >&2
+        exit 1
+    fi
+
+    local max_parallel
+    max_parallel="$(_read_operation_conf_var collector_domainlist_max_parallel)"
+    [[ "${max_parallel}" =~ ^[0-9]+$ && "${max_parallel}" -ge 1 ]] || max_parallel=1
+
+    local -a dl_queue=()
+    local domain
+    while IFS= read -r domain; do
+        domain="${domain//[[:space:]]/}"
+        [[ -z "${domain}" || "${domain}" =~ ^[[:space:]]*# ]] && continue
+        dl_queue+=("${domain}")
+    done < "${dl_file}"
+
+    local dl_total="${#dl_queue[@]}"
+    if [[ "${dl_total}" -eq 0 ]]; then
+        echo "collector-docker: no domains found in ${dl_file}" >&2
+        exit 1
+    fi
+
+    # Two parallel indexed arrays (names[i] <-> domains[i]) track what's
+    # currently running — NOT an associative array: collector-docker runs
+    # on the OPERATOR'S HOST, which `local -A`/`declare -A` cannot assume
+    # (confirmed this session: macOS ships bash 3.2, no associative
+    # arrays at all — the same constraint the --help banner fix already
+    # had to work around). Per-domain validation (format, etc.) isn't
+    # duplicated here either — each container's own `collector -d
+    # <domain>` already runs the exact same validate_domain()
+    # (functions/menu.sh) a single -d invocation always has, so a
+    # malformed entry fails fast inside its own container instead of a
+    # second, divergent check on the host.
+    local -a dl_running_names=() dl_running_domains=()
+    local dl_ok=0 dl_fail=0 dl_interrupted=no
+
+    source "${DEFAULT_ROOT}/functions/utils.sh" 2>/dev/null
+
+    trap 'dl_interrupted=yes' INT TERM
+
+    _dl_launch() {
+        local domain="$1"
+        local cname="collector-dl-${domain//./-}"
+        # Clear a stale, stopped container with this exact name from a
+        # previous aborted run — same reasoning as the persistent-
+        # container branch above does for COLLECTOR_CONTAINER_NAME.
+        if docker ps -a --format '{{.Names}}' | grep -qx "${cname}"; then
+            docker rm "${cname}" >/dev/null 2>&1
+        fi
+        # No leading "collector" argument here — the image's own
+        # ENTRYPOINT (Dockerfile: ["/opt/collector/collector"]) already
+        # IS that binary; everything after the image name becomes CLI
+        # args to it, same as the default single-target path at the
+        # bottom of this file. A stray leading "collector" token here
+        # was getting parsed as an unrecognized first argument by
+        # menu.sh, sending every container straight to usage()/exit 1
+        # within ~1s instead of actually running recon — confirmed live.
+        docker run -d --name "${cname}" "${docker_common_args[@]}" \
+            "${COLLECTOR_IMAGE}" -d "${domain}" "${base_args[@]}" >/dev/null 2>&1
+        dl_running_names+=("${cname}")
+        dl_running_domains+=("${domain}")
+    }
+
+    _dl_render() {
+        clear
+        type banner >/dev/null 2>&1 && banner
+        echo "Domain list: ${dl_file} — $(date +'%H:%M:%S')"
+        echo ""
+        echo "Em execução (${#dl_running_names[@]}/${max_parallel}):"
+        if [[ "${#dl_running_names[@]}" -eq 0 ]]; then
+            echo "  (nenhum)"
+        else
+            local i
+            for ((i = 0; i < ${#dl_running_domains[@]}; i++)); do
+                echo "  - ${dl_running_domains[${i}]}"
+            done
+        fi
+        echo ""
+        echo "Na fila (${#dl_queue[@]}):"
+        if [[ "${#dl_queue[@]}" -eq 0 ]]; then
+            echo "  (nenhum)"
+        else
+            local shown=0 d
+            for d in "${dl_queue[@]}"; do
+                if [[ "${shown}" -ge 10 ]]; then
+                    echo "  ... e mais $(( ${#dl_queue[@]} - shown ))"
+                    break
+                fi
+                echo "  - ${d}"
+                ((shown += 1))
+            done
+        fi
+        echo ""
+        echo "Concluídos: ${dl_ok} sucesso, ${dl_fail} falha (de ${dl_total} total)"
+        echo ""
+        echo "Acompanhar um alvo específico:"
+        echo "  docker logs -f collector-dl-<domínio-com-hífen>              (narração de progresso)"
+        echo "  tail -f ${OUTPUTS_DIR}/<domínio>/recon_*/log/recon_*.log     (log completo)"
+    }
+
+    while [[ "${dl_interrupted}" == "no" && ( "${#dl_queue[@]}" -gt 0 || "${#dl_running_names[@]}" -gt 0 ) ]]; do
+        while [[ "${dl_interrupted}" == "no" && "${#dl_running_names[@]}" -lt "${max_parallel}" && "${#dl_queue[@]}" -gt 0 ]]; do
+            domain="${dl_queue[0]}"
+            dl_queue=("${dl_queue[@]:1}")
+            _dl_launch "${domain}"
+        done
+
+        _dl_render
+        sleep 2
+
+        local i cname exit_code
+        local -a still_names=() still_domains=()
+        for ((i = 0; i < ${#dl_running_names[@]}; i++)); do
+            cname="${dl_running_names[${i}]}"
+            if docker ps -q -f "name=^${cname}\$" -f status=running 2>/dev/null | grep -q .; then
+                still_names+=("${cname}")
+                still_domains+=("${dl_running_domains[${i}]}")
+                continue
+            fi
+            exit_code="$(docker inspect -f '{{.State.ExitCode}}' "${cname}" 2>/dev/null)"
+            if [[ "${exit_code}" == "0" ]]; then
+                ((dl_ok += 1))
+            else
+                ((dl_fail += 1))
+            fi
+            docker rm "${cname}" >/dev/null 2>&1
+        done
+        dl_running_names=("${still_names[@]}")
+        dl_running_domains=("${still_domains[@]}")
+    done
+
+    trap - INT TERM
+
+    _dl_render
+    echo ""
+    if [[ "${dl_interrupted}" == "yes" ]]; then
+        echo "collector-docker: interrompido — alvos ainda em execução continuam rodando em background."
+        echo "  acompanhar: docker ps --filter 'name=collector-dl-'"
+        return 130
+    fi
+    echo "Domain list finished: ${dl_ok} succeeded, ${dl_fail} failed (of ${dl_total})."
+    [[ "${dl_fail}" -gt 0 ]] && return 1
+    return 0
+}
+
 # Container-internal port gunicorn binds to
 # (web_report_container_port). Needed even when nothing is
 # published (the container-side half of -p always has to match what's
@@ -485,6 +669,25 @@ for _required_conf in operation functions; do
 done
 unset _required_conf
 
+# -h|--help|help (and bare, no-args invocation) need zero Docker —
+# banner()/usage() are plain bash with no container dependency, so answer
+# them here, the same way -i|--image's own -h|--help short-circuits
+# _image_usage above, instead of letting the image-not-built check below
+# reject a help request with an error that has nothing to do with help.
+if [[ -z "${1:-}" || "${1:-}" == "-h" || "${1:-}" == "--help" || "${1:-}" == "help" ]]; then
+    # red/yellow/reset deliberately left unset (not sourced from
+    # operation.conf): usage()'s echo -e calls then substitute them as
+    # empty, so this stays plain text on any host bash. The container's
+    # own GNU bash interprets operation.conf's "\e[..." color vars fine
+    # through echo -e, but macOS ships bash 3.2, whose echo -e does not
+    # — coloring this host-side path would print the literal "\e[33m"
+    # escape text instead of a color on a Mac.
+    source "${DEFAULT_ROOT}/functions/utils.sh"
+    source "${DEFAULT_ROOT}/functions/usage.sh"
+    banner
+    usage
+fi
+
 # Sanity check: fail fast and clearly if the image isn't built yet, instead
 # of letting `docker run` try (and fail) to pull "collector" from Docker
 # Hub — a confusing "pull access denied" error that has nothing to do with
@@ -494,6 +697,12 @@ unset _required_conf
 # every argument and reports unknown ones with a clear "invalid parameter"
 # message + usage — no need to duplicate that logic here.
 if ! docker image inspect "${COLLECTOR_IMAGE}" >/dev/null 2>&1; then
+    # Print the banner even on this failure path — a real recon invocation
+    # (e.g. "-d target -r") is a user expecting collector to run, not a
+    # --help request, so it should still see the usual banner before
+    # learning why nothing ran, same as every other collector error.
+    source "${DEFAULT_ROOT}/functions/utils.sh"
+    banner
     echo "collector-docker: image '${COLLECTOR_IMAGE}' not found locally." >&2
     echo "  build it first: ./collector-docker --image create   (or '--image build-only')" >&2
     exit 1
@@ -580,6 +789,24 @@ if [[ "${want_shutdown}" == "yes" ]]; then
     else
         echo "collector-docker: no container named ${COLLECTOR_CONTAINER_NAME}"
     fi
+
+    # Also sweep any collector-dl-* containers (item 3's per-domain
+    # -dl containers) left behind by an interrupted/killed
+    # collector-docker — the loop in _collector_dl_run() above only
+    # removes each one right after reading its exit code, which stops
+    # happening the instant that loop itself is gone (Ctrl-C, terminal
+    # closed, etc.). --shutdown is the one command that already means
+    # "stop whatever collector-docker left running", so it should cover
+    # these too instead of leaving them for a separate manual `docker rm`.
+    # while read, not mapfile — mapfile/readarray need bash 4+, and this
+    # runs on the operator's host (macOS ships bash 3.2, same constraint
+    # _collector_dl_run() above already works around).
+    local dl_name
+    while IFS= read -r dl_name; do
+        [[ -z "${dl_name}" ]] && continue
+        docker rm -f "${dl_name}" >/dev/null 2>&1 && \
+            echo "collector-docker: stopped/removed ${dl_name}"
+    done < <(docker ps -a --filter "name=collector-dl-" --format '{{.Names}}')
     exit 0
 fi
 
@@ -859,5 +1086,26 @@ if [[ "${want_persistent_container}" == "yes" ]]; then
     echo "  check what happened: docker logs ${COLLECTOR_CONTAINER_NAME} (the container stays until you remove it)" >&2
     exit 1
 fi
+
+# -dl|--domain-list, NOT combined with --report-up/--mcp-up/--shutdown
+# (that combination keeps the single-container behavior further below —
+# see _collector_dl_run()'s own comment for why). want_persistent_container
+# above is already "no" by construction whenever we get here with a -dl
+# flag present, since --report-up/--mcp-up are what set it "yes".
+for arg in "$@"; do
+    case "${arg}" in
+        -dl|--domain-list)
+            dl_file_idx=0
+            for ((_i=1; _i<=$#; _i++)); do
+                if [[ "${!_i}" == "-dl" || "${!_i}" == "--domain-list" ]]; then
+                    dl_file_idx=$((_i + 1))
+                    break
+                fi
+            done
+            _collector_dl_run "${!dl_file_idx}" "$@"
+            exit $?
+            ;;
+    esac
+done
 
 exec docker run --rm "${name_args[@]}" "${docker_common_args[@]}" "${COLLECTOR_IMAGE}" "$@"

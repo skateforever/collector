@@ -64,21 +64,21 @@ url_recon(){
     [[ -s "${report_dir}/robots_urls.txt" ]] && webapp_enum "${url_domain}" "${report_dir}/robots_urls.txt"
     [[ -s "${report_dir}/sitemap_urls.txt" ]] && webapp_enum "${url_domain}" "${report_dir}/sitemap_urls.txt"
 
-    # Iterate over BOTH files and pass ${file}, not the hard-coded
-    # url_test.txt — otherwise robots_urls.txt is never crawled/scanned.
-    # Also adds ${url_domain} as the first arg to aquatone_screenshot
-    # (report C-04).
-    for file in "${recon_dir}/url_test.txt" "${report_dir}/robots_urls.txt" "${report_dir}/sitemap_urls.txt"; do
-        if [[ -s "${file}" ]]; then
-            webapp_tech         "${url_domain}" "${file}"
-            crawler_js          "${url_domain}" "${file}"
-            crawler_params      "${url_domain}" "${file}"
-            nuclei_scan         "${url_domain}" "${file}"
-            #acunetix_scan      "${url_domain}" "${file}"
-            aquatone_screenshot "${url_domain}" "${file}"
-            git_rebuild
-        fi
-    done
+    # Merge instead of looping over the 3 files separately (docs/TODO.md
+    # item 2 — see _webapp_enum_merged_urls()'s own comment in
+    # functions/domains_recon.sh for why: nuclei_scan() re-running
+    # `nuclei -update`/`-update-templates` per file was the least of it).
+    local merged_urls
+    merged_urls="$(_webapp_enum_merged_urls "${recon_dir}/url_test.txt" "${report_dir}/robots_urls.txt" "${report_dir}/sitemap_urls.txt")"
+    if [[ -n "${merged_urls}" ]]; then
+        webapp_tech         "${url_domain}" "${merged_urls}"
+        crawler_js          "${url_domain}" "${merged_urls}"
+        crawler_params      "${url_domain}" "${merged_urls}"
+        nuclei_scan         "${url_domain}" "${merged_urls}"
+        #acunetix_scan      "${url_domain}" "${merged_urls}"
+        aquatone_screenshot "${url_domain}" "${merged_urls}"
+        git_rebuild
+    fi
 
     build_llm_prompt
     build_llm_json

@@ -6,11 +6,14 @@ This README covers day-to-day usage. Everything else — the full usage manual, 
 
 | Doc | What it covers |
 |---|---|
+| [`docs/index.html`](docs/index.html) | Navigable index of everything below (PT-BR/EN-US toggle), with suggested reading order |
 | [`docs/collector_how_works_en-us.md`](docs/collector_how_works_en-us.md) / [`pt-br`](docs/collector_how_works_pt-br.md) | Full usage manual: repo tree, execution flow, every variable |
+| [`docs/collector_how_works_en-us.html`](docs/collector_how_works_en-us.html) / [`pt-br`](docs/collector_how_works_pt-br.html) | Browser version of the manual above, nice to view in a plain browser |
 | [`docs/SEQUENCE-DIAGRAM-en-us.md`](docs/SEQUENCE-DIAGRAM-en-us.md) / [`pt-br`](docs/SEQUENCE-DIAGRAM-pt-br.md) | Architecture, sequence diagrams, and a guide for integrating new tools |
 | [`docs/sequence-diagram-en-us.html`](docs/sequence-diagram-en-us.html) / [`pt-br`](docs/sequence-diagram-pt-br.html) | Browser version of the guide above, with inline diagrams |
 | [`docs/TODO.md`](docs/TODO.md) | Roadmap and improvement backlog, with implementation notes per item |
 | [`docs/CONTRIBUTING-en-us.md`](docs/CONTRIBUTING-en-us.md) / [`pt-br`](docs/CONTRIBUTING-pt-br.md) | Collaboration playbook: the extension-point contract as review checklist, done-criteria, and session handoff practices |
+| [`docs/CONTRIBUTING-en-us.html`](docs/CONTRIBUTING-en-us.html) / [`pt-br`](docs/CONTRIBUTING-pt-br.html) | Browser version of the playbook above, nice to view in a plain browser |
 
 ## Quick start
 
@@ -33,7 +36,7 @@ Results are written to `/opt/collector/outputs/example.com/recon_YYYYMMDD/`.
 
 ## Execution methods
 
-`collector-docker` is the only documented way to run collector — every example in this README uses it. It's a thin wrapper around `docker run` that injects the right volumes, resolves the dashboard port from `conf.d/operation.conf`, and manages the `--report-up`/`--shutdown` container lifecycle for you, so you never have to hand-assemble `-v` flags or remember which port mapping matches your config. **All scripts and configuration are mounted as read-only volumes from the host** (`collector`, `functions/`, `scans/`, `sources/`, `support/runtime/`, `support/templates/alerts-notify/`, `conf.d/`), meaning code changes are instantly available without rebuilding the Docker image. The image only needs rebuilding when binaries or system packages change (Dockerfile or `check_binaries.sh` modifications).
+`collector-docker` is the only documented way to run collector — every example in this README uses it. It's a thin wrapper around `docker run` that injects the right volumes, resolves the dashboard port from `conf.d/operation.conf`, and manages the `--report-up`/`--shutdown` container lifecycle for you, so you never have to hand-assemble `-v` flags or remember which port mapping matches your config. For `-dl|--domain-list`, it goes further than just wrapping a single `docker run`: it orchestrates one container per target itself (see below), capped by `collector_domainlist_max_parallel`. **All scripts and configuration are mounted as read-only volumes from the host** (`collector`, `functions/`, `scans/`, `sources/`, `support/runtime/`, `support/templates/alerts-notify/`, `conf.d/`), meaning code changes are instantly available without rebuilding the Docker image. The image only needs rebuilding when binaries or system packages change (Dockerfile or `check_binaries.sh` modifications).
 
 Running collector any other way (bare `docker run`, `docker compose`) is possible — `collector` is, underneath, just a container entrypoint — but isn't covered here: those paths need you to hand-manage volumes, the dashboard port, and container naming/lifecycle yourself, exactly the bookkeeping `collector-docker` exists to avoid. Running two of those by hand with mismatched settings is also the most common source of confusion reported with the dashboard, which is why this README no longer shows them as examples.
 
@@ -236,7 +239,7 @@ Standalone JS crawler:
 collector-docker -d example.com --webapp-crawler
 ```
 
-List of targets:
+List of targets — runs each one in its own `collector-dl-<domain>` container (serial by default, see `collector_domainlist_max_parallel` in `conf.d/operation.conf`; `collector-docker --shutdown` stops/removes any left running):
 
 ```bash
 collector-docker -dl /opt/collector/outputs/targets.list --recon --webapp-discovery --webapp-short-detection

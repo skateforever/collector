@@ -72,6 +72,10 @@ a{color:var(--accent);}
 .lang-row a{text-decoration:none; padding:3px 10px; border:1px solid var(--line); border-radius:6px; color:var(--muted);}
 .lang-row a.current{color:var(--fg); border-color:var(--accent); background:var(--accent-soft);}
 
+.doc-nav{display:flex; gap:10px; flex-wrap:wrap; margin:14px 0 0; font-family:var(--font-display); font-size:0.78rem;}
+.doc-nav a{text-decoration:none; padding:3px 10px; border:1px solid var(--line); border-radius:6px; color:var(--muted);}
+.doc-nav a:hover{color:var(--accent); border-color:var(--accent);}
+
 .part-divider{
   margin:56px 0 8px; padding-top:18px; border-top:2px solid var(--accent);
   font-family:var(--font-display); font-size:0.78rem; letter-spacing:0.08em;
@@ -146,6 +150,12 @@ svg .band{opacity:0.5;}
     <a href="sequence-diagram-en-us.html">EN</a>
     <a class="current" href="sequence-diagram-pt-br.html">PT-BR</a>
   </div>
+  <nav class="doc-nav" aria-label="Outros documentos">
+    <a href="index.html">Índice da documentação</a>
+    <a href="collector_how_works_pt-br.md">Manual de uso</a>
+    <a href="CONTRIBUTING-pt-br.md">Guia de colaboração</a>
+    <a href="TODO.md">Backlog</a>
+  </nav>
   <div class="badge-row">
     <span class="badge">Orquestrador Bash</span>
     <span class="badge">Runtime exclusivo Docker</span>
@@ -581,8 +591,8 @@ svg .band{opacity:0.5;}
     <tr><th>Flag</th><th>O que pula</th><th>O que ainda executa</th></tr>
     <tr>
       <td><code>-dl &lt;file&gt;</code></td>
-      <td>Nada — repete o pipeline completo uma vez por linha</td>
-      <td>Cada linha adquire/libera seu próprio <code>flock</code> numa subshell; o hold de dashboard/MCP é adiado até a lista inteira terminar</td>
+      <td>Rodar tudo dentro de um container só — por padrão, <code>collector-docker</code> intercepta <code>-dl</code> no host e sobe um <code>docker run -d --name collector-dl-&lt;domínio&gt;</code> independente por alvo</td>
+      <td>Teto de paralelismo via <code>collector_domainlist_max_parallel</code> (default 1); cada container adquire/libera seu próprio <code>flock</code> normalmente e é removido ao terminar (<code>--shutdown</code> também limpa os que sobrarem de um Ctrl-C); o loop antigo (Fases 1–5 por linha, numa subshell, dentro de um container só) permanece como fallback quando combinado com <code>--report-up</code>/<code>--mcp-up</code></td>
     </tr>
     <tr>
       <td><code>-u &lt;url&gt;</code></td>
@@ -590,6 +600,76 @@ svg .band{opacity:0.5;}
       <td>Uma única verificação de alcançabilidade via <code>dig</code>, depois <code>webapp_enum → robots/sitemap → tech/crawl/scan → aquatone</code> diretamente contra aquele alvo, depois as mesmas fases de persistência/entrega</td>
     </tr>
   </table>
+
+  <div class="panel wide">
+    <svg viewBox="0 0 900 440" role="img" aria-label="Loop de orquestração do domain-list: o collector-docker monta uma fila a partir da lista de domínios no host, lança containers collector-dl-domínio até o limite de collector_domainlist_max_parallel sem --rm, sonda cada um com docker ps e docker inspect em vez de um PID no host já que docker run -d desanexa na hora, soma e remove cada um ao sair, e repete até a fila esvaziar e nada ficar rodando, imprimindo um total final de sucesso/falha; uma nota separada mostra que o Ctrl-C deixa os containers já em execução intocados até um --shutdown posterior limpar qualquer collector-dl-* deixado para trás.">
+      <defs>
+        <marker id="adlc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+        <marker id="adls" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--spawn)"/></marker>
+      </defs>
+
+      <rect class="box" x="20" y="24" width="220" height="52" rx="8"/>
+      <text class="boxtitle" x="130" y="46" text-anchor="middle">collector-docker -dl &lt;arquivo&gt;</text>
+      <text class="boxsub" x="130" y="62" text-anchor="middle">operador, a partir de qualquer shell</text>
+
+      <rect class="box data" x="20" y="112" width="220" height="52" rx="8"/>
+      <text class="boxtitle" x="130" y="134" text-anchor="middle" font-size="11">lê &lt;arquivo&gt; → monta a fila</text>
+      <text class="boxsub" x="130" y="150" text-anchor="middle">ignora linhas em branco / #</text>
+      <line class="ctrl" x1="130" y1="76" x2="130" y2="112" marker-end="url(#adlc)"/>
+
+      <rect class="zone" x="300" y="16" width="330" height="276" rx="10"/>
+      <text class="zone-ttl" x="312" y="32" font-size="10">repete até a fila esvaziar &amp; nada rodar</text>
+
+      <rect class="box hi" x="320" y="52" width="290" height="66" rx="8"/>
+      <text class="boxtitle" x="465" y="74" text-anchor="middle" font-size="11.5">docker run -d collector-dl-&lt;domínio&gt;</text>
+      <text class="boxsub" x="465" y="90" text-anchor="middle" font-size="10">até collector_domainlist_max_parallel</text>
+      <text class="boxsub" x="465" y="104" text-anchor="middle" font-size="10">concorrentes (default 1) · sem --rm</text>
+
+      <rect class="box" x="320" y="130" width="290" height="66" rx="8"/>
+      <text class="boxtitle" x="465" y="152" text-anchor="middle">docker ps -f status=running</text>
+      <text class="boxsub" x="465" y="168" text-anchor="middle" font-size="10">filtrado por name=^&lt;cname&gt;$</text>
+      <text class="boxsub" x="465" y="182" text-anchor="middle" font-size="10">sem PID no host — docker run -d desanexa</text>
+
+      <rect class="box data" x="320" y="208" width="290" height="66" rx="8"/>
+      <text class="boxtitle" x="465" y="230" text-anchor="middle" font-size="11">saiu → docker inspect ExitCode</text>
+      <text class="boxsub" x="465" y="246" text-anchor="middle" font-size="10">soma sucesso/falha, depois docker rm</text>
+      <text class="boxsub" x="465" y="260" text-anchor="middle" font-size="10">só enquanto este loop está vivo</text>
+
+      <g class="ctrl">
+        <line x1="465" y1="118" x2="465" y2="130" marker-end="url(#adlc)"/>
+        <line x1="465" y1="196" x2="465" y2="208" marker-end="url(#adlc)"/>
+        <line x1="240" y1="138" x2="300" y2="138" marker-end="url(#adlc)"/>
+        <path d="M320,241 C270,241 270,85 320,85" marker-end="url(#adlc)"/>
+        <line x1="465" y1="274" x2="465" y2="306" marker-end="url(#adlc)"/>
+      </g>
+
+      <rect class="box hi" x="640" y="113" width="240" height="82" rx="8"/>
+      <text class="boxtitle" x="760" y="135" text-anchor="middle">collector -d &lt;domínio&gt;</text>
+      <text class="boxsub" x="760" y="151" text-anchor="middle" font-size="10">PID 1 · pipeline normal de recon</text>
+      <text class="boxsub" x="760" y="165" text-anchor="middle">adquire seu PRÓPRIO flock</text>
+      <text class="boxsub" x="760" y="179" text-anchor="middle" font-size="9.5">outputs/&lt;domínio&gt;/.collector.lock</text>
+      <path class="spawn" d="M610,85 C625,85 625,154 640,154" marker-end="url(#adls)"/>
+
+      <text class="lbl" x="465" y="312" text-anchor="middle">o loop termina quando a fila esvazia e nada fica rodando</text>
+      <text class="lbl" x="465" y="330" text-anchor="middle">collector-docker imprime o total final — N sucesso, M falha</text>
+
+      <text class="zone-ttl" x="20" y="344" font-size="10">em separado — execuções interrompidas &amp; limpeza</text>
+
+      <rect class="box" x="20" y="350" width="400" height="66" rx="8"/>
+      <text class="boxtitle" x="220" y="372" text-anchor="middle">Ctrl-C no meio da execução</text>
+      <text class="boxsub" x="220" y="388" text-anchor="middle" font-size="10">containers já em execução continuam, intocados</text>
+      <text class="boxsub" x="220" y="402" text-anchor="middle" font-size="10">nada sobra para recolhê-los quando terminarem</text>
+
+      <rect class="box hi" x="440" y="350" width="420" height="66" rx="8"/>
+      <text class="boxtitle" x="650" y="372" text-anchor="middle">collector-docker --shutdown</text>
+      <text class="boxsub" x="650" y="388" text-anchor="middle">limpa qualquer collector-dl-* deixado para trás</text>
+      <text class="boxsub" x="650" y="402" text-anchor="middle" font-size="10">rodando ou já encerrado, igual ao container persistente</text>
+
+      <line class="ctrl" x1="420" y1="383" x2="440" y2="383" marker-end="url(#adlc)"/>
+      <text class="lbl" x="430" y="375" text-anchor="middle" font-size="9">depois</text>
+    </svg>
+    <p class="cap">Figura 6 — Loop de orquestração do domain-list. Cada container <code>collector-dl-&lt;domínio&gt;</code> é um processo <code>collector -d &lt;domínio&gt;</code> completo e independente (seu próprio PID 1), adquirindo exatamente o mesmo <code>flock</code> por-domínio que qualquer execução <code>-d</code> adquiriria; o <code>collector-docker</code> nunca transmite o log de um container, apenas sonda <code>docker ps</code>/<code>docker inspect</code> porque <code>docker run -d</code> desanexa na hora e não sobra nenhum PID no host para observar. A limpeza (<code>docker rm</code>) só acontece enquanto este próprio loop está vivo — o <code>--shutdown</code> é quem limpa o que um Ctrl-C deixou para trás.</p>
+  </div>
 
   <h2 id="s8"><span class="num">08</span>Layout de saída</h2>
   <div class="tree">
@@ -675,7 +755,7 @@ svg .band{opacity:0.5;}
       <rect class="box" x="802" y="114" width="216" height="44" rx="7"/><text class="boxtitle" x="910" y="134" text-anchor="middle" font-size="10">check_binaries.sh</text><text class="boxsub" x="910" y="148" text-anchor="middle" font-size="9">só se precisar de binário novo</text>
       <line class="ctrl" x1="910" y1="100" x2="910" y2="114" marker-end="url(#a6c)"/>
     </svg>
-    <p class="cap">Figura 6 — cada cadeia é independente; nada descobre automaticamente um arquivo novo. Um script jogado em <code>sources/</code> ou <code>scans/</code> sem sua entrada no array existe no disco e nunca executa.</p>
+    <p class="cap">Figura 7 — cada cadeia é independente; nada descobre automaticamente um arquivo novo. Um script jogado em <code>sources/</code> ou <code>scans/</code> sem sua entrada no array existe no disco e nunca executa.</p>
   </div>
 
   <table class="ref">
@@ -753,7 +833,7 @@ svg .band{opacity:0.5;}
       <path class="data" d="M486,196 L486,230" marker-end="url(#a7c)"/>
       <text class="lbl" x="494" y="216" font-size="9.5">probe HTTP(S) de webapp_alive()</text>
     </svg>
-    <p class="cap">Figura 7 — qualquer fonte nova só precisa depositar hostnames em <code>domains_found.tmp</code> via um bloco em <code>joining_subdomains()</code>; resolução, classificação e probe de webapp acontecem de forma genérica a jusante, sem nenhuma consciência de qual fonte contribuiu com qual hostname.</p>
+    <p class="cap">Figura 8 — qualquer fonte nova só precisa depositar hostnames em <code>domains_found.tmp</code> via um bloco em <code>joining_subdomains()</code>; resolução, classificação e probe de webapp acontecem de forma genérica a jusante, sem nenhuma consciência de qual fonte contribuiu com qual hostname.</p>
   </div>
 
   <h3>10.5 A linha do banco de resultados</h3>
@@ -855,7 +935,7 @@ svg .band{opacity:0.5;}
       <line class="data" x1="500" y1="288" x2="560" y2="288" marker-end="url(#a8d)"/>
       <text class="lbl" x="505" y="280">anexa, sort -u</text>
     </svg>
-    <p class="cap">Figura 8 — <code>joining_subdomains()</code> roda uma vez por recon, depois que <em>toda</em> fonte terminou, então o arquivo cru da sua fonte só precisa existir até então; nada a chama por fonte.</p>
+    <p class="cap">Figura 9 — <code>joining_subdomains()</code> roda uma vez por recon, depois que <em>toda</em> fonte terminou, então o arquivo cru da sua fonte só precisa existir até então; nada a chama por fonte.</p>
   </div>
 
   <h2 id="s12"><span class="num">12</span>Integrando um scanner (scans/*.sh)</h2>
@@ -914,7 +994,7 @@ svg .band{opacity:0.5;}
       <path class="data" d="M500,110 L560,288" marker-end="url(#a9d)"/>
       <text class="lbl" x="520" y="200">grava &lt;name&gt;_scan.result</text>
     </svg>
-    <p class="cap">Figura 9 — a saída de um scanner é só um arquivo em disco até ser conectada aos caminhos de exposição do §13; nada aqui a torna visível no dashboard automaticamente.</p>
+    <p class="cap">Figura 10 — a saída de um scanner é só um arquivo em disco até ser conectada aos caminhos de exposição do §13; nada aqui a torna visível no dashboard automaticamente.</p>
   </div>
 
   <h2 id="s13"><span class="num">13</span>Expondo um novo artefato no dashboard/MCP</h2>
@@ -951,7 +1031,7 @@ svg .band{opacity:0.5;}
       <line class="ctrl" x1="520" y1="165" x2="620" y2="165" marker-end="url(#a10c)"/>
       <text class="lbl" x="526" y="157">get_artifact() → JSON</text>
     </svg>
-    <p class="cap">Figura 10 — não adicione uma rota genérica "sirva qualquer arquivo" (a whitelist é deliberada), e não assuma que adicionar a entrada em só um arquivo basta: não há import compartilhado entre <code>app.py</code> e <code>collector-mcp.py</code>, então a duplicação é permanente, não um TODO.</p>
+    <p class="cap">Figura 11 — não adicione uma rota genérica "sirva qualquer arquivo" (a whitelist é deliberada), e não assuma que adicionar a entrada em só um arquivo basta: não há import compartilhado entre <code>app.py</code> e <code>collector-mcp.py</code>, então a duplicação é permanente, não um TODO.</p>
   </div>
 
   <h2 id="s14"><span class="num">14</span>Adicionando uma seção de config ou segredo</h2>
@@ -984,7 +1064,7 @@ svg .band{opacity:0.5;}
       <line class="ctrl" x1="220" y1="168" x2="280" y2="210" marker-end="url(#a11c)"/>
       <text class="lbl" x="226" y="236" font-size="10.5">mesma lógica presente/fallback</text>
     </svg>
-    <p class="cap">Figura 11 — <code>operation.conf</code>/<code>functions.conf</code> são requisitos obrigatórios; <code>apis-*.conf</code> caem para templates <code>.example</code> em branco, então o recon ainda executa sem nenhuma API OSINT configurada, só sem o enriquecimento daquela fonte.</p>
+    <p class="cap">Figura 12 — <code>operation.conf</code>/<code>functions.conf</code> são requisitos obrigatórios; <code>apis-*.conf</code> caem para templates <code>.example</code> em branco, então o recon ainda executa sem nenhuma API OSINT configurada, só sem o enriquecimento daquela fonte.</p>
   </div>
 
   <h2 id="s15"><span class="num">15</span>Fluxo completo combinado — uma nova ferramenta do source ao dashboard</h2>
@@ -1095,7 +1175,7 @@ svg .band{opacity:0.5;}
       <line class="ctrl" x1="890" y1="872" x2="1050" y2="872" marker-end="url(#a12c)"/>
       <text class="lbl" x="970" y="865" text-anchor="middle" font-size="10.5">findings em JSON (lookup espelhado)</text>
     </svg>
-    <p class="cap">Figura 12 — o loop completo. Nada aqui é implícito ou auto-descoberto: cada seta corresponde a um dos passos de registro em §11–§14, e pular qualquer um deles (o membro de array, o bloco de parser, o espelho de whitelist) deixa aquele pedaço da cadeia visivelmente quebrado — a chamada de API roda mas nada a jusante a vê, ou o scanner roda mas nenhuma rota de dashboard serve sua saída — em vez de falhar ruidosamente.</p>
+    <p class="cap">Figura 13 — o loop completo. Nada aqui é implícito ou auto-descoberto: cada seta corresponde a um dos passos de registro em §11–§14, e pular qualquer um deles (o membro de array, o bloco de parser, o espelho de whitelist) deixa aquele pedaço da cadeia visivelmente quebrado — a chamada de API roda mas nada a jusante a vê, ou o scanner roda mas nenhuma rota de dashboard serve sua saída — em vez de falhar ruidosamente.</p>
   </div>
 
   <footer>

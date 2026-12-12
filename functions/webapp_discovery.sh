@@ -45,8 +45,17 @@ webapp_alive(){
             local batch=0
             for port in "${webapp_port_detect[@]}"; do
                 (
-                    # Per-worker unique temp file (using subshell PID)
-                    local worker_tmp="${tmp_dir}/webapp_urls_$$.tmp"
+                    # Per-worker unique temp file — $BASHPID, not $$:
+                    # confirmed live that $$ stays the TOP-LEVEL script's
+                    # PID inside a `(...)&` subshell (bash never rebinds
+                    # it there), so every single worker across every
+                    # subdomain/port/protocol in this whole function call
+                    # was writing to the exact same "unique" filename the
+                    # comment claimed. Appends happened to survive that in
+                    # testing (O_APPEND is safe enough at this concurrency
+                    # for individual lines), but it's not the isolated
+                    # per-worker file the code was designed around.
+                    local worker_tmp="${tmp_dir}/webapp_urls_${BASHPID}.tmp"
 
                     echo "curl ${curl_options_fast[*]} ${curl_proxy_args[*]} -H \"User-agent: ${user_agent}\" -L -w \"%{response_code}\n\" \"http://${subdomain}:${port}\" -o /dev/null" >> "${log_execution_file}"
                     http_status_code=$(curl "${curl_options_fast[@]}" "${curl_proxy_args[@]}" -H "User-agent: ${user_agent}" -L -w "%{response_code}\n" "http://${subdomain}:${port}" -o /dev/null 2>> "${log_execution_file}")

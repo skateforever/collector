@@ -323,13 +323,63 @@ kill the service seconds after confirming it was alive.
 
 Two narrower entry points reuse the same per-target machinery:
 
-- **`-dl <file>` (domain list)**: loops the Phase 1–5 sequence above once per
-  line, each iteration acquiring/releasing its own `flock` in a subshell, and
-  defers the dashboard/MCP hold until the whole list finishes.
+- **`-dl <file>` (domain list)**: by default does **not** run inside one
+  container — `collector-docker` intercepts `-dl` on the host and starts an
+  independent `docker run -d --name collector-dl-<domain>` per target,
+  capped by `collector_domainlist_max_parallel` (`conf.d/operation.conf`,
+  default `1` — preserves today's serial behavior until the operator
+  decides to raise it). Each container acquires/releases its own `flock`
+  normally (`collector_acquire_lock()` is already per-domain, so real
+  parallel containers don't collide with each other) and gets removed by
+  `collector-docker` itself as soon as it finishes — `--shutdown` also
+  sweeps any `collector-dl-*` left behind by a Ctrl-C mid-run. The terminal
+  shows a frame that refreshes every ~2s with what's running/queued/done,
+  instead of N containers' raw logs. The old loop inside `collector` itself
+  (`collector:599-675`, the Phase 1–5 sequence once per line in a subshell)
+  still exists as a fallback — it's still the path used when `-dl` is
+  combined with `--report-up`/`--mcp-up` (that case keeps the usual single
+  persistent container, not the per-domain scheme) or when someone runs
+  `collector -dl ...` manually inside an already-up container.
 - **`-u <url>` (single URL)**: skips subdomain discovery and infra mapping
   entirely — reachability is a single `dig` check, then it runs
   `webapp_enum → robots/sitemap → tech/crawl/scan → aquatone` directly against
   that one target before the same persistence/delivery phases (4–5 above).
+
+The `-dl` orchestration loop itself, from the operator's command to the final
+tally:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Op as Operator
+    participant Host as collector-docker (host)
+    participant Ctr as collector-dl-&lt;domain&gt; containers
+
+    Op->>Host: collector-docker -dl &lt;file&gt; --recon
+    Host->>Host: read &lt;file&gt; → build queue of valid domains<br/>(blank / # comment lines skipped)
+    loop while queue not empty or any container still running
+        Host->>Ctr: docker run -d --name collector-dl-&lt;domain&gt; (no --rm)<br/>collector -d &lt;domain&gt; &lt;replayed flags&gt;<br/>up to collector_domainlist_max_parallel concurrent (default 1)
+        Ctr->>Ctr: collector -d &lt;domain&gt; (PID 1) — normal recon pipeline,<br/>acquires/releases its OWN flock via collector_acquire_lock()<br/>on outputs/&lt;domain&gt;/.collector.lock
+        Host->>Host: redraw status frame (~2s): running / queued / done
+        Host->>Ctr: docker ps -f name=^&lt;cname&gt;$ -f status=running<br/>(poll — docker run -d detaches immediately, no host PID to watch)
+        alt still running
+            Ctr-->>Host: keep tracking, poll again next frame
+        else exited
+            Host->>Ctr: docker inspect -f '{{.State.ExitCode}}' &lt;cname&gt;
+            Host->>Host: tally success/fail
+            Host->>Ctr: docker rm &lt;cname&gt;
+        end
+    end
+    Host->>Op: final tally: N succeeded, M failed
+
+    alt Ctrl-C mid-run
+        Op->>Host: SIGINT
+        Host->>Host: stops launching new ones;<br/>already-running containers keep running untouched,<br/>nothing left to reap them when they finish
+    else later cleanup
+        Op->>Host: collector-docker --shutdown
+        Host->>Ctr: docker rm -f collector-dl-* (running or exited)
+    end
+```
 
 ## 8. Output layout
 

@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en-US">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>collector collaboration guide</title>
+<meta name="description" content="collector's collaboration guide: the extension-point contract, review checklist, done-criteria, and session handoff practices.">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="page">
+
+<h1>Contributing to collector</h1>
+
+<p class="lang-switch"><a href="CONTRIBUTING-pt-br.html">Leia isso em Português</a></p>
+
+<nav class="crosslinks" aria-label="Cross-links between documents">
+<a href="index.html">Index</a>
+<a href="collector_how_works_en-us.html">Usage manual</a>
+<a href="sequence-diagram-en-us.html">Sequence diagrams</a>
+<a href="TODO.md">Backlog</a>
+</nav>
+
+<p>This document is collector's collaboration playbook: how to propose, review,<br>
+and land a change so that someone else — another contributor, or you in a<br>
+future session with no memory of this one — can pick up where you left off<br>
+without re-deriving context from scratch.</p>
+
+<p>It assumes you've already read <a href="collector_how_works_en-us.md"><code>docs/collector_how_works_en-us.md</code></a><br>
+(what collector does) and <a href="SEQUENCE-DIAGRAM-en-us.md"><code>docs/SEQUENCE-DIAGRAM-en-us.md</code></a><br>
+(how it's wired together, file by file). This guide doesn't repeat either —<br>
+it's about the <em>process</em> around a change, not the architecture itself.</p>
+
+<p>The practices below adapt ideas from Anthropic's<br>
+<a href="https://www.anthropic.com/research/harness-design-long-running-apps">"Harness design for long-running applications"</a><br>
+— written about AI agent harnesses, but the underlying problems (self-review<br>
+bias, context loss across sessions, vague "is this good?" questions, creeping<br>
+complexity) apply just as much to a small human contributor base working<br>
+across time, especially one that mixes human and AI-assisted sessions.</p>
+
+<h2>1. There is already a contract — use it, don't re-derive it</h2>
+
+<p>Before writing code, read<br>
+<a href="SEQUENCE-DIAGRAM-en-us.md#9-extension-points-overview">SEQUENCE-DIAGRAM §9 "Extension points overview"</a>.<br>
+Its table is collector's existing answer to "what does a correct integration<br>
+look like" — four independent extension points, each with a fixed entry file<br>
+and a fixed set of places it must register:</p>
+
+<table>
+<thead>
+<tr><th>#</th><th>You're adding...</th><th>Must integrate with</th></tr>
+</thead>
+<tbody>
+<tr><td>①</td><td>A subdomain/host discovery source</td><td><code>domains_sources.sh</code> (sourcing) + <code>files.sh::joining_subdomains()</code> (parsing)</td></tr>
+<tr><td>②</td><td>A scanner</td><td><code>collector</code>'s sourcing loop + <code>domains_recon.sh</code>/<code>url_recon.sh</code> (call site)</td></tr>
+<tr><td>③</td><td>A new artifact exposed downstream</td><td><code>llm_prompt.sh</code>/<code>llm_json.sh</code> + <code>app.py</code>/<code>collector-mcp.py</code> whitelist</td></tr>
+<tr><td>④</td><td>A config section, API key, or notify provider</td><td><code>conf.d/*.conf(.example)</code> + <code>check_binaries.sh</code> if a new binary is needed</td></tr>
+</tbody>
+</table>
+
+<p>§11–§14 give the worked registration checklist and sequence diagram for each<br>
+one. Don't write a parallel "how do I add a scanner" explanation in a PR<br>
+description or a new doc file — link the section instead. If what you're<br>
+building doesn't fit one of these four shapes, that's a signal to ask before<br>
+coding, not to invent a fifth pattern unilaterally.</p>
+
+<h2>2. Simplification is the default, not a nice-to-have</h2>
+
+<p><code>docs/TODO.md</code>'s own intro states this project's standing philosophy: no new<br>
+abstraction gets introduced to implement a backlog item — no classes, no<br>
+plugin framework, no config DSL. collector is bash + one pattern file per<br>
+integration + one Flask route per feature, and every extension is "just<br>
+another instance of that same mold." Treat that as binding for new<br>
+contributions too, not only for backlog items already written that way.</p>
+
+<p>Concretely:</p>
+
+<ul>
+<li><strong>Don't</strong> add a dynamic loader that globs <code>sources/*.sh</code> or <code>scans/*.sh</code> and<br>
+auto-registers whatever it finds. The explicit arrays<br>
+(<code>source_files</code> in <code>domains_sources.sh</code>, the <code>for scan in ...</code> loop in<br>
+<code>collector</code>) <em>are</em> the extension mechanism, by design — the friction of<br>
+having to add one line is what makes "is this source actually wired in"<br>
+a one-grep answer instead of a runtime mystery (see §10.3: "there is no<br>
+plugin registry or dynamic discovery").</li>
+<li><strong>Don't</strong> introduce a class hierarchy or an object wrapper around a<br>
+source/scanner "to make it more extensible." The file skeletons in §11.1/<br>
+§12.1 are the extensibility mechanism; a new abstraction layer on top adds<br>
+a second thing to keep in sync with the array/loop and a second thing for<br>
+the next contributor to learn.</li>
+<li><strong>Do</strong> reuse existing shared state before adding new state: <code>curl_options</code>,<br>
+<code>IPv4_regex</code>/<code>IPv6_regex</code>, <code>notify_options</code> (§10.1) exist precisely so a new<br>
+integration doesn't invent its own timeout policy or regex. If you find<br>
+yourself duplicating one of these, that's the bug to fix, not a reason to<br>
+add a sixth curl flag array.</li>
+</ul>
+
+
+<p>If you genuinely believe a piece of this needs more structure than the<br>
+existing mold provides, say so explicitly in the PR/commit description with<br>
+the concrete limitation you hit — don't silently route around the convention.</p>
+
+<h2>3. Decompose along the existing extension points, not by file</h2>
+
+<p>The four extension points in §9 are independent of each other by<br>
+construction: a source doesn't know scanners exist, a scanner doesn't know<br>
+about the artifact whitelist, config changes don't touch either. If your<br>
+change touches two of them — say, a new scanner (②) <em>and</em> exposing its output<br>
+as a dashboard artifact (③) — treat those as two reviewable units:</p>
+
+<ul>
+<li>Two commits (or at least two clearly separated diff hunks/paragraphs in one<br>
+commit message), each describable against its own extension-point<br>
+checklist.</li>
+<li>Review each half against its own section (§12 for the scanner, §13 for the<br>
+artifact exposure) independently, rather than eyeballing the whole diff as<br>
+one blob. A scanner that's correctly registered but whose artifact is<br>
+missing from one of the two whitelist copies (<code>app.py</code> <em>and</em><br>
+<code>collector-mcp.py</code> — see §13.2, "don't forget the other file") is a defect<br>
+in the ③ half, not a vague "mostly done."</li>
+</ul>
+
+
+<p>This mirrors the article's point about decomposition: a monolithic review of<br>
+"the whole takeover-scan change" is more likely to miss that the MCP<br>
+whitelist mirror was forgotten than a review that explicitly walks each<br>
+extension point's own checklist.</p>
+
+<h2>4. Write the definition of done before you start, not after</h2>
+
+<p>Before starting a <code>docs/TODO.md</code> item (or any change of comparable size),<br>
+write down — in the commit/PR description, or as a comment on the backlog<br>
+item before you touch code — two things:</p>
+
+<ol>
+<li><strong>What "done" means for this specific item.</strong> Not "improve the sources<br>
+that use APIs" (too vague to verify) but the concrete, checkable claim:<br>
+e.g. "every keyed source in <code>sources/*.sh</code> echoes a <code>Fail</code> log line when<br>
+its curl call returns an empty/invalid response, matching the standard<br>
+log format in §10.2."</li>
+<li><strong>How you'll verify it before calling it done.</strong> Name the actual check:<br>
+which script you'll run against which target, which doc section you'll<br>
+re-read after editing it, which file on disk you'll inspect<br>
+(<code>tmp_dir</code>/<code>report_dir</code> contents, a dashboard page, an MCP tool call<br>
+response) — not "I tested it."</li>
+</ol>
+
+
+<p>This is the project-sized version of the article's "sprint contract": the<br>
+generator (you, writing the change) and the evaluator (you reviewing later,<br>
+or someone else) both need something written down to check against, instead<br>
+of negotiating "is this good?" after the fact with no shared target.</p>
+
+<p>When the item is actually done, mark it in <code>docs/TODO.md</code> using the file's<br>
+own existing convention — <code>~~strikethrough~~ **done — &lt;short note&gt;**</code> — don't<br>
+invent a parallel status scheme (a checkbox list, a separate "completed"<br>
+section, a different done-marker). The short note should name what was<br>
+verified, not just what was written, e.g. "done — ffuf runs in parallel with<br>
+gobuster/dirsearch inside webapp_enum()" (an existing example from the file)<br>
+rather than "done — implemented."</p>
+
+<h2>5. Make "is this correct" a checklist, not a feeling</h2>
+
+<p>"Does this look right?" is unanswerable and everyone (including you,<br>
+re-reading your own diff) tends to answer it generously. Replace it with<br>
+questions that have a yes/no answer, specific to what changed:</p>
+
+<p><strong>Code touching an extension point</strong> — use §9's table plus the matching<br>
+checklist section as the literal review list:</p>
+
+<ul>
+<li>Source (①): is <code>&lt;name&gt;.sh</code> in <code>source_files</code> in <code>domains_sources.sh</code>? Is<br>
+there a matching <code>if [ -s "${tmp_dir}/&lt;name&gt;_output.&lt;ext&gt;" ]</code> block in<br>
+<code>joining_subdomains()</code>? Does the API key (if any) exist in <strong>both</strong><br>
+<code>apis-recon.conf.example</code> and the real <code>apis-recon.conf</code>?</li>
+<li>Scanner (②): is <code>&lt;name&gt;.sh</code> in the <code>for scan in ...</code> loop in <code>collector</code>?<br>
+Is <code>&lt;name&gt;_scan</code> actually called from <code>domains_recon.sh</code>/<code>url_recon.sh</code>? If<br>
+it takes a URL file argument, is it passed positionally like every other<br>
+scanner (not hardcoded)?</li>
+<li>Artifact exposure (③): is the <code>ARTIFACT_KINDS</code>/<code>RAW_FILES</code> entry present in<br>
+<strong>both</strong> <code>app.py</code> and <code>collector-mcp.py</code>? If it merges into findings, does<br>
+<code>parse_&lt;name&gt;()</code> exist in both files too?</li>
+<li>Config/secret (④): did a new binary dependency get added to<br>
+<code>check_binaries.sh</code>? Did a new secret land in the right <code>conf.d/apis-*.conf</code><br>
+file (recon vs. email) and <em>not</em> in <code>functions.conf</code>/<code>operation.conf</code>?</li>
+</ul>
+
+
+<p><strong>Documentation changes</strong> (grounded in this project's own accuracy practice,<br>
+restated so it doesn't assume you have anyone's personal tooling):</p>
+
+<ul>
+<li><code>grep -rn</code> the old name/value across the <strong>whole repo</strong> — not just the file<br>
+you edited — before considering a rename or default-value change "updated."<br>
+Scattered ASCII trees, worked command examples, and diagram labels drift<br>
+silently otherwise.</li>
+<li>If you touched a bilingual pair (<code>*-en-us.md</code>/<code>*-pt-br.md</code>, or their HTML<br>
+mirrors), diff the heading lists of both files<br>
+(<code>grep -n "^#" file-en-us.md</code> vs. <code>file-pt-br.md</code>) and confirm they line up<br>
+one-to-one, same section numbers, same order. A renumbering in one language<br>
+that didn't propagate to the other breaks every cross-reference in<br>
+whichever file drifted.</li>
+<li>If a sequence/architecture diagram depicts the pipeline you changed, update<br>
+it explicitly — don't assume the prose edit "covers it." Diagrams are the<br>
+part most likely to be skipped because they're more work to edit than a<br>
+sentence.</li>
+</ul>
+
+
+<p>Write review criteria this concretely for anything non-trivial, even if<br>
+you're the only reviewer. A checklist with real file/function names is far<br>
+harder to pass by accident than "looks fine to me."</p>
+
+<h2>6. A real blocker fails the review — it doesn't average out</h2>
+
+<p>Don't score a change as "90% done" or "mostly fine, minor nitpick" when one<br>
+of the checklist items in §5 fails. For this project, treat these as hard<br>
+blockers, not style notes:</p>
+
+<ul>
+<li>A new source/scanner/artifact that's missing from <strong>any one</strong> of its<br>
+required registration points (§9's table) — it isn't "a smaller version of<br>
+the feature," it's invisible to the pipeline and will silently produce<br>
+nothing. §10.3 is explicit about this: a source with no matching<br>
+<code>joining_subdomains()</code> block runs its curl call and nothing downstream ever<br>
+sees the result.</li>
+<li>An artifact wired into <code>app.py</code> but not <code>collector-mcp.py</code> (or vice versa)<br>
+— the dashboard and MCP server are meant to offer the same data; a<br>
+one-sided whitelist entry is a regression for whichever consumer was<br>
+skipped, not a TODO for later.</li>
+<li>A doc edit that breaks bilingual structural parity (different section<br>
+counts/numbers between <code>-en-us</code> and <code>-pt-br</code>, or between the Markdown and<br>
+HTML mirror) — this corrupts every cross-reference past the drift point,<br>
+not just the one paragraph you were updating.</li>
+<li>A new secret hardcoded into <code>functions.conf</code>/<code>operation.conf</code> instead of a<br>
+gitignored <code>apis-*.conf</code> file.</li>
+</ul>
+
+
+<p>Things that are real but not blockers — flag them, don't block the merge on<br>
+them alone: inconsistent whitespace, a slightly different log message<br>
+wording than the house format in §10.2 (fix it, but it doesn't invalidate the<br>
+rest of the change), a missed opportunity to reuse an existing regex when a<br>
+new one that works was written instead (worth a follow-up note, not a<br>
+revert).</p>
+
+<h2>7. Review your own diff like someone else will — against the checklist, not your memory of writing it</h2>
+
+<p>collector doesn't currently have more than a small number of regular<br>
+contributors, and plenty of changes land as a single person's commit. When<br>
+there's no second person available to review before merge, self-review is<br>
+the fallback — but self-review against <em>vibes</em> is close to useless: people<br>
+(and AI-assisted sessions) reliably rate their own fresh work more generously<br>
+than an independent pass would. Two adjustments make solo self-review<br>
+actually catch things:</p>
+
+<ul>
+<li><strong>Review against §5's checklist, not against "does this look right."</strong> The<br>
+checklist doesn't know you wrote the code five minutes ago and already<br>
+believe it works; a yes/no question like "is the <code>parse_&lt;name&gt;()</code> mirror<br>
+present in <code>collector-mcp.py</code>" either passes or it doesn't.</li>
+<li><strong>Put a gap between writing and reviewing.</strong> Re-read the diff after a<br>
+break — even a short one — rather than immediately after writing it. The<br>
+self-review that catches a missed registration point is the one done with<br>
+enough distance to read the diff as unfamiliar code, not the one done<br>
+while still holding the whole mental model of "I just wrote this and it's<br>
+fine" in your head.</li>
+<li>If a second contributor <em>is</em> available, prefer having them review — even a<br>
+quick pass by someone who didn't write the change outperforms a careful<br>
+solo re-read, for the same reason: they don't share your blind spots about<br>
+what you assumed instead of checked.</li>
+</ul>
+
+
+<h2>8. The review checklist itself needs revisiting, not just the code</h2>
+
+<p>If a review (self- or otherwise) keeps missing the same category of issue —<br>
+say, the <code>collector-mcp.py</code> mirror keeps getting forgotten, or bilingual<br>
+parity keeps slipping — that's a signal to add that exact check to §5's list<br>
+explicitly, not to just fix the instance and move on. The checklist in this<br>
+document is a living tool: when you notice it let something real through,<br>
+extend it in the same PR that fixes the miss, so the next contributor<br>
+inherits the sharper version instead of repeating the same gap.</p>
+
+<h2>9. Leaving a clean handoff mid-task</h2>
+
+<p>collector is mostly worked on by one or a few people, often across sessions<br>
+— including AI-assisted sessions that don't carry memory between them.<br>
+Stopping mid-task with only an implicit mental model of "where I left off"<br>
+is the single easiest way to lose a session's context. Before stopping work<br>
+on anything non-trivial, write down (commit message, a note on the<br>
+<code>docs/TODO.md</code> item, or an explicit scratch note if you're not ready to<br>
+commit):</p>
+
+<ul>
+<li><strong>Which item</strong> you were working on (link the exact <code>docs/TODO.md</code> line/<br>
+bullet, don't paraphrase it from memory).</li>
+<li><strong>What's actually done</strong> vs. what's planned but not started — be specific<br>
+about files touched, not "mostly done."</li>
+<li><strong>What you verified</strong> vs. <strong>what you're assuming is still true</strong>. E.g. "I<br>
+confirmed the new source parses correctly against a live domain; I have<br>
+<em>not</em> checked whether the API key fallback to <code>.example</code> still works with<br>
+it present" — the next session (yours or someone else's) needs to know<br>
+which claims are checked facts and which are untested assumptions, or it<br>
+will waste time re-verifying the checked parts and skip the real gap.</li>
+<li>Any deviation from the plan and why, so the next session doesn't silently<br>
+re-attempt something already tried and rejected.</li>
+</ul>
+
+
+<p>This is the sprint-contract idea from §4 applied in reverse: just as you<br>
+write down what "done" means before starting, write down what's actually<br>
+true about the state of the work before stopping.</p>
+
+<h2>10. This guide itself is not fixed</h2>
+
+<p>These practices are sized for collector's current state: no CI, no automated<br>
+test suite, a small contributor base, bash + Flask with the extension-point<br>
+contract in SEQUENCE-DIAGRAM §9–§14 as the closest thing to a spec. If any of<br>
+that changes — a test suite gets added, CI starts running structural checks,<br>
+the contributor base grows — revisit this document rather than assuming it's<br>
+still the right process. A review step earns its place by catching real<br>
+problems; if a future automated check makes one of the manual checklist items<br>
+in §5 redundant, cut it from the manual list instead of running both forever.</p>
+
+<footer class="back-link"><a href="index.html">← Back to index</a></footer>
+
+</div>
+</body>
+</html>

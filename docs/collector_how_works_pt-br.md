@@ -341,7 +341,7 @@ collector-docker -dl /opt/collector/outputs/targets.list \
   -el /opt/collector/outputs/exclude.list
 ```
 
-O que entrega: o pipeline completo executado por alvo, com lock independente por domínio e cada alvo gerando seu próprio `outputs/<domain>/recon_YYYYMMDD/`.
+O que entrega: o pipeline completo executado por alvo, com lock independente por domínio e cada alvo gerando seu próprio `outputs/<domain>/recon_YYYYMMDD/`. `collector-docker` roda cada alvo num **container Docker separado** (`collector-dl-<domínio>`), não dentro de um container só — por padrão em série (`collector_domainlist_max_parallel=1` em `conf.d/operation.conf`), aumentável se o rate-limit das APIs OSINT do alvo permitir. Enquanto roda, o terminal mostra uma tela que se atualiza a cada ~2s com quem está em execução/na fila/concluído em vez do log cru de N containers; acompanhar um alvo específico: `docker logs -f collector-dl-<domínio-com-hífen>` (narração de progresso) ou `tail -f outputs/<domínio>/recon_*/log/recon_*.log` (log completo). `collector-docker --shutdown` para e remove qualquer `collector-dl-*` ainda rodando, inclusive depois de um Ctrl-C no meio da lista.
 
 URL única (sem recon de subdomínios, sem nmap/Shodan, sem vhost):
 
@@ -459,13 +459,13 @@ Cada linha adiciona exatamente uma capacidade sobre a anterior. Confirme a ordem
 
 | Comando | O que adiciona sobre a linha anterior | Funções/artefatos novos |
 |---|---|---|
-| `collector-docker -d example.com --recon` | Ponto de partida: recon puro de perímetro | `subdomains_recon`, `joining_subdomains`, `diff_domains`, `organizing_subdomains`, `infra_data`, `takeover_scan`, `asn_sweep`+`ptr_sweep`, `nmap_scan`, `shodan_scan`, `s3_bucket_scan` → `domains_found.txt`, `domains_alive.txt`, `infra_*.txt`, `domains_takeover.txt` |
-| `... --webapp-discovery --webapp-short-detection` | Descoberta de app web viva na lista curta de portas | `webapp_alive`, `webapp_risky_content_scan`, `webapp_exposure_scan`, `graphql_introspection_scan`, `build_consolidated_urls`, `webapp_tech` → `webapp_consolidated.txt` |
+| `collector-docker -d example.com --recon` | Ponto de partida: recon puro de perímetro | `subdomains_recon`, `github_secrets_scan`, `joining_subdomains`, `diff_domains`, `organizing_subdomains`, `infra_data`, `infra_cloud_provider_label`, `takeover_scan`, `asn_sweep`+`ptr_sweep`, `nmap_scan`, `shodan_scan`, `s3_bucket_scan` → `domains_found.txt`, `domains_alive.txt`, `infra_*.txt`, `infra_cloud_providers.txt`, `domains_takeover.txt`, `s3_buckets_found.txt`, `github_secrets_findings.txt`, `github_derived_wordlist.txt` |
+| `... --webapp-discovery --webapp-short-detection` | Descoberta de app web viva na lista curta de portas | `webapp_alive`, `webapp_risky_content_scan`, `webapp_exposure_scan`, `graphql_introspection_scan`, `mcp_exposure_scan`, `webapp_security_headers_scan`, `webapp_cors_scan`, `webapp_http_methods_scan`, `build_consolidated_urls`, `webapp_tech` → `webapp_consolidated.txt`, `mcp_exposure_findings.txt`, `webapp_security_headers.txt`, `webapp_cors_findings.txt`, `webapp_dangerous_methods.txt`, `webapp_waf_detected.txt` |
 | `... --vhost-check --vhost-probe --vhost-probe-wordlist <arquivo>` | Descoberta de vhosts (duas flags independentes, ambas aqui) | `vhost_check`, `vhost_probe` → `vhost_subdomains_strong/weak.txt`, `vhost_probe_hits.txt`, `etc_hosts_file.txt` (realimenta `build_consolidated_urls`) |
 | `... --webapp-enum --webapp-wordlists <arquivo>` | Brute-force de diretórios/arquivos + screenshots | `webapp_enum`, `robots_txt`, `sitemap_xml`, `aquatone_screenshot`, `git_rebuild` (se houver `.git/` exposto) → `webapp/enum/`, `robots_urls.txt`, `sitemap_urls.txt`, `webapp/aquatone/` |
-| `... --webapp-crawler` | Crawler de JS, mineração de parâmetros, reflexão | `crawler_js` (+ `beautify_js_files`/`deobfuscate_js_files`/`scan_js_api`/`scan_js_secrets`), `crawler_params` (+ `scan_js_params`), `extract_internal_packages`, `dependency_confusion_scan`, `webapp_reflection_scan`, `spider_src` → `webapp/javascript/`, `webapp_js_secrets.txt`, `webapp_js_params.txt`, `webapp_js_api*`, `webapp_reflection_candidates.txt` |
+| `... --webapp-crawler` | Crawler de JS, mineração de parâmetros, reflexão | `crawler_js` (+ `beautify_js_files`/`deobfuscate_js_files`/`scan_js_api`/`scan_js_secrets`), `crawler_params` (+ `scan_js_params`), `extract_internal_packages`, `dependency_confusion_scan`, `webapp_reflection_scan`, `webapp_open_redirect_confirm`, `spider_src` → `webapp/javascript/`, `webapp_js_secrets.txt` (curado) + `webapp_js_secrets_imported.txt`/`webapp_pii.txt` (demais tiers), `webapp_js_params.txt`, `webapp_js_api*`, `webapp_reflection_candidates.txt`, `webapp_open_redirect_confirmed.txt` |
 | `... --webapp-xss-confirm` | **Exploração ativa, opt-in**: confirma com dalfox/sqlmap os candidatos que `webapp_reflection_scan` já sinalizou — não escaneia o corpus inteiro de novo | `webapp_xss_confirm` (dalfox), `webapp_sqli_confirm` (sqlmap) → `webapp_xss_confirmed.txt`, `webapp_sqli_confirmed.txt` |
-| `... --webapp-scan` | Scan de vulnerabilidades contra o consolidado | `nuclei_scan`, `nuclei_scan_by_stack` → `scan/nuclei/nuclei_scan.result`, `nuclei_web_fuzzing.result` |
+| `... --webapp-scan` | Scan de vulnerabilidades contra o consolidado | `nuclei_scan`, `nuclei_scan_by_stack`, `nuclei_cve_enrich` → `scan/nuclei/nuclei_scan.result`, `nuclei_web_fuzzing.result`, `nuclei_cve_enrichment.txt` |
 | `collector-docker --report-up --watch` (sem flag de alvo; cada alvo já conhecido precisa ter rodado ao menos uma vez antes, com qualquer subconjunto das linhas acima) | Deixa o dashboard no ar e passa a re-rodar recon periodicamente para **todo** alvo já presente na tabela `targets`, reaproveitando a combinação de flags recon-shaping do último run de cada um (persistida em `targets.last_recon_args`) — sem precisar reinvocar `collector-docker` a cada ciclo | `start_web_report`, `_collector_watch_loop_start` → `_collector_watch_cycle` (a cada `watch_interval_hours`, default 24h em `conf.d/operation.conf`) dispara `collector -d <alvo> <últimas flags>` por alvo |
 
 A última linha é a combinação mais completa em outro sentido: não soma mais uma etapa de scan, soma a automação de repetir qualquer uma das etapas acima indefinidamente, sem operador presente.
@@ -494,6 +494,31 @@ Toda reutilização abaixo depende do `recon_YYYYMMDD/` (ou `url_YYYYMMDD/`) mai
 - `-w|--watch` só é aceito combinado com `-ru|--report-up` **sem** nenhuma flag de alvo (`-d`/`-dl`/`-u`) — qualquer outra combinação é rejeitada: *"The -w\|--watch option requires -ru\|--report-up — a watch cycle is only useful while the dashboard container stays up to run it."*
 - `-ru|--report-up` e `-mu|--mcp-up` sozinhos (sem flag de alvo) não disparam nenhum recon — apenas sobem o serviço correspondente contra o que já existe em `support/database/`.
 - `-sd|--shutdown` precisa ser usado isolado — qualquer outra flag junto é rejeitada com erro de uso, verificado tanto no `collector-docker` (host) quanto no `collector` (dentro do container).
+
+**D. Exemplo guiado — etapas encadeadas (com dependência explícita)**
+
+O comando mais completo possível numa chamada só — todo o pipeline contra um domínio, de ponta a ponta — é:
+
+```
+collector-docker -d dominio.com -r -wd -wsd -vc -vp -vpw wordlist_vhost.txt -we -ww wordlist_dirs.txt -wc -wxc -ws
+```
+
+Dá pra quebrar esse mesmo pipeline em etapas separadas — por exemplo, pra revisar os achados de uma etapa antes de decidir rodar a próxima, ou rodá-las em janelas de tempo diferentes:
+
+| # | Comando | Depende de | Erro se a dependência faltar |
+|---|---|---|---|
+| 1 | `collector-docker -d dominio.com -r` | nada — é o ponto de partida | — |
+| 2 | `collector-docker -d dominio.com -wd -wsd -vc -vp -vpw wordlist_vhost.txt` | `domains_alive.txt` da etapa 1 | *"The -wd\|--webapp-discovery option requires -r\|--recon to discover alive domains first..."* |
+| 3 | `collector-docker -d dominio.com -we -ww wordlist_dirs.txt` | `webapp_consolidated.txt` da etapa 2 | *"The -we\|--webapp-enum option requires -wd\|--webapp-discovery to discover web applications first..."* |
+| 4 | `collector-docker -d dominio.com -wc -wxc` | `webapp_consolidated.txt` da etapa 2 (não da 3) | *"The -wc\|--webapp-crawler option requires -wd\|--webapp-discovery to discover web applications first..."* |
+| 5 | `collector-docker -d dominio.com -ws` | `webapp_consolidated.txt` da etapa 2 (não da 3 ou 4) | *"The -ws\|--webapp-scan option requires -wd\|--webapp-discovery to discover web applications first..."* |
+
+**Cada etapa depende da anterior ter rodado contra o mesmo domínio — isso é dependência de dado, não bug.** Cada uma checa se o arquivo que ela precisa já existe no run mais recente daquele domínio (`create_directory_structure` escolhe automaticamente o `recon_*/` mais recente que tenha o arquivo certo — veja §3, passo 7). Pular uma etapa (por exemplo, rodar a etapa 3 sem nunca ter rodado a etapa 2 antes) **não trava nem falha silenciosamente** — o collector imprime a mensagem de erro exata da coluna acima e para, antes de tentar qualquer coisa. Rodar fora de ordem não é "o collector não funciona", é a checagem de dependência fazendo exatamente o que ela deveria fazer.
+
+Duas ressalvas sobre separar em etapas assim:
+
+- **A etapa 2 não dá pra quebrar mais** — `-vc`/`-vp` exigem a **flag** `-wd` presente na própria chamada (não um `webapp_consolidated.txt` já existente), diferente das etapas 3-5. Não existe jeito de rodar vhost numa chamada separada reaproveitando um `-wd` anterior; elas têm que vir sempre juntas.
+- **Rodar as etapas 4/5 separadas da 3 cobre menos URL do que rodá-las juntas.** `-wc`/`-ws` sozinhas processam só `webapp_consolidated.txt`; não pegam as URLs que a etapa 3 (`-we`) descobriu via `robots.txt`/`sitemap.xml` (`robots_urls.txt`/`sitemap_urls.txt`). Pra cobertura completa incluindo essas URLs, rode `-wc`/`-ws` **junto** com `-we` na mesma chamada: `collector-docker -d dominio.com -we -ww wordlist_dirs.txt -wc -wxc -ws`.
 
 ## 6. Mais detalhes
 
