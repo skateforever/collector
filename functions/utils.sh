@@ -85,24 +85,24 @@ wait_with_timeout(){
     local proc_count
 
     while true; do
-        # Obtém contagem de processos com tratamento seguro
+        # Gets the process count with safe error handling
         proc_count=$(pgrep -cf "${pattern}" 2>/dev/null)
         local pgrep_result=$?
 
-        # Se pgrep falhou (não encontrou ou erro)
+        # If pgrep failed (found nothing or errored)
         if [[ ${pgrep_result} -eq 1 ]]; then
-            # Exit code 1 = No processes matched (esperado)
+            # Exit code 1 = No processes matched (expected)
             proc_count=0
         elif [[ ${pgrep_result} -ne 0 ]]; then
-            # Erro real (permissão, sintaxe, etc) - falhar abertamente
+            # Real error (permission, syntax, etc) - fail openly
             echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} ERROR: pgrep failed (exit code: ${pgrep_result}) for pattern '${pattern}'. Possible permission issue."
             return 1
         fi
 
-        # Log detalhado para debugging
+        # Detailed log for debugging
         [[ ${elapsed} -eq 0 ]] && echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Waiting for '${pattern}' to drop below ${max_procs} procs (currently: ${proc_count})"
 
-        # Verificar condição de limite
+        # Check the limit condition
         if [[ ${proc_count} -lt ${max_procs} ]]; then
             break
         fi

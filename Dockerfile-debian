@@ -1,10 +1,10 @@
 # docker build --progress=plain -f ./Dockerfile-debian -t collector:latest .
 
-# ---- Estágio 1/2: builder — compila as ferramentas Go e o massdns ----
-# Toolchain de build (gcc, make, headers -dev) e o cache de módulos/build do
-# Go (que sozinho passava de 6GB numa imagem single-stage) ficam presos
-# neste estágio e nunca chegam na imagem final — só os binários já
-# compilados atravessam, via COPY --from=builder no estágio 2.
+# ---- Stage 1/2: builder — compiles the Go tools and massdns ----
+# The build toolchain (gcc, make, -dev headers) and Go's module/build
+# cache (which alone exceeded 6GB in a single-stage image) stay confined
+# to this stage and never reach the final image — only the already
+# compiled binaries cross over, via COPY --from=builder in stage 2.
 FROM python:3.12-slim AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -15,19 +15,19 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 WORKDIR /opt/collector
 
-# 1. Dependências de build
+# 1. Build dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc git wget unzip xz-utils make build-essential \
     libpcap-dev libssl-dev libffi-dev libcurl4-openssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# 2. Instalação do Go
+# 2. Go installation
 RUN wget -q https://go.dev/dl/go1.26.2.linux-amd64.tar.gz -O /tmp/go.tar.gz && \
     tar -C /usr/local -xzf /tmp/go.tar.gz && \
     rm /tmp/go.tar.gz && \
     mkdir -p /go
 
-# 3. Ferramentas Go
+# 3. Go tools
 RUN go install github.com/projectdiscovery/tlsx/cmd/tlsx@latest && \
     go install github.com/projectdiscovery/notify/cmd/notify@latest && \
     go install github.com/projectdiscovery/urlfinder/cmd/urlfinder@latest && \
@@ -66,9 +66,9 @@ RUN go install github.com/projectdiscovery/tlsx/cmd/tlsx@latest && \
 # and is embedded into the binary at build time via go:embed. Nothing to
 # download or pass at runtime anymore (see scans/takeover.sh).
 
-# 4. Aquatone, MassDNS e Cloudflared (binários prontos, sem runtime deps
-# além de libc — confirmado via ldd: todos os binários Go acima, e estes
-# três, são estáticos ou só linkam libc.so.6/linux-vdso.so.1).
+# 4. Aquatone, MassDNS and Cloudflared (ready-made binaries, no runtime
+# deps beyond libc — confirmed via ldd: every Go binary above, and these
+# three, are static or only link libc.so.6/linux-vdso.so.1).
 RUN wget -q https://github.com/michenriksen/aquatone/releases/download/v1.7.0/aquatone_linux_amd64_1.7.0.zip -O /tmp/aquatone.zip && \
     unzip /tmp/aquatone.zip -d /usr/local/bin && \
     rm /tmp/aquatone.zip
@@ -82,7 +82,7 @@ RUN wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/c
 RUN wget -q https://raw.githubusercontent.com/christophetd/censys-subdomain-finder/master/censys-subdomain-finder.py -O /usr/local/bin/censys-subdomain-finder.py && \
     chmod +x /usr/local/bin/censys-subdomain-finder.py
 
-# ---- Estágio 2/2: runtime — só os binários prontos + deps de execução ----
+# ---- Stage 2/2: runtime — only the ready-made binaries + runtime deps ----
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -92,15 +92,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /opt/collector
 
-# 1. Dependências de execução — lista derivada de functions/check_binaries.sh
-# e do uso direto (curl/dig/host/jq/nmap/whois/html2text/chromium/sqlite3/
-# xmllint/git/ping/pkill) em functions/, scans/ e sources/. Nenhuma delas é
-# necessária para compilar as ferramentas Go — isso ficou só no builder.
-# nodejs: NÃO está em check_binaries.sh (não é um binário obrigatório) —
-# support/runtime/scripts/js_deobfuscator.py o usa apenas como sandbox
-# descartável para reverter o string-array decoder do javascript-obfuscator
-# e o packer Dean Edwards; sem ele, o script ainda roda e aplica as demais
-# técnicas (hex/unicode escapes, base64), só perde essas duas.
+# 1. Runtime dependencies — list derived from functions/check_binaries.sh
+# and from direct use (curl/dig/host/jq/nmap/whois/html2text/chromium/
+# sqlite3/xmllint/git/ping/pkill) in functions/, scans/ and sources/. None
+# of them is needed to compile the Go tools — that stayed in the builder
+# only. nodejs: NOT in check_binaries.sh (not a required binary) —
+# support/runtime/scripts/js_deobfuscator.py only uses it as a disposable
+# sandbox to reverse javascript-obfuscator's string-array decoder and the
+# Dean Edwards packer; without it, the script still runs and applies the
+# other techniques (hex/unicode escapes, base64), it just loses those two.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git curl procps \
     jq dnsutils whois html2text chromium nmap sqlite3 libxml2-utils \
@@ -110,11 +110,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tzdata \
     && rm -rf /var/lib/apt/lists/*
 
-# 2. Binários compilados no estágio builder (Go tools, aquatone, massdns,
+# 2. Binaries compiled in the builder stage (Go tools, aquatone, massdns,
 # cloudflared, censys-subdomain-finder.py)
 COPY --from=builder /usr/local/bin/ /usr/local/bin/
 
-# 3. Ferramentas Python
+# 3. Python tools
 # setuptools pinned below 81: the shodan CLI (shodan/__main__.py) still does
 # `import pkg_resources`, which setuptools stopped bundling as of 81 —
 # `pip install --upgrade setuptools` pulls whatever's latest and breaks the
@@ -145,7 +145,7 @@ RUN sublist3r_path="$(python3 -c 'import sublist3r; print(sublist3r.__file__)')"
 # toolchain in this stage) so it's the final writer to that path.
 COPY --from=builder /usr/local/bin/httpx /usr/local/bin/httpx
 
-# 4. Configuração Final
+# 4. Final configuration
 COPY . .
 RUN chmod +x collector collector-docker && chmod +x functions/*.sh && chmod +x scans/*.sh && chmod +x sources/*.sh && chmod +x support/runtime/scripts/*.sh
 

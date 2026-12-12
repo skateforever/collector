@@ -697,7 +697,7 @@ if  [[ "${domainlist_check}" == "yes" && -s "${domain_list}" ]]; then
     _collector_hold_for_dashboard
     _collector_hold_for_mcp_server
 
-    # Exit com código apropriado
+    # Exit with the appropriate code
     if [[ "${failed_runs}" -gt 0 ]]; then
         exit 1
     fi

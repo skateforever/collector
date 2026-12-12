@@ -141,11 +141,11 @@ beautify_js_files(){
 # it stays as the pretty-but-still-obfuscated reference.
 #
 # js_deobfuscator.py reports which techniques it actually reversed in
-# --relatorio-json's "acoes_aplicadas" list. When that list is empty (file
+# --report-json's "actions_applied" list. When that list is empty (file
 # wasn't obfuscated, just minified/plain), we discard the tool's own stdout
 # and byte-copy the input straight into <name>.js instead of trusting its
 # rewritten output: the script reads/writes text as UTF-8 with
-# errors="replace" (see processar_arquivo()/Path.read_text), so
+# errors="replace" (see process_file()/Path.read_text), so
 # re-serializing a file it didn't actually need to touch risks silently
 # mangling any non-UTF-8 byte in it. A plain copy has no such risk.
 #
@@ -211,10 +211,10 @@ deobfuscate_js_files(){
         tmp_out="${final_js}.deof.tmp"
         tmp_report="${final_js}.deof.report.tmp"
 
-        echo "timeout ${js_deobfuscate_timeout} python3 \"${script}\" \"${input_file}\" -o \"${tmp_out}\" --relatorio-json \"${tmp_report}\"" >> "${log_execution_file}"
-        if timeout "${js_deobfuscate_timeout}" python3 "${script}" "${input_file}" -o "${tmp_out}" --relatorio-json "${tmp_report}" >> "${log_execution_file}" 2>&1 \
+        echo "timeout ${js_deobfuscate_timeout} python3 \"${script}\" \"${input_file}\" -o \"${tmp_out}\" --report-json \"${tmp_report}\"" >> "${log_execution_file}"
+        if timeout "${js_deobfuscate_timeout}" python3 "${script}" "${input_file}" -o "${tmp_out}" --report-json "${tmp_report}" >> "${log_execution_file}" 2>&1 \
             && [[ -s "${tmp_out}" ]] && [[ -s "${tmp_report}" ]]; then
-            actions="$(jq '.acoes_aplicadas | length' "${tmp_report}" 2>/dev/null)"
+            actions="$(jq '.actions_applied | length' "${tmp_report}" 2>/dev/null)"
             if [[ "${actions}" =~ ^[0-9]+$ ]] && [[ "${actions}" -gt 0 ]]; then
                 mv -f "${tmp_out}" "${final_js}"
                 total=$((total+1))
@@ -338,9 +338,9 @@ scan_js_api(){
         echo
     } >> "${out_file}"
 
-    echo "timeout ${total_timeout} python3 \"${script}\" ${js_files[*]} --relatorio-json \"${tmp_json}\" --openapi \"${openapi_file}\" --postman \"${postman_file}\" --title \"${domain} API\" --server-url \"${server_url}\"" >> "${log_execution_file}"
+    echo "timeout ${total_timeout} python3 \"${script}\" ${js_files[*]} --report-json \"${tmp_json}\" --openapi \"${openapi_file}\" --postman \"${postman_file}\" --title \"${domain} API\" --server-url \"${server_url}\"" >> "${log_execution_file}"
     block="$(timeout "${total_timeout}" python3 "${script}" "${js_files[@]}" \
-        --relatorio-json "${tmp_json}" --openapi "${openapi_file}" --postman "${postman_file}" \
+        --report-json "${tmp_json}" --openapi "${openapi_file}" --postman "${postman_file}" \
         --title "${domain} API" --server-url "${server_url}" 2>>"${log_execution_file}")"
     [[ -n "${block}" ]] && printf '%s\n' "${block}" >> "${out_file}"
 
@@ -606,12 +606,12 @@ _jwt_b64url_decode(){
 #   $1 - the JWT itself (header.payload.signature)
 #   $2 - output file (default: ${report_dir}/webapp_jwt_findings.txt)
 # Output: appends one TAB-separated line per analyzed token:
-#   <token truncated>\t<alg>\t<vulnerável-a>\t<secret-se-crackeado>
+#   <token truncated>\t<alg>\t<vulnerable-to>\t<secret-if-cracked>
 jwt_analyze(){
     local token="$1"
     local out_file="${2:-${report_dir}/webapp_jwt_findings.txt}"
     local header_b64 payload_b64 signature_b64 header_json alg
-    local truncated vulneravel="none" secret_found=""
+    local truncated vulnerable_to="none" secret_found=""
 
     [[ -z "${token}" ]] && return 0
     IFS='.' read -r header_b64 payload_b64 signature_b64 <<< "${token}"
@@ -654,10 +654,10 @@ jwt_analyze(){
                     --jwks-url "${found_jwks}" --header-b64 "${header_b64}" --payload-b64 "${payload_b64}" \
                     2>>"${log_execution_file}")"
                 if [[ -n "${forged_token}" ]]; then
-                    vulneravel="algorithm-confusion-confirmed (forged HS256 token, see webapp_jwt_forged_tokens.txt)"
+                    vulnerable_to="algorithm-confusion-confirmed (forged HS256 token, see webapp_jwt_forged_tokens.txt)"
                     printf '%s\t%s\n' "${truncated}" "${forged_token}" >> "${report_dir}/webapp_jwt_forged_tokens.txt"
                 else
-                    vulneravel="algorithm-confusion-candidate (JWKS exposed at ${found_jwks}, forge failed — see log)"
+                    vulnerable_to="algorithm-confusion-candidate (JWKS exposed at ${found_jwks}, forge failed — see log)"
                 fi
             fi
             ;;
@@ -674,7 +674,7 @@ jwt_analyze(){
                         | openssl dgst -sha256 -hmac "${candidate}" -binary 2>/dev/null \
                         | base64 | tr '+/' '-_' | tr -d '=')"
                     if [[ "${candidate_sig}" == "${signature_b64}" ]]; then
-                        vulneravel="weak-hs256-secret"
+                        vulnerable_to="weak-hs256-secret"
                         secret_found="${candidate}"
                         break
                     fi
@@ -686,7 +686,7 @@ jwt_analyze(){
             ;;
     esac
 
-    printf '%s\t%s\t%s\t%s\n' "${truncated}" "${alg}" "${vulneravel}" "${secret_found}" >> "${out_file}"
+    printf '%s\t%s\t%s\t%s\n' "${truncated}" "${alg}" "${vulnerable_to}" "${secret_found}" >> "${out_file}"
 }
 
 # keyhack_validate — item 0.5.6. Given a secret already found by

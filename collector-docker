@@ -529,7 +529,7 @@ _collector_dl_run() {
 
     # Start time, captured once before the polling loop begins: dl_start_epoch
     # for the duration math at the end, dl_start_fmt for the human-readable
-    # "Início:" line now printed INSIDE _dl_render() itself (below), on every
+    # "Started:" line now printed INSIDE _dl_render() itself (below), on every
     # refresh — _dl_render() does a `clear` each time, so a one-off echo here
     # would just get wiped out by the first render.
     local dl_start_epoch dl_start_fmt
@@ -561,16 +561,16 @@ _collector_dl_run() {
         dl_interrupted=yes
         if [[ "${dl_interrupt_count}" -ge 2 ]]; then
             echo ""
-            echo "collector-docker: segundo Ctrl-C recebido — parando e removendo agora os containers ainda em execução..."
+            echo "collector-docker: 2nd Ctrl-C received — stopping and removing the containers still running now..."
             local -a _dl_killed_domains=()
             local _dl_kill_i
             for ((_dl_kill_i = 0; _dl_kill_i < ${#dl_running_names[@]}; _dl_kill_i++)); do
                 docker rm -f "${dl_running_names[${_dl_kill_i}]}" >/dev/null 2>&1
                 _dl_killed_domains+=("${dl_running_domains[${_dl_kill_i}]}")
             done
-            echo "Containers parados e removidos:"
+            echo "Containers stopped and removed:"
             if [[ "${#_dl_killed_domains[@]}" -eq 0 ]]; then
-                echo "  (nenhum)"
+                echo "  (none)"
             else
                 local _dl_kd
                 for _dl_kd in "${_dl_killed_domains[@]}"; do
@@ -614,24 +614,24 @@ _collector_dl_run() {
 
     _dl_render() {
         # mode "final" (passed once, after the polling loop exits) swaps the
-        # "Domain list: ... — HH:MM:SS" line for "Fim:"/"Duração total:" in
+        # "Domain list: ... — HH:MM:SS" line for "Finished:"/"Total duration:" in
         # the exact same spot — everything else in this function is shared
         # between every live refresh and that one final render.
         local mode="${1:-live}"
         clear
-        echo "Comando: ${DL_INVOCATION_CMD}"
+        echo "${DL_INVOCATION_CMD}"
         type banner >/dev/null 2>&1 && banner
-        echo "Início: ${dl_start_fmt}"
+        echo "Started: ${dl_start_fmt}"
         if [[ "${mode}" == "final" ]]; then
-            echo "Fim:    ${dl_end_fmt}"
-            echo "Duração total: ${dl_duration_fmt}"
+            echo "Finished: ${dl_end_fmt}"
+            echo "Total duration: ${dl_duration_fmt}"
         else
             echo "Domain list: ${dl_file} — $(date +'%H:%M:%S')"
         fi
         echo ""
-        echo "Em execução (${#dl_running_names[@]}/${max_parallel}):"
+        echo "Running (${#dl_running_names[@]}/${max_parallel}):"
         if [[ "${#dl_running_names[@]}" -eq 0 ]]; then
-            echo "  (nenhum)"
+            echo "  (none)"
         else
             local i
             for ((i = 0; i < ${#dl_running_domains[@]}; i++)); do
@@ -639,14 +639,14 @@ _collector_dl_run() {
             done
         fi
         echo ""
-        echo "Na fila (${#dl_queue[@]}):"
+        echo "Queued (${#dl_queue[@]}):"
         if [[ "${#dl_queue[@]}" -eq 0 ]]; then
-            echo "  (nenhum)"
+            echo "  (none)"
         else
             local shown=0 d
             for d in "${dl_queue[@]}"; do
                 if [[ "${shown}" -ge 10 ]]; then
-                    echo "  ... e mais $(( ${#dl_queue[@]} - shown ))"
+                    echo "  ... and $(( ${#dl_queue[@]} - shown )) more"
                     break
                 fi
                 echo "  - ${d}"
@@ -654,11 +654,11 @@ _collector_dl_run() {
             done
         fi
         echo ""
-        echo "Concluídos: ${dl_ok} sucesso, ${dl_fail} falha (de ${dl_total} total)"
+        echo "Completed: ${dl_ok} succeeded, ${dl_fail} failed (of ${dl_total} total)"
         echo ""
-        echo "Acompanhar um alvo específico:"
-        echo "  docker logs -f collector-dl-<domínio-com-hífen>              (narração de progresso)"
-        echo "  tail -f ${OUTPUTS_DIR}/<domínio>/recon_*/log/recon_*.log     (log completo)"
+        echo "Follow a specific target:"
+        echo "  docker logs -f collector-dl-<hyphenated-domain>              (progress narration)"
+        echo "  tail -f ${OUTPUTS_DIR}/<domain>/recon_*/log/recon_*.log     (full log)"
     }
 
     while [[ "${dl_interrupted}" == "no" && ( "${#dl_queue[@]}" -gt 0 || "${#dl_running_names[@]}" -gt 0 ) ]]; do
@@ -707,7 +707,7 @@ _collector_dl_run() {
                 fi
                 ((dl_fail += 1))
                 dl_failed_domains+=("${dl_running_domains[${i}]}")
-                dl_failed_reasons+=("falha: não foi possível verificar o status do container")
+                dl_failed_reasons+=("failed: could not verify the container's status")
                 docker rm "${cname}" >/dev/null 2>&1
                 continue
             fi
@@ -1003,7 +1003,7 @@ if [[ "${want_shutdown}" == "yes" ]]; then
             ;;
     esac
 
-    echo "collector-docker: --shutdown escopo=${shutdown_scope}"
+    echo "collector-docker: --shutdown scope=${shutdown_scope}"
 
     # report/mcp — surgical, single-service: docker-exec the internal-
     # only -rd|--report-down / -md|--mcp-down flags (reintroduced inside
@@ -1090,7 +1090,7 @@ if [[ "${want_shutdown}" == "yes" ]]; then
     esac
 
     echo ""
-    echo "collector-docker: aviso — containers lançados ANTES desta mudança não têm a label '${COLLECTOR_SCOPE_LABEL_KEY}' e NÃO são (nem serão) afetados por nenhum escopo baseado em label (recon/url/domain-list, e a parte de label de 'all'). Apenas o container nomeado '${COLLECTOR_CONTAINER_NAME}' (usado pelos escopos report/mcp e pela parte fixa de 'all') continua sendo localizado por nome, como sempre."
+    echo "collector-docker: heads up — containers launched BEFORE this change don't carry the '${COLLECTOR_SCOPE_LABEL_KEY}' label and are NOT (and won't be) affected by any label-based scope (recon/url/domain-list, and 'all''s label half). Only the named container '${COLLECTOR_CONTAINER_NAME}' (used by the report/mcp scopes and 'all''s fixed half) keeps being located by name, as always."
     exit 0
 fi
 

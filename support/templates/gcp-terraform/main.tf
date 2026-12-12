@@ -2,59 +2,61 @@
 # collector - GCP Terraform module
 # =============================================================================
 #
-# Sobe uma VM no GCP que:
-#   1. instala Docker + git
-#   2. clona o repositorio collector em /opt/collector
-#   3. monta um disco persistente em /opt/collector/outputs (sobrevive a
-#      recriacao da VM - os resultados de recon nao sao perdidos)
-#   4. builda a imagem `collector:latest`
-#   5. instala os units systemd template de support/templates/systemd/
+# Brings up a GCP VM that:
+#   1. installs Docker + git
+#   2. clones the collector repo into /opt/collector
+#   3. mounts a persistent disk at /opt/collector/outputs (survives VM
+#      recreation - recon results are not lost)
+#   4. builds the `collector:latest` image
+#   5. installs the systemd unit templates from support/templates/systemd/
 #      (collector@.service + collector@.timer)
-#   6. opcionalmente habilita o timer para var.target_domain
+#   6. optionally enables the timer for var.target_domain
 #
-# Acesso:
-#   * SSH SOMENTE via IAP (35.235.240.0/20) - sem IP de SSH publico.
+# Access:
+#   * SSH ONLY via IAP (35.235.240.0/20) - no public SSH IP.
 #       gcloud compute ssh collector --tunnel-through-iap --zone <zone>
-#   * Dashboard Flask (porta 8000) tambem so via IAP TCP forwarding:
+#   * The Flask dashboard (port 8000) is also only reachable via IAP TCP
+#     forwarding:
 #       gcloud compute start-iap-tunnel collector 8000 \
 #           --local-host-port=localhost:8000 --zone <zone>
-#     ou ative `cloudflare_tunnel="yes"` em conf.d/operation.conf para uma URL
-#     ephemera *.trycloudflare.com.
+#     or enable `cloudflare_tunnel="yes"` in conf.d/operation.conf for an
+#     ephemeral *.trycloudflare.com URL.
 #
-# conf.d/apis-recon.conf, conf.d/apis-emails.conf e notify-provider.yaml
-# (que carregam chaves/API keys) sao injetados via metadata da instancia
-# (sensitive = true), nao via disco do Terraform e nao aparecem em
-# texto-claro no plan/state textual.
+# conf.d/apis-recon.conf, conf.d/apis-emails.conf and notify-provider.yaml
+# (which carry API keys/secrets) are injected via instance metadata
+# (sensitive = true), not via Terraform's own disk, and never appear in
+# plain text in the plan/state output.
 #
-# Pre-requisitos (no host onde voce roda terraform):
-#   * conta GCP com billing ativo
-#   * gcloud auth application-default login (ou GOOGLE_APPLICATION_CREDENTIALS)
-#   * APIs habilitadas no projeto:
+# Prerequisites (on the host where you run terraform):
+#   * a GCP account with billing enabled
+#   * gcloud auth application-default login (or GOOGLE_APPLICATION_CREDENTIALS)
+#   * APIs enabled on the project:
 #       gcloud services enable compute.googleapis.com iap.googleapis.com \
 #                                iamcredentials.googleapis.com
 #
-# Uso minimo:
+# Minimal usage:
 #
 #   cat > terraform.tfvars <<EOF
-#   project_id    = "meu-projeto-gcp"
+#   project_id    = "my-gcp-project"
 #   target_domain = "example.com"
 #   EOF
 #
 #   terraform init
 #   terraform apply
 #
-# Para passar suas API keys (Shodan, Hunter, IntelX, etc.) e o
-# notify-provider.yaml (webhooks Discord/Slack/Telegram):
+# To pass your own API keys (Shodan, Hunter, IntelX, etc.) and the
+# notify-provider.yaml (Discord/Slack/Telegram webhooks):
 #
-#   project_id            = "meu-projeto-gcp"
+#   project_id            = "my-gcp-project"
 #   target_domain         = "example.com"
 #   apis_recon_conf_path  = "../../../conf.d/apis-recon.conf"
 #   apis_emails_conf_path = "../../../conf.d/apis-emails.conf"
 #   notify_config_path    = "../../../notify-provider.yaml"
 #
-# AVISO: collector gera trafego ofensivo (subdominio brute, nuclei, dirbust).
-# Use SOMENTE contra alvos com autorizacao explicita. O endereco externo da
-# VM e a origem de todo esse trafego.
+# WARNING: collector generates offensive traffic (subdomain brute-forcing,
+# nuclei, dirbusting). Use it ONLY against targets you have explicit
+# authorization for. The VM's external address is the source of all of
+# that traffic.
 # -----------------------------------------------------------------------------
 
 terraform {
@@ -73,126 +75,126 @@ terraform {
 # -----------------------------------------------------------------------------
 
 variable "project_id" {
-  description = "ID do projeto GCP onde a VM sera criada."
+  description = "GCP project ID where the VM will be created."
   type        = string
 }
 
 variable "region" {
-  description = "Regiao GCP."
+  description = "GCP region."
   type        = string
   default     = "us-central1"
 }
 
 variable "zone" {
-  description = "Zona GCP."
+  description = "GCP zone."
   type        = string
   default     = "us-central1-a"
 }
 
 variable "instance_name" {
-  description = "Nome da VM."
+  description = "VM name."
   type        = string
   default     = "collector"
 }
 
 variable "machine_type" {
-  description = "Tipo de maquina. collector usa chromium + ferramentas Go, entao mire em >= 4 vCPU / 16 GB."
+  description = "Machine type. collector uses chromium + Go tools, so aim for >= 4 vCPU / 16 GB."
   type        = string
   default     = "e2-standard-4"
 }
 
 variable "boot_disk_size_gb" {
-  description = "Tamanho do disco de boot (Debian + Docker + imagem collector ~ 8 GB)."
+  description = "Boot disk size (Debian + Docker + the collector image ~ 8 GB)."
   type        = number
   default     = 30
 }
 
 variable "outputs_disk_size_gb" {
-  description = "Disco persistente montado em /opt/collector/outputs. Sobrevive a recriacao da VM."
+  description = "Persistent disk mounted at /opt/collector/outputs. Survives VM recreation."
   type        = number
   default     = 100
 }
 
 variable "outputs_disk_type" {
-  description = "Tipo do disco de outputs (pd-standard | pd-balanced | pd-ssd)."
+  description = "Outputs disk type (pd-standard | pd-balanced | pd-ssd)."
   type        = string
   default     = "pd-balanced"
 }
 
 variable "network" {
-  description = "Rede VPC. Use 'default' para a rede padrao do projeto."
+  description = "VPC network. Use 'default' for the project's default network."
   type        = string
   default     = "default"
 }
 
 variable "subnetwork" {
-  description = "Subrede. Deixe vazio para autoselecionar baseado em var.region."
+  description = "Subnetwork. Leave empty to auto-select based on var.region."
   type        = string
   default     = ""
 }
 
 variable "collector_repo_url" {
-  description = "URL git do repositorio collector. Pode ser HTTPS publico ou git@... com SSH key montada."
+  description = "Git URL of the collector repository. Can be a public HTTPS URL or git@... with a mounted SSH key."
   type        = string
   default     = "https://github.com/skate4ever/collector.git"
 }
 
 variable "collector_repo_branch" {
-  description = "Branch / tag / SHA a fazer checkout."
+  description = "Branch / tag / SHA to check out."
   type        = string
   default     = "main"
 }
 
 variable "target_domain" {
-  description = "Dominio alvo. Se setado, o startup script habilita collector@<domain>.timer. Vazio = nao agendar."
+  description = "Target domain. If set, the startup script enables collector@<domain>.timer. Empty = don't schedule."
   type        = string
   default     = ""
 }
 
 variable "on_calendar" {
-  description = "Expressao OnCalendar do systemd timer. Default: todo dia 03:00 local."
+  description = "systemd timer OnCalendar expression. Default: every day at 03:00 local time."
   type        = string
   default     = "*-*-* 03:00:00"
 }
 
 variable "apis_recon_conf_path" {
-  description = "Caminho LOCAL (no host onde voce roda terraform) do conf.d/apis-recon.conf a ser embarcado na VM via metadata. Vazio = usar o conf.d/apis-recon.conf.example que vem do proprio repo (sem API keys)."
+  description = "LOCAL path (on the host where you run terraform) of conf.d/apis-recon.conf to embed into the VM via metadata. Empty = use the repo's own conf.d/apis-recon.conf.example (no API keys)."
   type        = string
   default     = ""
 }
 
 variable "apis_emails_conf_path" {
-  description = "Caminho LOCAL do conf.d/apis-emails.conf a ser embarcado na VM via metadata. Vazio = usar o conf.d/apis-emails.conf.example que vem do proprio repo (sem API keys)."
+  description = "LOCAL path of conf.d/apis-emails.conf to embed into the VM via metadata. Empty = use the repo's own conf.d/apis-emails.conf.example (no API keys)."
   type        = string
   default     = ""
 }
 
 variable "notify_config_path" {
-  description = "Caminho LOCAL do notify-provider.yaml (webhooks Discord/Slack/Telegram). Vazio = sem notificacoes."
+  description = "LOCAL path of notify-provider.yaml (Discord/Slack/Telegram webhooks). Empty = no notifications."
   type        = string
   default     = ""
 }
 
 variable "iap_source_ranges" {
-  description = "Faixas que podem chegar na VM via IAP. 35.235.240.0/20 e o range fixo do IAP TCP forwarding."
+  description = "Ranges allowed to reach the VM via IAP. 35.235.240.0/20 is IAP TCP forwarding's fixed range."
   type        = list(string)
   default     = ["35.235.240.0/20"]
 }
 
 variable "extra_ssh_source_ranges" {
-  description = "Faixas EXTRA que podem fazer SSH direto (sem IAP). Deixe vazio para forcar IAP-only."
+  description = "EXTRA ranges allowed to SSH directly (without IAP). Leave empty to force IAP-only."
   type        = list(string)
   default     = []
 }
 
 variable "service_account_email" {
-  description = "Email da SA a anexar na VM. Vazio = cria uma SA dedicada com permissoes minimas."
+  description = "Service account email to attach to the VM. Empty = create a dedicated SA with minimal permissions."
   type        = string
   default     = ""
 }
 
 variable "labels" {
-  description = "Labels para todos os recursos."
+  description = "Labels applied to every resource."
   type        = map(string)
   default = {
     app     = "collector"
@@ -201,7 +203,7 @@ variable "labels" {
 }
 
 variable "preemptible" {
-  description = "Roda como spot/preemptible (mais barato, pode ser derrubada a qualquer momento). OK para recon agendado."
+  description = "Run as spot/preemptible (cheaper, can be terminated at any time). Fine for scheduled recon."
   type        = bool
   default     = false
 }
@@ -224,10 +226,10 @@ resource "google_service_account" "collector" {
   count        = var.service_account_email == "" ? 1 : 0
   account_id   = "${var.instance_name}-sa"
   display_name = "collector recon VM"
-  description  = "SA dedicada da VM collector. Sem roles - apenas identidade para IAP/logging."
+  description  = "Dedicated SA for the collector VM. No roles beyond identity for IAP/logging."
 }
 
-# Roles minimos para escrita em Cloud Logging/Monitoring (ops agent default).
+# Minimal roles for writing to Cloud Logging/Monitoring (ops agent default).
 resource "google_project_iam_member" "collector_logs" {
   count   = var.service_account_email == "" ? 1 : 0
   project = var.project_id
@@ -250,8 +252,8 @@ locals {
 # Firewall
 # -----------------------------------------------------------------------------
 #
-# Politica: nada de SSH publico. SSH so via IAP TCP forwarding
-# (35.235.240.0/20). Dashboard Flask (8000) idem.
+# Policy: no public SSH. SSH only via IAP TCP forwarding (35.235.240.0/20).
+# Same for the Flask dashboard (8000).
 
 resource "google_compute_firewall" "collector_iap_ssh" {
   name          = "${var.instance_name}-allow-iap-ssh"
@@ -265,7 +267,7 @@ resource "google_compute_firewall" "collector_iap_ssh" {
     ports    = ["22"]
   }
 
-  description = "SSH via IAP TCP forwarding (sem expor 22 publico)."
+  description = "SSH via IAP TCP forwarding (no public 22 exposed)."
 }
 
 resource "google_compute_firewall" "collector_iap_dashboard" {
@@ -280,11 +282,11 @@ resource "google_compute_firewall" "collector_iap_dashboard" {
     ports    = ["8000"]
   }
 
-  description = "Acesso ao web-report Flask via IAP TCP forwarding."
+  description = "Access to the Flask web-report via IAP TCP forwarding."
 }
 
-# Regra opcional: SSH direto de IPs especificos (escritorio/VPN).
-# So e criada se var.extra_ssh_source_ranges for nao-vazia.
+# Optional rule: direct SSH from specific IPs (office/VPN).
+# Only created if var.extra_ssh_source_ranges is non-empty.
 resource "google_compute_firewall" "collector_direct_ssh" {
   count         = length(var.extra_ssh_source_ranges) > 0 ? 1 : 0
   name          = "${var.instance_name}-allow-direct-ssh"
@@ -298,11 +300,11 @@ resource "google_compute_firewall" "collector_direct_ssh" {
     ports    = ["22"]
   }
 
-  description = "SSH direto de faixas explicitamente autorizadas."
+  description = "Direct SSH from explicitly authorized ranges."
 }
 
 # -----------------------------------------------------------------------------
-# Persistent disk para /opt/collector/outputs
+# Persistent disk for /opt/collector/outputs
 # -----------------------------------------------------------------------------
 
 resource "google_compute_disk" "outputs" {
@@ -313,8 +315,8 @@ resource "google_compute_disk" "outputs" {
   labels = var.labels
 
   lifecycle {
-    # Protege o disco contra delecao acidental do terraform destroy.
-    # Para destruir de verdade, mude para false antes do destroy.
+    # Protects the disk against accidental deletion by terraform destroy.
+    # Set to false before a real destroy if you actually mean to delete it.
     prevent_destroy = true
   }
 }
@@ -323,7 +325,7 @@ resource "google_compute_disk" "outputs" {
 # Startup script
 # -----------------------------------------------------------------------------
 #
-# Roda apos o primeiro boot. Idempotente: pode ser reexecutado.
+# Runs after the first boot. Idempotent: safe to re-run.
 
 locals {
   has_apis_recon_conf  = var.apis_recon_conf_path != ""
@@ -338,25 +340,25 @@ locals {
     #!/usr/bin/env bash
     set -euo pipefail
     exec > >(tee -a /var/log/collector-startup.log) 2>&1
-    echo "[collector-startup] $(date -u) - inicio"
+    echo "[collector-startup] $(date -u) - starting"
 
-    # ---- 1. Mount do disco persistente em /opt/collector/outputs ------------
+    # ---- 1. Mount the persistent disk at /opt/collector/outputs ------------
     OUTPUTS_DEV="/dev/disk/by-id/google-${var.instance_name}-outputs"
     OUTPUTS_MNT="/opt/collector/outputs"
     mkdir -p "$OUTPUTS_MNT"
 
-    # Aguarda o disco aparecer (anexa async).
+    # Wait for the disk to show up (attached asynchronously).
     for i in $(seq 1 30); do
       [ -e "$OUTPUTS_DEV" ] && break
       sleep 2
     done
 
     if ! blkid "$OUTPUTS_DEV" >/dev/null 2>&1; then
-      echo "[collector-startup] formatando $OUTPUTS_DEV como ext4"
+      echo "[collector-startup] formatting $OUTPUTS_DEV as ext4"
       mkfs.ext4 -F -m 0 -E lazy_itable_init=0,lazy_journal_init=0,discard "$OUTPUTS_DEV"
     fi
 
-    # fstab por UUID (sobrevive a rename de device).
+    # fstab by UUID (survives device renames).
     OUTPUTS_UUID="$(blkid -s UUID -o value "$OUTPUTS_DEV")"
     if ! grep -q "$OUTPUTS_UUID" /etc/fstab; then
       echo "UUID=$OUTPUTS_UUID  $OUTPUTS_MNT  ext4  defaults,nofail,discard  0  2" >> /etc/fstab
@@ -379,14 +381,14 @@ locals {
       systemctl enable --now docker
     fi
 
-    # Usuario dedicado pra rodar collector (matching com User=collector dos units).
+    # Dedicated user to run collector (matches the units' User=collector).
     if ! id collector >/dev/null 2>&1; then
       useradd --system --create-home --shell /usr/sbin/nologin --groups docker collector
     else
       usermod -aG docker collector || true
     fi
 
-    # ---- 3. Clone do repo --------------------------------------------------
+    # ---- 3. Clone the repo --------------------------------------------------
     if [ ! -d /opt/collector/.git ]; then
       rm -rf /opt/collector
       git clone --branch "${var.collector_repo_branch}" --depth 1 \
@@ -398,16 +400,17 @@ locals {
       git reset --hard "origin/${var.collector_repo_branch}" || true
     fi
 
-    # Garante que /opt/collector/outputs continua sendo o ponto de mount, mesmo
-    # depois do git clone (que cria o dir vazio /opt/collector se nao existir).
+    # Make sure /opt/collector/outputs stays the mount point even after the
+    # git clone (which creates the empty /opt/collector dir if missing).
     mount | grep -q " $OUTPUTS_MNT " || mount -a
 
     mkdir -p /opt/collector/wordlists
 
-    # ---- 4. conf.d/apis-recon.conf + apis-emails.conf (opcional, via metadata)
-    # operation.conf e functions.conf ja vem do git clone (sem segredo).
-    # apis-recon.conf/apis-emails.conf sao gitignored; sem metadata, o
-    # collector cai de volta nos *.conf.example (chaves em branco).
+    # ---- 4. conf.d/apis-recon.conf + apis-emails.conf (optional, via metadata)
+    # operation.conf and functions.conf already come from the git clone (no
+    # secrets in them). apis-recon.conf/apis-emails.conf are gitignored;
+    # without metadata, collector falls back to the *.conf.example files
+    # (blank keys).
     META="http://metadata.google.internal/computeMetadata/v1/instance/attributes"
     mkdir -p /opt/collector/conf.d
     if curl -sf -H "Metadata-Flavor: Google" "$META/apis-recon-conf-b64" -o /tmp/apis-recon.b64; then
@@ -415,40 +418,41 @@ locals {
       chmod 0640 /opt/collector/conf.d/apis-recon.conf
       chown root:docker /opt/collector/conf.d/apis-recon.conf
       rm -f /tmp/apis-recon.b64
-      echo "[collector-startup] conf.d/apis-recon.conf sobrescrito via metadata"
+      echo "[collector-startup] conf.d/apis-recon.conf overwritten via metadata"
     fi
     if curl -sf -H "Metadata-Flavor: Google" "$META/apis-emails-conf-b64" -o /tmp/apis-emails.b64; then
       base64 -d /tmp/apis-emails.b64 > /opt/collector/conf.d/apis-emails.conf
       chmod 0640 /opt/collector/conf.d/apis-emails.conf
       chown root:docker /opt/collector/conf.d/apis-emails.conf
       rm -f /tmp/apis-emails.b64
-      echo "[collector-startup] conf.d/apis-emails.conf sobrescrito via metadata"
+      echo "[collector-startup] conf.d/apis-emails.conf overwritten via metadata"
     fi
 
-    # ---- 5. notify-provider.yaml (opcional, via metadata) -----------------
+    # ---- 5. notify-provider.yaml (optional, via metadata) -----------------
     mkdir -p /opt/collector
     if curl -sf -H "Metadata-Flavor: Google" "$META/notify-config-b64" -o /tmp/notify.b64; then
       base64 -d /tmp/notify.b64 > /opt/collector/notify-provider.yaml
       chmod 0640 /opt/collector/notify-provider.yaml
       chown root:docker /opt/collector/notify-provider.yaml
       rm -f /tmp/notify.b64
-      echo "[collector-startup] notify-provider.yaml sobrescrito via metadata"
+      echo "[collector-startup] notify-provider.yaml overwritten via metadata"
     else
-      # collector.sh detecta a ausencia e simplesmente nao chama notify.
+      # collector.sh detects its absence and simply skips notify.
       : > /opt/collector/notify-provider.yaml.absent
     fi
 
-    # ---- 6. Build da imagem -----------------------------------------------
-    # --progress=plain: a saida vai pro log via tee (linha 1), a UI
-    # interativa nao renderiza bem em arquivo — plain grava cada etapa
-    # conforme comeca, essencial pra diagnosticar um build que trava.
+    # ---- 6. Build the image -----------------------------------------------
+    # --progress=plain: output goes to the log via tee (line 1), the
+    # interactive UI doesn't render well in a file — plain writes each step
+    # as it starts, essential for diagnosing a build that hangs.
     cd /opt/collector
     docker build --progress=plain -t collector:latest .
 
     # ---- 7. systemd units --------------------------------------------------
-    # collector@.service + collector@.timer extraidos do template multi-block
-    # em support/templates/systemd/collector@ - sao escritos abaixo com paths
-    # ja resolvidos (sem o /etc/systemd/system/<name> separator do template).
+    # collector@.service + collector@.timer extracted from the multi-block
+    # template at support/templates/systemd/collector@ - written below with
+    # paths already resolved (without the template's own
+    # /etc/systemd/system/<name> separator).
 
     NOTIFY_MOUNT=""
     if [ -s /opt/collector/notify-provider.yaml ]; then
@@ -499,18 +503,18 @@ locals {
 
     systemctl daemon-reload
 
-    # ---- 8. Habilita o timer para o dominio alvo (se setado) --------------
+    # ---- 8. Enable the timer for the target domain (if set) --------------
     TARGET="${var.target_domain}"
     if [ -n "$TARGET" ]; then
       INSTANCE="$(systemd-escape "$TARGET")"
       systemctl enable --now "collector@$INSTANCE.timer"
-      echo "[collector-startup] timer collector@$INSTANCE.timer habilitado (OnCalendar=${var.on_calendar})"
+      echo "[collector-startup] timer collector@$INSTANCE.timer enabled (OnCalendar=${var.on_calendar})"
     else
-      echo "[collector-startup] target_domain vazio - timer NAO habilitado. Habilite manualmente:"
-      echo "  sudo systemctl enable --now collector@<dominio>.timer"
+      echo "[collector-startup] target_domain empty - timer NOT enabled. Enable it manually:"
+      echo "  sudo systemctl enable --now collector@<domain>.timer"
     fi
 
-    echo "[collector-startup] $(date -u) - concluido"
+    echo "[collector-startup] $(date -u) - done"
   EOT
 }
 
@@ -544,9 +548,9 @@ resource "google_compute_instance" "collector" {
     network    = var.network
     subnetwork = var.subnetwork != "" ? var.subnetwork : null
 
-    # collector PRECISA de IP externo para fazer recon (consultas a OSINT
-    # APIs, DNS publico, varredura HTTP dos alvos). Sem ele a VM nao
-    # consegue sair pra internet a menos que voce coloque um Cloud NAT.
+    # collector NEEDS an external IP to do recon (queries to OSINT APIs,
+    # public DNS, HTTP scanning of targets). Without it the VM can't reach
+    # the internet unless you put a Cloud NAT in front of it.
     access_config {
       network_tier = "PREMIUM"
     }
@@ -576,8 +580,8 @@ resource "google_compute_instance" "collector" {
 
   metadata = merge(
     {
-      # Bloqueia chaves SSH project-wide. Use OS Login ou metadata da
-      # propria instancia.
+      # Blocks project-wide SSH keys. Use OS Login or the instance's own
+      # metadata instead.
       block-project-ssh-keys = "TRUE"
       enable-oslogin         = "TRUE"
       startup-script         = local.startup_script
@@ -587,8 +591,8 @@ resource "google_compute_instance" "collector" {
     local.has_notify_cfg ? { notify-config-b64 = local.notify_cfg_b64 } : {},
   )
 
-  # Conteudo de metadata e considerado sensivel quando carrega
-  # conf.d/apis-recon.conf, conf.d/apis-emails.conf ou notify-provider.yaml
+  # Metadata content is treated as sensitive whenever it carries
+  # conf.d/apis-recon.conf, conf.d/apis-emails.conf or notify-provider.yaml
   # (API keys, webhooks).
   metadata_startup_script = null
 
@@ -605,31 +609,31 @@ resource "google_compute_instance" "collector" {
 # -----------------------------------------------------------------------------
 
 output "instance_name" {
-  description = "Nome da VM criada."
+  description = "Name of the created VM."
   value       = google_compute_instance.collector.name
 }
 
 output "instance_zone" {
-  description = "Zona da VM."
+  description = "VM zone."
   value       = google_compute_instance.collector.zone
 }
 
 output "instance_external_ip" {
-  description = "IP externo da VM (origem do trafego ofensivo)."
+  description = "VM's external IP (source of all offensive traffic)."
   value       = google_compute_instance.collector.network_interface[0].access_config[0].nat_ip
 }
 
 output "ssh_iap_command" {
-  description = "Comando para SSH via IAP."
+  description = "Command to SSH via IAP."
   value       = "gcloud compute ssh ${google_compute_instance.collector.name} --tunnel-through-iap --zone ${google_compute_instance.collector.zone} --project ${var.project_id}"
 }
 
 output "dashboard_iap_tunnel_command" {
-  description = "Comando para abrir tunnel IAP no dashboard Flask (porta 8000)."
+  description = "Command to open an IAP tunnel to the Flask dashboard (port 8000)."
   value       = "gcloud compute start-iap-tunnel ${google_compute_instance.collector.name} 8000 --local-host-port=localhost:8000 --zone ${google_compute_instance.collector.zone} --project ${var.project_id}"
 }
 
 output "trigger_manual_run" {
-  description = "Comando dentro da VM para disparar uma execucao manual (fora do schedule)."
-  value       = var.target_domain != "" ? "sudo systemctl start collector@${var.target_domain}.service" : "sudo systemctl enable --now collector@<dominio>.timer  # target_domain nao foi setado no apply"
+  description = "Command inside the VM to trigger a manual run (outside the schedule)."
+  value       = var.target_domain != "" ? "sudo systemctl start collector@${var.target_domain}.service" : "sudo systemctl enable --now collector@<domain>.timer  # target_domain was not set at apply time"
 }

@@ -17,9 +17,9 @@ executes any code. A URL or body that is itself an expression (e.g.
 source text — unresolvable sub-expressions are rendered as "<expr>"
 placeholders in OpenAPI/Postman output, never guessed at.
 
-Uso:
-    python3 js_api_extractor.py arquivo1.js [arquivo2.js ...]
-    python3 js_api_extractor.py *.js --relatorio-json calls.json
+Usage:
+    python3 js_api_extractor.py file1.js [file2.js ...]
+    python3 js_api_extractor.py *.js --report-json calls.json
     python3 js_api_extractor.py *.js --openapi api.yaml --postman collection.json
 
 OpenAPI/Postman output needs no third-party packages: YAML is emitted by
@@ -284,7 +284,7 @@ def process_files(paths: list[Path]) -> list[ApiCall]:
     return calls
 
 
-def imprimir_relatorio_humano(calls: list[ApiCall]) -> None:
+def print_human_report(calls: list[ApiCall]) -> None:
     for c in calls:
         print("---")
         print(f"File: {c.file}:{c.line}")
@@ -809,30 +809,30 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Reconstructs API calls (method/url/body) found in one or more JavaScript files."
     )
-    parser.add_argument("arquivos", type=Path, nargs="+", help="Caminho(s) de arquivo(s) .js a analisar")
-    parser.add_argument("--relatorio-json", type=Path, help="Caminho para salvar o relatorio em JSON")
-    parser.add_argument("--openapi", type=Path, help="Caminho para salvar a especificacao OpenAPI 3.0 (YAML)")
-    parser.add_argument("--postman", type=Path, help="Caminho para salvar a collection do Postman (JSON v2.1)")
-    parser.add_argument("--title", default="Reconstructed API", help="Titulo da API / nome da collection")
+    parser.add_argument("files", type=Path, nargs="+", help="Path(s) to the .js file(s) to analyze")
+    parser.add_argument("--report-json", type=Path, help="Path to save the report in JSON")
+    parser.add_argument("--openapi", type=Path, help="Path to save the OpenAPI 3.0 spec (YAML)")
+    parser.add_argument("--postman", type=Path, help="Path to save the Postman collection (JSON v2.1)")
+    parser.add_argument("--title", default="Reconstructed API", help="API title / collection name")
     parser.add_argument(
-        "--server-url", default=None, help="URL base da API (OpenAPI servers[0].url / Postman {{baseUrl}})"
+        "--server-url", default=None, help="API base URL (OpenAPI servers[0].url / Postman {{baseUrl}})"
     )
     parser.add_argument(
-        "--base-url-var", default="baseUrl", help="Nome da variavel Postman para a URL base (default: baseUrl)"
+        "--base-url-var", default="baseUrl", help="Postman variable name for the base URL (default: baseUrl)"
     )
     args = parser.parse_args()
 
-    missing = [str(p) for p in args.arquivos if not p.exists()]
+    missing = [str(p) for p in args.files if not p.exists()]
     if missing:
-        print(f"Erro: arquivo(s) nao encontrado(s): {', '.join(missing)}", file=sys.stderr)
+        print(f"Error: file(s) not found: {', '.join(missing)}", file=sys.stderr)
         sys.exit(1)
 
-    calls = process_files(args.arquivos)
+    calls = process_files(args.files)
 
-    imprimir_relatorio_humano(calls)
+    print_human_report(calls)
 
-    if args.relatorio_json:
-        args.relatorio_json.write_text(
+    if args.report_json:
+        args.report_json.write_text(
             json.dumps([c.to_dict() for c in calls], indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
