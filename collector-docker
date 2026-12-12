@@ -501,11 +501,86 @@ _collector_dl_run() {
     # malformed entry fails fast inside its own container instead of a
     # second, divergent check on the host.
     local -a dl_running_names=() dl_running_domains=()
-    local dl_ok=0 dl_fail=0 dl_interrupted=no
+    # Parallel to dl_running_names/dl_running_domains (same index) —
+    # counts consecutive polls where `docker inspect` itself failed to
+    # report a status for that container (a daemon hiccup under load,
+    # not a real recon failure — confirmed live: under the heavy
+    # concurrent Docker load a real engagement produces, `docker
+    # inspect` can come back empty for a container that is genuinely
+    # still running). Reset to 0 on every poll that gets a real status
+    # back; only once this hits 3 in a row (~6s at this loop's 2s
+    # sleep) do we give up on that container and count it as a failure,
+    # instead of guessing from a single unreliable read.
+    local -a dl_inspect_fails=()
+    # Parallel to nothing else — just an append-only list of domains whose
+    # container exited non-zero, built up at the exact same spot dl_fail is
+    # incremented below, so the final summary can name them instead of just
+    # counting them.
+    local -a dl_failed_domains=()
+    # Parallel to dl_failed_domains (same index) — a short reason string
+    # when the failure was a status-check timeout (3 consecutive empty
+    # `docker inspect` reads, never a confirmed exit code) rather than a
+    # real non-zero exit code, so the final listing doesn't conflate the
+    # two. Left empty for ordinary exit-code failures. Kept out of
+    # dl_failed_domains itself (and so out of the .failed.txt retry
+    # file) so that file stays pure domain names, one per line.
+    local -a dl_failed_reasons=()
+    local dl_ok=0 dl_fail=0 dl_interrupted=no dl_interrupt_count=0
+
+    # Start time, captured once before the polling loop begins: dl_start_epoch
+    # for the duration math at the end, dl_start_fmt for the human-readable
+    # "Início:" line now printed INSIDE _dl_render() itself (below), on every
+    # refresh — _dl_render() does a `clear` each time, so a one-off echo here
+    # would just get wiped out by the first render.
+    local dl_start_epoch dl_start_fmt
+    dl_start_epoch="$(date +%s)"
+    dl_start_fmt="$(date +"%d/%m/%Y %H:%M:%S")"
 
     source "${DEFAULT_ROOT}/functions/utils.sh" 2>/dev/null
 
-    trap 'dl_interrupted=yes' INT TERM
+    # dl_interrupt_count — incremented on EVERY SIGINT/SIGTERM this
+    # function receives, not just the first. 1st signal: today's existing
+    # behavior — stop launching new domains, let whatever's already
+    # running keep going (via dl_interrupted, checked below); only the
+    # final summary's message (below, in the dl_interrupted=="yes"
+    # branch) gets updated text to say a 2nd Ctrl-C now does more. 2nd (or
+    # later) signal, as long as this function is still alive — i.e.
+    # before that final summary has had a chance to print and
+    # return/exit: force-stop+remove (`docker rm -f`, one step, no
+    # separate `docker stop` — the goal here is "kill it now", not a
+    # graceful stop) ONLY the containers in
+    # dl_running_names/dl_running_domains AT THIS EXACT MOMENT — never a
+    # broad `collector-dl-*` name filter, which would repeat the exact
+    # scope bug --shutdown's own collector-dl-* sweep elsewhere in this
+    # file already has (and which cost the operator 11 real domains
+    # earlier today). Then exit immediately without waiting for anything
+    # else — no final render, no .failed.txt, no remaining queue/running
+    # bookkeeping: the operator asked to kill it now.
+    _dl_on_interrupt() {
+        ((dl_interrupt_count += 1))
+        dl_interrupted=yes
+        if [[ "${dl_interrupt_count}" -ge 2 ]]; then
+            echo ""
+            echo "collector-docker: segundo Ctrl-C recebido — parando e removendo agora os containers ainda em execução..."
+            local -a _dl_killed_domains=()
+            local _dl_kill_i
+            for ((_dl_kill_i = 0; _dl_kill_i < ${#dl_running_names[@]}; _dl_kill_i++)); do
+                docker rm -f "${dl_running_names[${_dl_kill_i}]}" >/dev/null 2>&1
+                _dl_killed_domains+=("${dl_running_domains[${_dl_kill_i}]}")
+            done
+            echo "Containers parados e removidos:"
+            if [[ "${#_dl_killed_domains[@]}" -eq 0 ]]; then
+                echo "  (nenhum)"
+            else
+                local _dl_kd
+                for _dl_kd in "${_dl_killed_domains[@]}"; do
+                    echo "  - ${_dl_kd}"
+                done
+            fi
+            exit 130
+        fi
+    }
+    trap '_dl_on_interrupt' INT TERM
 
     _dl_launch() {
         local domain="$1"
@@ -524,16 +599,35 @@ _collector_dl_run() {
         # was getting parsed as an unrecognized first argument by
         # menu.sh, sending every container straight to usage()/exit 1
         # within ~1s instead of actually running recon — confirmed live.
-        docker run -d --name "${cname}" "${docker_common_args[@]}" \
+        # --label collector.scope=domain-list — lets `collector-docker
+        # --shutdown domain-list` (and the label half of `--shutdown all`)
+        # find and remove exactly these containers, instead of the old
+        # name-substring sweep (`--filter "name=collector-dl-"`) that
+        # matched any container from ANY engagement sharing that name
+        # prefix — see COLLECTOR_SCOPE_LABEL_KEY's own comment above for
+        # the incident that motivated this.
+        docker run -d --name "${cname}" --label "${COLLECTOR_SCOPE_LABEL_KEY}=domain-list" "${docker_common_args[@]}" \
             "${COLLECTOR_IMAGE}" -d "${domain}" "${base_args[@]}" >/dev/null 2>&1
         dl_running_names+=("${cname}")
         dl_running_domains+=("${domain}")
     }
 
     _dl_render() {
+        # mode "final" (passed once, after the polling loop exits) swaps the
+        # "Domain list: ... — HH:MM:SS" line for "Fim:"/"Duração total:" in
+        # the exact same spot — everything else in this function is shared
+        # between every live refresh and that one final render.
+        local mode="${1:-live}"
         clear
+        echo "Comando: ${DL_INVOCATION_CMD}"
         type banner >/dev/null 2>&1 && banner
-        echo "Domain list: ${dl_file} — $(date +'%H:%M:%S')"
+        echo "Início: ${dl_start_fmt}"
+        if [[ "${mode}" == "final" ]]; then
+            echo "Fim:    ${dl_end_fmt}"
+            echo "Duração total: ${dl_duration_fmt}"
+        else
+            echo "Domain list: ${dl_file} — $(date +'%H:%M:%S')"
+        fi
         echo ""
         echo "Em execução (${#dl_running_names[@]}/${max_parallel}):"
         if [[ "${#dl_running_names[@]}" -eq 0 ]]; then
@@ -577,37 +671,134 @@ _collector_dl_run() {
         _dl_render
         sleep 2
 
-        local i cname exit_code
-        local -a still_names=() still_domains=()
+        local i cname exit_code status fails
+        local -a still_names=() still_domains=() still_inspect_fails=()
         for ((i = 0; i < ${#dl_running_names[@]}; i++)); do
             cname="${dl_running_names[${i}]}"
-            if docker ps -q -f "name=^${cname}\$" -f status=running 2>/dev/null | grep -q .; then
-                still_names+=("${cname}")
-                still_domains+=("${dl_running_domains[${i}]}")
+            # Single source of truth: inspect this exact container by
+            # name directly, instead of a `docker ps -f name=...`
+            # list-scan filter for liveness (which, confirmed live
+            # under heavy concurrent Docker load, can come back empty
+            # even though the container is genuinely still running)
+            # followed by a second, separate `docker inspect` just for
+            # the exit code. One query, used for both liveness and —
+            # once the container is actually in a terminal state — the
+            # exit code below.
+            status="$(docker inspect -f '{{.State.Status}}' "${cname}" 2>/dev/null)"
+
+            if [[ -z "${status}" ]]; then
+                # docker inspect itself returned nothing — a daemon
+                # hiccup under load, or the container genuinely
+                # vanished. Either way, a single empty read isn't
+                # reliable enough to call success or failure here: a
+                # still-running container's ExitCode field reads back
+                # as "0" (its unset default, not a real result), which
+                # is exactly how this used to get miscounted as a false
+                # "success" and then orphaned by a docker rm that
+                # silently failed. Keep tracking it and retry next
+                # poll, up to 3 consecutive misses (~6s at this loop's
+                # 2s sleep) before giving up on it.
+                fails=$(( ${dl_inspect_fails[${i}]:-0} + 1 ))
+                if [[ "${fails}" -lt 3 ]]; then
+                    still_names+=("${cname}")
+                    still_domains+=("${dl_running_domains[${i}]}")
+                    still_inspect_fails+=("${fails}")
+                    continue
+                fi
+                ((dl_fail += 1))
+                dl_failed_domains+=("${dl_running_domains[${i}]}")
+                dl_failed_reasons+=("falha: não foi possível verificar o status do container")
+                docker rm "${cname}" >/dev/null 2>&1
                 continue
             fi
+
+            if [[ "${status}" == "running" ]]; then
+                still_names+=("${cname}")
+                still_domains+=("${dl_running_domains[${i}]}")
+                still_inspect_fails+=(0)
+                continue
+            fi
+
+            # Terminal state (exited/dead/etc.), confirmed by inspect
+            # itself rather than assumed from an empty `docker ps` —
+            # only now is reading ExitCode meaningful.
             exit_code="$(docker inspect -f '{{.State.ExitCode}}' "${cname}" 2>/dev/null)"
             if [[ "${exit_code}" == "0" ]]; then
                 ((dl_ok += 1))
             else
                 ((dl_fail += 1))
+                dl_failed_domains+=("${dl_running_domains[${i}]}")
+                dl_failed_reasons+=("")
             fi
             docker rm "${cname}" >/dev/null 2>&1
         done
         dl_running_names=("${still_names[@]}")
         dl_running_domains=("${still_domains[@]}")
+        dl_inspect_fails=("${still_inspect_fails[@]}")
     done
 
     trap - INT TERM
 
-    _dl_render
+    # Final summary — printed once the queue AND the running-containers
+    # list are both empty (or the run was interrupted): end timestamp and
+    # total duration, computed BEFORE the final _dl_render() call below so
+    # that render can show "Fim:"/"Duração total:" (mode "final") in the
+    # exact spot "Domain list: ..." occupies during polling, instead of a
+    # separate, duplicated block printed after it.
+    local dl_end_epoch dl_end_fmt dl_duration_secs dl_duration_fmt
+    dl_end_epoch="$(date +%s)"
+    dl_end_fmt="$(date +"%d/%m/%Y %H:%M:%S")"
+    dl_duration_secs=$(( dl_end_epoch - dl_start_epoch ))
+    if [[ "${dl_duration_secs}" -ge 3600 ]]; then
+        dl_duration_fmt="$(( dl_duration_secs / 3600 ))h $(( (dl_duration_secs % 3600) / 60 ))m $(( dl_duration_secs % 60 ))s"
+    elif [[ "${dl_duration_secs}" -ge 60 ]]; then
+        dl_duration_fmt="$(( dl_duration_secs / 60 ))m $(( dl_duration_secs % 60 ))s"
+    else
+        dl_duration_fmt="${dl_duration_secs}s"
+    fi
+
+    _dl_render final
     echo ""
+
+    # Persist failed domains to a sibling file (<dl_file>.failed.txt) so
+    # the operator can re-run just those with a fresh -dl invocation
+    # instead of re-typing them by hand from the printed list below.
+    # Written here, before the interrupted/normal branches that follow,
+    # so it covers both outcomes — a domain whose container already
+    # exited non-zero before an interrupt is just as real a failure as
+    # one from a run that finished normally.
+    local dl_failed_file="${dl_file}.failed.txt"
+    if [[ "${#dl_failed_domains[@]}" -gt 0 ]]; then
+        printf '%s\n' "${dl_failed_domains[@]}" > "${dl_failed_file}"
+        echo "Lista de falhas salva em: ${dl_failed_file}"
+        echo "  reexecutar só essas: ./collector-docker -dl \"${dl_failed_file}\" ..."
+    else
+        # No failures this run — remove a stale file from a previous run
+        # so it doesn't look like there's still something to retry.
+        rm -f "${dl_failed_file}"
+    fi
+    echo ""
+
     if [[ "${dl_interrupted}" == "yes" ]]; then
         echo "collector-docker: interrompido — alvos ainda em execução continuam rodando em background."
         echo "  acompanhar: docker ps --filter 'name=collector-dl-'"
+        echo "  pressione Ctrl-C novamente para parar e remover agora os containers ainda em execução."
         return 130
     fi
     echo "Domain list finished: ${dl_ok} succeeded, ${dl_fail} failed (of ${dl_total})."
+    echo "Domínios que falharam:"
+    if [[ "${#dl_failed_domains[@]}" -eq 0 ]]; then
+        echo "  (nenhum)"
+    else
+        local fd_i
+        for ((fd_i = 0; fd_i < ${#dl_failed_domains[@]}; fd_i++)); do
+            if [[ -n "${dl_failed_reasons[${fd_i}]:-}" ]]; then
+                echo "  - ${dl_failed_domains[${fd_i}]} (${dl_failed_reasons[${fd_i}]})"
+            else
+                echo "  - ${dl_failed_domains[${fd_i}]}"
+            fi
+        done
+    fi
     [[ "${dl_fail}" -gt 0 ]] && return 1
     return 0
 }
@@ -729,29 +920,39 @@ fi
 #                    mirroring how they already share one container when
 #                    combined with a recon target (collector itself is
 #                    PID 1 either way).
-#   --shutdown        → do NOT spawn a new container; call `docker stop`
-#                    on the running one from the host, unconditionally.
-#                    The in-container stop_web_report/stop_mcp_server path
-#                    is unreachable when the caller is only the host
-#                    wrapper (no other container is running the collector
-#                    binary), so dispatching from here is the only way
-#                    that works. Keyed purely on the container name, so
-#                    it stops it regardless of which --report-up/--mcp-up
-#                    combination started it — this is a WHOLE-container
-#                    stop, taking down web-report AND the MCP server
-#                    together, whichever of the two (or both) happen to
-#                    be running there. There is no narrower "stop just
-#                    one service" mode anymore — collector's own SIGTERM
-#                    trap in `collector` calls stop_web_report AND
-#                    stop_mcp_server before exiting, so this is still a
-#                    graceful shutdown of whatever is running, not the
-#                    kernel's unconditional PID-namespace SIGKILL.
+#   --shutdown <scope> → do NOT spawn a new container; tear down whatever
+#                    matches <scope> instead — one of recon|url|report|mcp|
+#                    domain-list|all (default "all", today's full-teardown
+#                    behavior, when no scope follows --shutdown). See the
+#                    --shutdown block below for the full mechanism: report/
+#                    mcp docker-exec a surgical in-container stop into the
+#                    persistent dashboard/MCP container; recon/url/
+#                    domain-list sweep plain `docker run` containers by a
+#                    collector.scope Docker LABEL (not a name filter —
+#                    see COLLECTOR_SCOPE_LABEL_KEY below for why) that this
+#                    wrapper attaches at launch time, in _dl_launch(), the
+#                    persistent-container docker run, and the final
+#                    single-target docker run further down this file.
 # Long/short forms are both accepted, matching the collector CLI.
 COLLECTOR_CONTAINER_NAME="${COLLECTOR_CONTAINER_NAME:-collector-reconnaissance}"
+# Docker label key this wrapper tags every container it launches with
+# (value: recon|url|domain-list for plain `docker run` containers,
+# report-mcp for the persistent dashboard/MCP container), so --shutdown's
+# recon/url/domain-list/all scopes can find and remove exactly the right
+# set with `docker ps --filter label=...` instead of a name-substring
+# filter. A name filter is exactly the bug class that caused a real
+# incident: `docker ps -a --filter "name=collector-dl-"` (the OLD sweep
+# this replaces) matches ANY container whose name contains that string,
+# from ANY engagement, with no way to scope it down — a label, which only
+# containers THIS wrapper itself attaches, doesn't have that problem.
+COLLECTOR_SCOPE_LABEL_KEY="collector.scope"
 want_report_up=no
 want_mcp_up=no
 want_shutdown=no
 has_target_flag=no
+# --shutdown's scope argument (see below) — "all" (today's full-teardown
+# behavior) unless a valid scope token follows --shutdown.
+shutdown_scope=all
 for arg in "$@"; do
     case "${arg}" in
         -ru|--report-up) want_report_up=yes ;;
@@ -761,58 +962,123 @@ for arg in "$@"; do
     esac
 done
 
-# --shutdown — unconditional `docker stop` on the whole container,
-# replacing the old separate --report-down (already a full `docker stop`)
-# and --mcp-down (a surgical `docker exec ... collector --mcp-down` that
-# left the rest of the container running) flags. There's no narrower mode
-# anymore: whatever is running in there (web-report, the MCP server, or
-# both) goes down together, same as a plain `docker stop` would do.
+# --shutdown — still rejects being combined with anything else (target,
+# --report-up/--mcp-up, etc.), same as before this scoping existed, EXCEPT
+# now it optionally takes exactly one positional scope argument right
+# after it: recon|url|report|mcp|domain-list|all. Since --shutdown must
+# otherwise be the ONLY thing on the command line, that constraint alone
+# is enough to know -sd|--shutdown is "$1" and, if present at all, the
+# scope is "$2" — no need for a more general flag parser.
 if [[ "${want_shutdown}" == "yes" ]]; then
-    # Doesn't make sense combined with any other flag, so reject rather
-    # than silently ignore them (matches the same check inside collector,
-    # which this wrapper's own container never gets a chance to run since
-    # we exit here first).
-    if [[ $# -ne 1 ]]; then
-        echo "collector-docker: -sd|--shutdown must be used alone, with no other parameters." >&2
+    if [[ "$1" != "-sd" && "$1" != "--shutdown" ]]; then
+        echo "collector-docker: -sd|--shutdown must be used alone, optionally followed by exactly one scope: recon|url|report|mcp|domain-list|all." >&2
         exit 1
     fi
-    # docker ps -a (not plain `docker ps`): a container that already
-    # exited (crashed, or killed by something outside collector-docker
-    # entirely — e.g. the Docker daemon itself restarting) is invisible
-    # to `docker ps`, so --shutdown against it used to report
-    # "no running container" and leave the stopped container (and its
-    # name) sitting there — see the matching note below, same root
-    # cause. `docker rm` on an exited container is a no-op cleanup, not
-    # a stop; only call `docker stop` when it's actually running.
-    if docker ps -a --format '{{.Names}}' | grep -qx "${COLLECTOR_CONTAINER_NAME}"; then
-        if docker ps --format '{{.Names}}' | grep -qx "${COLLECTOR_CONTAINER_NAME}"; then
-            docker stop "${COLLECTOR_CONTAINER_NAME}" >/dev/null && \
-                echo "collector-docker: stopped ${COLLECTOR_CONTAINER_NAME}"
-        else
-            docker rm "${COLLECTOR_CONTAINER_NAME}" >/dev/null && \
-                echo "collector-docker: removed already-exited ${COLLECTOR_CONTAINER_NAME}"
-        fi
-    else
-        echo "collector-docker: no container named ${COLLECTOR_CONTAINER_NAME}"
-    fi
+    case "$#" in
+        1) shutdown_scope=all ;;
+        2)
+            case "$2" in
+                recon|url|report|mcp|domain-list|all) shutdown_scope="$2" ;;
+                *)
+                    echo "collector-docker: invalid --shutdown scope '$2' — must be one of recon|url|report|mcp|domain-list|all." >&2
+                    exit 1
+                    ;;
+            esac
+            ;;
+        *)
+            echo "collector-docker: -sd|--shutdown must be used alone, optionally followed by exactly one scope: recon|url|report|mcp|domain-list|all." >&2
+            exit 1
+            ;;
+    esac
 
-    # Also sweep any collector-dl-* containers (item 3's per-domain
-    # -dl containers) left behind by an interrupted/killed
-    # collector-docker — the loop in _collector_dl_run() above only
-    # removes each one right after reading its exit code, which stops
-    # happening the instant that loop itself is gone (Ctrl-C, terminal
-    # closed, etc.). --shutdown is the one command that already means
-    # "stop whatever collector-docker left running", so it should cover
-    # these too instead of leaving them for a separate manual `docker rm`.
-    # while read, not mapfile — mapfile/readarray need bash 4+, and this
-    # runs on the operator's host (macOS ships bash 3.2, same constraint
-    # _collector_dl_run() above already works around).
-    local dl_name
-    while IFS= read -r dl_name; do
-        [[ -z "${dl_name}" ]] && continue
-        docker rm -f "${dl_name}" >/dev/null 2>&1 && \
-            echo "collector-docker: stopped/removed ${dl_name}"
-    done < <(docker ps -a --filter "name=collector-dl-" --format '{{.Names}}')
+    echo "collector-docker: --shutdown escopo=${shutdown_scope}"
+
+    # report/mcp — surgical, single-service: docker-exec the internal-
+    # only -rd|--report-down / -md|--mcp-down flags (reintroduced inside
+    # `collector` purely for this call site — see that script's own
+    # comment on them) into the persistent container, instead of this
+    # wrapper's old whole-container `docker stop`. Leaves the other
+    # service (if also running in there) untouched.
+    _collector_docker_shutdown_exec() {
+        local collector_flag="$1" label="$2"
+        if docker ps --format '{{.Names}}' | grep -qx "${COLLECTOR_CONTAINER_NAME}"; then
+            docker exec "${COLLECTOR_CONTAINER_NAME}" /opt/collector/collector "${collector_flag}" && \
+                echo "collector-docker: ${label} stopped inside ${COLLECTOR_CONTAINER_NAME}"
+        else
+            echo "collector-docker: ${COLLECTOR_CONTAINER_NAME} is not running — nothing to stop for '${label}'."
+        fi
+    }
+
+    # recon/url/domain-list (and the label half of "all") — sweep by the
+    # collector.scope label attached at launch (see COLLECTOR_SCOPE_LABEL_KEY
+    # above), NOT by name. "${1}" is the full `--filter` value: either
+    # "label=collector.scope=<value>" for one scope, or bare
+    # "label=collector.scope" (no "=value") for "all", which Docker matches
+    # against any value that key has — exactly what's needed to catch
+    # recon+url+domain-list containers from any engagement in one pass.
+    _collector_docker_shutdown_sweep() {
+        local filter="$1"
+        local found=no cname
+        while IFS= read -r cname; do
+            [[ -z "${cname}" ]] && continue
+            found=yes
+            docker rm -f "${cname}" >/dev/null 2>&1 && \
+                echo "collector-docker: stopped/removed ${cname}"
+        done < <(docker ps -a --filter "${filter}" --format '{{.Names}}')
+        [[ "${found}" == "no" ]] && echo "collector-docker: no containers found matching ${filter}."
+    }
+
+    case "${shutdown_scope}" in
+        report)
+            _collector_docker_shutdown_exec "--report-down" "report"
+            ;;
+        mcp)
+            _collector_docker_shutdown_exec "--mcp-down" "mcp"
+            ;;
+        recon)
+            _collector_docker_shutdown_sweep "label=${COLLECTOR_SCOPE_LABEL_KEY}=recon"
+            ;;
+        url)
+            _collector_docker_shutdown_sweep "label=${COLLECTOR_SCOPE_LABEL_KEY}=url"
+            ;;
+        domain-list)
+            _collector_docker_shutdown_sweep "label=${COLLECTOR_SCOPE_LABEL_KEY}=domain-list"
+            ;;
+        all)
+            # The persistent dashboard/MCP container: same unconditional
+            # `docker stop`/`docker rm` this already did before scoping
+            # existed — nothing is left running inside it after this, so
+            # there's no need to ALSO docker-exec --report-down/--mcp-down
+            # separately (unlike the report/mcp scopes above, which exist
+            # precisely to avoid this whole-container stop).
+            #
+            # docker ps -a (not plain `docker ps`): a container that
+            # already exited (crashed, or killed by something outside
+            # collector-docker entirely — e.g. the Docker daemon itself
+            # restarting) is invisible to `docker ps`, so --shutdown
+            # against it used to report "no running container" and leave
+            # the stopped container (and its name) sitting there. `docker
+            # rm` on an exited container is a no-op cleanup, not a stop;
+            # only call `docker stop` when it's actually running.
+            if docker ps -a --format '{{.Names}}' | grep -qx "${COLLECTOR_CONTAINER_NAME}"; then
+                if docker ps --format '{{.Names}}' | grep -qx "${COLLECTOR_CONTAINER_NAME}"; then
+                    docker stop "${COLLECTOR_CONTAINER_NAME}" >/dev/null && \
+                        echo "collector-docker: stopped ${COLLECTOR_CONTAINER_NAME}"
+                else
+                    docker rm "${COLLECTOR_CONTAINER_NAME}" >/dev/null && \
+                        echo "collector-docker: removed already-exited ${COLLECTOR_CONTAINER_NAME}"
+                fi
+            else
+                echo "collector-docker: no container named ${COLLECTOR_CONTAINER_NAME}"
+            fi
+            # One sweep, bare label key (no "=value"): matches recon, url,
+            # AND domain-list containers together, from any engagement.
+            _collector_docker_shutdown_sweep "label=${COLLECTOR_SCOPE_LABEL_KEY}"
+            ;;
+    esac
+
+    echo ""
+    echo "collector-docker: aviso — containers lançados ANTES desta mudança não têm a label '${COLLECTOR_SCOPE_LABEL_KEY}' e NÃO são (nem serão) afetados por nenhum escopo baseado em label (recon/url/domain-list, e a parte de label de 'all'). Apenas o container nomeado '${COLLECTOR_CONTAINER_NAME}' (usado pelos escopos report/mcp e pela parte fixa de 'all') continua sendo localizado por nome, como sempre."
     exit 0
 fi
 
@@ -1041,7 +1307,16 @@ if [[ "${want_persistent_container}" == "yes" ]]; then
     [[ "${want_report_up}" == "yes" ]] && required_patterns+=('web-report dashboard is up|access the dashboard at')
     [[ "${want_mcp_up}" == "yes" ]] && required_patterns+=('collector MCP server is up')
 
-    container_id="$(docker run -d "${name_args[@]}" "${docker_common_args[@]}" "${port_args[@]}" "${COLLECTOR_IMAGE}" "$@")" || exit 1
+    # --label collector.scope=report-mcp — a single value, not two, since
+    # this is literally the SAME physical container regardless of whether
+    # --report-up, --mcp-up, or both were requested (see
+    # want_persistent_container's own comment above). Lets
+    # `collector-docker --shutdown report`/`--shutdown mcp` docker-exec
+    # into it by name (COLLECTOR_CONTAINER_NAME, unaffected by this
+    # label), while `--shutdown all`'s label sweep still catches it too
+    # if it were ever left unnamed — it never is in practice, but the
+    # label costs nothing extra to attach.
+    container_id="$(docker run -d "${name_args[@]}" --label "${COLLECTOR_SCOPE_LABEL_KEY}=report-mcp" "${docker_common_args[@]}" "${port_args[@]}" "${COLLECTOR_IMAGE}" "$@")" || exit 1
     docker logs -f "${container_id}" 2>&1 &
     follower_pid=$!
     services_up=no
@@ -1108,10 +1383,32 @@ for arg in "$@"; do
                     break
                 fi
             done
+            # Full invocation line for _dl_render() (inside _collector_dl_run)
+            # to print above its banner — built HERE, from $0 + the ORIGINAL
+            # "$@" (before any dedup), while it's still clean. Building it
+            # inside _collector_dl_run() instead would double the domain-list
+            # file: that function is called below with the file path
+            # prepended AGAIN in front of this same "$@".
+            DL_INVOCATION_CMD="$(printf '%q ' "$0" "$@")"
+            DL_INVOCATION_CMD="${DL_INVOCATION_CMD% }"
             _collector_dl_run "${!dl_file_idx}" "$@"
             exit $?
             ;;
     esac
 done
 
-exec docker run --rm "${name_args[@]}" "${docker_common_args[@]}" "${COLLECTOR_IMAGE}" "$@"
+# Single-target fallback — plain -d|--domain ("recon" scope) or
+# -u|--url ("url" scope); -dl already exited above, and --report-up/
+# --mcp-up already exited via want_persistent_container above, so at most
+# one of -d/-u can still be present here. Neither present (e.g. a bare
+# invocation that somehow reached this far) gets no label at all — there's
+# nothing meaningful for --shutdown recon/url to find in that case anyway.
+scope_label_args=()
+for arg in "$@"; do
+    case "${arg}" in
+        -d|--domain) scope_label_args=(--label "${COLLECTOR_SCOPE_LABEL_KEY}=recon"); break ;;
+        -u|--url)    scope_label_args=(--label "${COLLECTOR_SCOPE_LABEL_KEY}=url");   break ;;
+    esac
+done
+
+exec docker run --rm "${name_args[@]}" "${scope_label_args[@]}" "${docker_common_args[@]}" "${COLLECTOR_IMAGE}" "$@"

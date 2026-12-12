@@ -37,7 +37,7 @@ check_argument(){
     # on the accumulation).
     local options=()
     options+=(-d --domain -dl --domain-list -ed --exclude-domains -el --exclude-domain-list -h --help)
-    options+=(-l --limit-urls -mu --mcp-up -p --proxy -r --recon -ru --report-up -s --subdomain-brute -sd --shutdown -u --url)
+    options+=(-l --limit-urls -mu --mcp-up -md --mcp-down -p --proxy -r --recon -ru --report-up -rd --report-down -s --subdomain-brute -sd --shutdown -u --url)
     options+=(-vc --vhost-check -vp --vhost-probe -vpw --vhost-probe-wordlist -wc --webapp-crawler -wd --webapp-discovery -we --webapp-enum -ws --webapp-scan)
     options+=(-wcp --webapp-common-ports -wld --webapp-long-detection -wsd --webapp-short-detection -ww --webapp-wordlists -dr --dry-run)
     options+=(-wxc --webapp-xss-confirm -w --watch)
@@ -91,7 +91,7 @@ menu(){
                 ((_i += 2))
                 ;;
             # Drop the flag alone — lifecycle/meta, never replayed.
-            -ru|--report-up|-mu|--mcp-up|-sd|--shutdown|-dr|--dry-run|-w|--watch)
+            -ru|--report-up|-mu|--mcp-up|-sd|--shutdown|-rd|--report-down|-md|--mcp-down|-dr|--dry-run|-w|--watch)
                 ((_i += 1))
                 ;;
             # Keep the flag AND its value — recon-shaping, takes one token.
@@ -269,6 +269,33 @@ menu(){
                 # service isn't running). Also handled early in collector;
                 # no target needed.
                 shutdown_check="yes"
+                shift
+                ;;
+            -rd|--report-down)
+                # Internal-only, undocumented in --help: stops ONLY the
+                # web-report dashboard (stop_web_report), leaving the MCP
+                # server (if also running in this same container) alone.
+                # Reintroduced solely so collector-docker's host-side
+                # `--shutdown report` scope can reach it via `docker exec
+                # <container> /opt/collector/collector --report-down`
+                # without tearing down the whole container the way
+                # -sd|--shutdown does — there's no reason for an operator
+                # to type this directly, so it's deliberately left out of
+                # usage()'s listed options. Same "must be used alone" rule
+                # as -sd|--shutdown, enforced in collector.
+                report_down_check="yes"
+                shift
+                ;;
+            -md|--mcp-down)
+                # Internal-only, undocumented in --help: stops ONLY the MCP
+                # server (stop_mcp_server), leaving the web-report dashboard
+                # (if also running in this same container) alone. Same
+                # rationale and "must be used alone" rule as
+                # -rd|--report-down above — reachable only via
+                # collector-docker's host-side `--shutdown mcp` scope
+                # through `docker exec <container> /opt/collector/collector
+                # --mcp-down`.
+                mcp_down_check="yes"
                 shift
                 ;;
             -u|--url)
