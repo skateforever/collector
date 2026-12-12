@@ -18,7 +18,7 @@
 <a href="index.html">Index</a>
 <a href="collector_how_works_en-us.html">Usage manual</a>
 <a href="sequence-diagram-en-us.html">Sequence diagrams</a>
-<a href="TODO.md">Backlog</a>
+<a href="TODO.html">Backlog</a>
 </nav>
 
 <p>This document is collector's collaboration playbook: how to propose, review,<br>
@@ -63,6 +63,25 @@ one. Don't write a parallel "how do I add a scanner" explanation in a PR<br>
 description or a new doc file — link the section instead. If what you're<br>
 building doesn't fit one of these four shapes, that's a signal to ask before<br>
 coding, not to invent a fifth pattern unilaterally.</p>
+
+<p><strong>A real example of this contract being violated and fixed</strong>: <code>sources/*.sh</code><br>
+files run inside <code>subdomains_recon()</code>'s per-source <code>( source "${f}" ) &amp;</code><br>
+subshell (see <a href="SEQUENCE-DIAGRAM-en-us.md#103-intermediate-file-contract-sourcessh--tmp_dir">SEQUENCE-DIAGRAM §10.3</a>)<br>
+— any function defined there and meant to be called later, from the main<br>
+shell, after that subshell has already exited, is gone the instant the<br>
+subshell exits. <code>sources/github.sh</code> used to define<br>
+<code>github_repos_scan_and_wordlist</code>/<code>github_secrets_scan</code>/<code>github_wordlist_build</code><br>
+alongside its real source worker (<code>github-src</code>), which worked fine until<br>
+<code>subdomains_recon()</code>'s sources were parallelized into that subshell pattern —<br>
+after that, every call to <code>github_secrets_scan</code> (from <code>domains_recon.sh</code>,<br>
+right after <code>subdomains_recon()</code> returns) failed with "command not found",<br>
+confirmed on a real run. The fix was moving those three functions into<br>
+<code>functions/github_recon.sh</code> — a <code>functions/</code> file is sourced once, up front,<br>
+into the main shell (§1's table, row ①/②), so functions defined there survive<br>
+for the rest of the run. Rule of thumb: if a <code>sources/*.sh</code> file needs to<br>
+expose a function callable <em>after</em> <code>subdomains_recon()</code> returns, that<br>
+function doesn't belong in <code>sources/</code>, no matter how closely it's related to<br>
+that source's own data.</p>
 
 <h2>2. Simplification is the default, not a nice-to-have</h2>
 

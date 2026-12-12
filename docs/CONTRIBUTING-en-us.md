@@ -38,6 +38,25 @@ description or a new doc file — link the section instead. If what you're
 building doesn't fit one of these four shapes, that's a signal to ask before
 coding, not to invent a fifth pattern unilaterally.
 
+**A real example of this contract being violated and fixed**: `sources/*.sh`
+files run inside `subdomains_recon()`'s per-source `( source "${f}" ) &`
+subshell (see [SEQUENCE-DIAGRAM §10.3](SEQUENCE-DIAGRAM-en-us.md#103-intermediate-file-contract-sourcessh--tmp_dir))
+— any function defined there and meant to be called later, from the main
+shell, after that subshell has already exited, is gone the instant the
+subshell exits. `sources/github.sh` used to define
+`github_repos_scan_and_wordlist`/`github_secrets_scan`/`github_wordlist_build`
+alongside its real source worker (`github-src`), which worked fine until
+`subdomains_recon()`'s sources were parallelized into that subshell pattern —
+after that, every call to `github_secrets_scan` (from `domains_recon.sh`,
+right after `subdomains_recon()` returns) failed with "command not found",
+confirmed on a real run. The fix was moving those three functions into
+`functions/github_recon.sh` — a `functions/` file is sourced once, up front,
+into the main shell (§1's table, row ①/②), so functions defined there survive
+for the rest of the run. Rule of thumb: if a `sources/*.sh` file needs to
+expose a function callable *after* `subdomains_recon()` returns, that
+function doesn't belong in `sources/`, no matter how closely it's related to
+that source's own data.
+
 ## 2. Simplification is the default, not a nice-to-have
 
 `docs/TODO.md`'s own intro states this project's standing philosophy: no new

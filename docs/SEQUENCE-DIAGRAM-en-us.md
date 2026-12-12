@@ -554,6 +554,28 @@ indirection is what lets every source use whatever raw format its upstream
 API returns (JSON, HTML, CSV, plain text) without the rest of the pipeline
 caring.
 
+**A `sources/*.sh` file's functions don't outlive the subshell they run in.**
+`subdomains_recon()` (`functions/domains_sources.sh`) launches every file in
+`source_files` as `( source "${collector_path}/sources/${src}" ) &` — one
+background subshell per source. Any function that subshell defines is gone
+the instant it exits; only the side effects it wrote to disk (`${tmp_dir}/...`)
+survive. This is a real contract, not a theoretical one: `sources/github.sh`
+used to define `github_repos_scan_and_wordlist`/`github_secrets_scan`/
+`github_wordlist_build` right alongside `github-src` (its real, one-shot
+parallel worker), and that worked fine back when `subdomains_recon()` ran its
+sources serially in the main shell. Once sources were parallelized into the
+subshell pattern above, every later call to `github_secrets_scan` (from
+`functions/domains_recon.sh`, right after `subdomains_recon()` returns) broke
+with "command not found" — confirmed on a real run. The fix was moving those
+three functions into `functions/github_recon.sh`, a `functions/` file sourced
+once, up front, into the main shell (`collector`'s own bootstrap sequence,
+§4 step "source functions/*.sh, scans/*.sh") — so
+they're still defined whenever something calls them later. `sources/github.sh`
+itself now only defines `github-src`, same shape as every other file in
+`sources/`. **Rule of thumb**: if a function needs to be callable after
+`subdomains_recon()` returns, it belongs in `functions/`, never in
+`sources/`, no matter how closely related it is to that source's own data.
+
 ### 10.4 The subdomain pipeline's shared files
 
 ```mermaid

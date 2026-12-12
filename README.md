@@ -73,6 +73,9 @@ Override defaults via environment variables (`<root>` is the checkout directory 
 | `MCP_HOST_ADDRESS` | overrides `collector_mcp_host_address` from `conf.d/operation.conf` for this invocation — only takes effect with `-mu\|--mcp-up` |
 | `MCP_HOST_PORT` | overrides `collector_mcp_host_port` from `conf.d/operation.conf` for this invocation — only takes effect with `-mu\|--mcp-up` |
 | `COLLECTOR_CONTAINER_NAME` | `collector-reconnaissance` (shared by `--report-up` and `--mcp-up` alike) |
+| `TZ` | overrides `collector_container_tz` from `conf.d/operation.conf` for this invocation — propagated as `-e TZ=...` into every container `collector-docker` launches (`-d`, `-dl`, the persistent dashboard/MCP container) |
+
+Full timezone precedence: (1) the `TZ` environment variable at invocation time; (2) `collector_container_tz` in `conf.d/operation.conf` (pins every container's clock to that zone regardless of the host's own — see the current value set there); (3) auto-detected from the host's own `/etc/localtime` symlink target (works on both Linux and macOS); (4) if all three are empty, the container's own default (UTC).
 
 **Every setting that changes how the dashboard is exposed lives in `conf.d/operation.conf`** — `collector-docker` reads it rather than hardcoding its own values; `127.0.0.1`/`8000` only kick in as a last-resort fallback if that file is missing or unreadable (a much rarer case than the normal operating default below — see the precedence note below the list):
 
@@ -192,7 +195,7 @@ The web-report dashboard **never starts unless you explicitly ask for it** with 
 |------|-------------|
 | `-ru \| --report-up` | Requests the dashboard. **Alone** (no target flag): opens it read-only against the existing `outputs/` directory and exits when stopped — skips recon entirely; requires `collector-results` (in `support/database/`) from a previous run, and fails with a clear message if that file doesn't exist yet. **Combined** with a target flag and `--recon` (e.g. `-d target.com --recon --report-up`): runs the recon first, then brings the dashboard up and keeps the container running afterward. Either way, Ctrl-C or `--shutdown` (from another shell) stops it. |
 | `-mu \| --mcp-up` | Requests the [MCP server](support/mcp/MCP.md) (`collector-mcp.py`) as a long-lived `streamable-http` service, managed the same way as the dashboard above. **Alone** (no target flag): starts it and keeps the process alive until stopped. **Combined** with a target flag and `--recon`: runs the recon first, then starts the server (after `--report-up`'s own dashboard, if both are passed) and keeps the container running afterward. Requires `collector_mcp_transport="streamable-http"` in `conf.d/operation.conf` — fails with a clear message otherwise (the default `stdio` transport has no network port for a background/foreground service to bind). Ports follow the same container-vs-host split as the dashboard: `collector_mcp_container_port` (default `8010`) is the port `collector-mcp.py` binds to *inside* the container; `collector_mcp_host_address`/`collector_mcp_host_port` are what gets published and printed in the "MCP server is up" message — `collector_mcp_host_port` defaults to `collector_mcp_container_port`, so changing one alone keeps both in sync. |
-| `-sd \| --shutdown` | Stop **everything** running in the container — the dashboard and/or the MCP server, whichever (if either) were started, however they were started (alone or combined with a recon). **Must be used alone**: passing any other flag alongside it is rejected with a usage error (checked both by `collector-docker` and by `collector` itself). Sends SIGTERM to each running service, waits 5 s, then SIGKILLs if needed; no-op for a service that wasn't running. Via `collector-docker` it does the equivalent `docker stop collector-reconnaissance` on the host — the whole container, not a per-service stop. |
+| `-sd \| --shutdown [scope]` | Stop what's up, scoped by an optional argument: `recon\|url\|report\|mcp\|domain-list\|all` (default `all` when omitted — today's full teardown, unchanged). **Must be used alone**: passing any other flag alongside it is rejected with a usage error (checked both by `collector-docker` and by `collector` itself). `all`/no scope stops **everything** in the persistent container (dashboard and/or MCP, however started) — sends SIGTERM to each running service, waits 5 s, then SIGKILLs if needed; no-op for a service that wasn't running; via `collector-docker` it's the equivalent of `docker stop collector-reconnaissance`. `report`/`mcp` stop just that one service inside the persistent container (via `docker exec ... collector --report-down`/`--mcp-down`, internal-only flags not listed in `--help`), leaving the other running. `recon`/`url`/`domain-list` remove only the matching `-d`/`-u`/`-dl` containers, found by a `collector.scope` Docker label `collector-docker` attaches at launch — containers launched before this label existed aren't matched by these three scopes (or the label half of `all`), only by the persistent container's fixed name (`report`/`mcp`/`all`). |
 
 Via `collector-docker`, `--report-up`/`--mcp-up` also change how the container itself runs: it's started detached (`docker run -d`, not attached) and **without** `--rm` (so it persists until stopped), with whichever port(s) were requested published (`web_report_host_address:web_report_host_port` and/or `collector_mcp_host_address:collector_mcp_host_port`). Both flags share the same persistent container (named `collector-reconnaissance`, like a plain `--report-up`) when passed together — one container, both ports. Without either flag, nothing changes from a plain recon: attached, `--rm`, no port published. Recon progress isn't streamed to your terminal in the detached case since the container runs detached — follow it with `docker logs -f collector-reconnaissance` or the run's own log file under `outputs/`.
 
@@ -239,11 +242,15 @@ Standalone JS crawler:
 collector-docker -d example.com --webapp-crawler
 ```
 
-List of targets — runs each one in its own `collector-dl-<domain>` container (serial by default, see `collector_domainlist_max_parallel` in `conf.d/operation.conf`; `collector-docker --shutdown` stops/removes any left running):
+List of targets — the way to scale collector across many domains at once: runs each one in its own real, independent `collector-dl-<domain>` container, in parallel, capped by `collector_domainlist_max_parallel` in `conf.d/operation.conf` (default `10`; `collector-docker --shutdown` stops/removes any left running):
 
 ```bash
 collector-docker -dl /opt/collector/outputs/targets.list --recon --webapp-discovery --webapp-short-detection
 ```
+
+> **Warning:** going above `collector_domainlist_max_parallel=10` commonly causes slowness and freezing — every container runs its own heavy tools (nmap, nuclei, ~60 internally-parallel OSINT sources) and they all compete for the same host CPU, network, and Docker daemon. Raise it gradually and watch host load.
+
+While it runs, the terminal shows a frame refreshed every ~2s (`Comando: ...` + banner, `Início:`/running/queued/done lists) instead of N raw container logs, swapping to `Fim:`/`Duração total:` once it's done. Any domain that fails gets listed in the final summary **and** saved to `<list-file>.failed.txt` — a sibling of the input list, ready for a direct retry (`collector-docker -dl <file>.failed.txt ...`). Ctrl-C is two-stage: the first press stops launching new targets and lets whatever's already running finish in the background; a second press (while the first is still pending) force-removes only that invocation's containers immediately. Scope a shutdown to just these containers with `collector-docker --shutdown domain-list` (plain `--shutdown` tears down everything else too).
 
 Single URL (no subdomain/infra discovery):
 
@@ -323,12 +330,14 @@ Both use `collector-docker` — each run fires an ephemeral container. Results p
 - `-dr|--dry-run` pre-flight validation mode — confirm config and parameters before a long run
 - Per-artifact diff vs. previous run — only deltas pushed to notify channel
 - Email harvesting from APIs + page/JS crawl filtered to the target domain
-- JS scraping and parameter mining with sink classification (SQLi/XSS/SSRF/XXE/CMD/...)
+- JS scraping and parameter mining with sink classification (SQLi/XSS/SSRF/XXE/CMD/...); secret-hunting file types are configurable (`collector_secrets_scan_extensions` in `conf.d/functions.conf`), not hardcoded to `*.js`
+- JWT algorithm-confusion forging: when a found RS256/ES256 JWT's signing host exposes its own JWKS, `jwt_analyze` converts it to a PEM and forges a working HS256 token — a real forgery proof, not just a "JWKS exposed" note (`webapp_jwt_forged_tokens.txt`)
 - Single LLM prompt bundle per run: `llm-prompt.txt` — all artifacts included, ready to paste into any LLM for follow-up analysis
-- SQLite ingestion: each run upserted into `collector-results` (idempotent, WAL, FK-protected)
+- SQLite ingestion: each run upserted into `collector-results` (idempotent, WAL, FK-protected), plus an FTS5 `search_index` table backing the dashboard's cross-target `/search`
 - Flask + HTMX read-only web UI at `http://0.0.0.0:8001` by default, on-demand via `-ru|--report-up` (never automatic — see [Dashboard control](#dashboard-control))
 - Cloudflare quick-tunnel (opt-in via `cloudflare_tunnel="yes"` in `conf.d/operation.conf`) for remote dashboard access, only meaningful when `--report-up` is combined with a recon
 - Per-target flock so concurrent runs for the same domain abort instead of corrupting state
+- [`exploits/`](exploits/): standalone, manual, active-confirmation scripts for specific known vulnerability classes (e.g. the AEM `/libs/opensocial|shindig/proxy` SSRF) — deliberately **not** wired into the pipeline or reachable from any flag; run by hand, by an operator already authorized to test the target, after collector's own recon flagged the finding. See [`exploits/README.md`](exploits/README.md) for the rationale.
 
 ## Output layout
 
@@ -365,6 +374,8 @@ Both use `collector-docker` — each run fires an ephemeral container. Results p
         ├── robots_urls.txt
         ├── sitemap_urls.txt                       URLs harvested from sitemap.xml (recursive sitemapindex)
         ├── webapp_js_secrets.txt                  hardcoded keys/tokens/JWTs in JS
+        ├── webapp_jwt_forged_tokens.txt           forged HS256 tokens, one per RS256/ES256 JWT whose
+        │                                          signing host exposed its own JWKS (algorithm-confusion proof)
         ├── webapp_js_params.txt                   param names + DOM sinks (SQLi/XSS/SSRF/...)
         ├── llm-prompt.txt                         LLM bundle: all artifacts
         ├── scan/
@@ -383,7 +394,7 @@ Both use `collector-docker` — each run fires an ephemeral container. Results p
 
 ## Results database (SQLite)
 
-After every run, `db_usage()` upserts the latest row into `support/database/collector-results` (path resolved from `collector_db` in `conf.d/operation.conf`; lives on its own volume — `DATABASE_DIR` — independent of `outputs/`, since it isn't per-run recon output, and shared by the web-report dashboard and collector-mcp.py). Schema: `targets(domain PK)` + `recon_runs(domain, run_id, ...)` with composite PK, `latest_run` view. Ingestion is idempotent — re-importing the same `run_id` only writes on payload change.
+After every run, `db_usage()` upserts the latest row into `support/database/collector-results` (path resolved from `collector_db` in `conf.d/operation.conf`; lives on its own volume — `DATABASE_DIR` — independent of `outputs/`, since it isn't per-run recon output, and shared by the web-report dashboard and collector-mcp.py). Schema: `targets(domain PK)` + `recon_runs(domain, run_id, ...)` with composite PK, `latest_run` view, plus a `search_index` FTS5 virtual table (one row per line of every `*.txt` artifact, latest run per domain only) that backs the dashboard's `/search` route. Ingestion is idempotent — re-importing the same `run_id` only writes on payload change.
 
 ```bash
 # Access from outside the container
@@ -419,6 +430,8 @@ collector-docker --shutdown            # stop when done
 `--report-up` names its container `collector-reconnaissance` (override with `COLLECTOR_CONTAINER_NAME=<name>`) and refuses to start when one is already running. Passed alone, it requires `collector-results` to exist in the `support/database/` directory — otherwise it aborts with a clear message rather than serving an empty dashboard.
 
 Or set `cloudflare_tunnel="yes"` in `conf.d/operation.conf` for an ephemeral `https://*.trycloudflare.com` URL (only meaningful when `--report-up` is combined with a recon, since that's the only background-dashboard case; `--report-up` alone doesn't publish a tunnel).
+
+Both Docker images also carry a Docker-native `HEALTHCHECK` (`--interval=30s --timeout=5s --start-period=15s --retries=3`, running `support/runtime/scripts/web_report_healthcheck.sh`). Since most containers this image runs are plain recon with no `-ru|--report-up`, the probe treats a missing dashboard pidfile as "nothing to check" and reports healthy — only a container that actually started gunicorn gets its `/health` curled, and only that one can go `unhealthy`. Status shows up in `docker ps`/`docker inspect`, not in any `collector-docker` command.
 
 ## Screenshots
 

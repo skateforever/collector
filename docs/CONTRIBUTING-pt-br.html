@@ -18,7 +18,7 @@
 <a href="index.html">Índice</a>
 <a href="collector_how_works_pt-br.html">Manual de uso</a>
 <a href="sequence-diagram-pt-br.html">Diagramas de sequência</a>
-<a href="TODO.md">Backlog</a>
+<a href="TODO.html">Backlog</a>
 </nav>
 
 <p>Este documento é o manual de colaboração do collector: como propor, revisar<br>
@@ -68,6 +68,26 @@ scanner" na descrição de um PR ou num doc novo — linke a seção. Se o que<b
 você está construindo não se encaixa em nenhum dos quatro formatos, isso é<br>
 sinal para perguntar antes de codar, não para inventar unilateralmente um<br>
 quinto padrão.</p>
+
+<p><strong>Um exemplo real desse contrato sendo violado e corrigido</strong>: arquivos<br>
+<code>sources/*.sh</code> rodam dentro da subshell <code>( source "${f}" ) &amp;</code> por fonte de<br>
+<code>subdomains_recon()</code> (ver<br>
+<a href="SEQUENCE-DIAGRAM-pt-br.md#103-contrato-de-arquivo-intermediário-sourcessh--tmp_dir">SEQUENCE-DIAGRAM §10.3</a>)<br>
+— qualquer função definida ali, pensada para ser chamada depois, do shell<br>
+principal, já com essa subshell encerrada, desaparece no instante em que a<br>
+subshell termina. <code>sources/github.sh</code> costumava definir<br>
+<code>github_repos_scan_and_wordlist</code>/<code>github_secrets_scan</code>/<code>github_wordlist_build</code><br>
+junto do seu worker real (<code>github-src</code>), o que funcionava até<br>
+<code>subdomains_recon()</code> paralelizar suas fontes nesse padrão de subshell —<br>
+depois disso, toda chamada a <code>github_secrets_scan</code> (de <code>domains_recon.sh</code>,<br>
+logo depois que <code>subdomains_recon()</code> retorna) passou a falhar com "command<br>
+not found", confirmado num run real. O fix foi mover essas três funções pra<br>
+<code>functions/github_recon.sh</code> — um arquivo de <code>functions/</code> é sourced uma vez,<br>
+no início, no shell principal (tabela da §1, linhas ①/②), então funções<br>
+definidas ali sobrevivem pro resto do run. Regra prática: se um arquivo de<br>
+<code>sources/*.sh</code> precisa expor uma função chamável <em>depois</em> que<br>
+<code>subdomains_recon()</code> retorna, essa função não pertence a <code>sources/</code>, não<br>
+importa quão relacionada esteja aos dados daquela fonte.</p>
 
 <h2>2. Simplificação é o padrão, não um bônus</h2>
 

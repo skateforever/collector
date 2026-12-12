@@ -154,7 +154,7 @@ svg .band{opacity:0.5;}
     <a href="index.html">Índice da documentação</a>
     <a href="collector_how_works_pt-br.md">Manual de uso</a>
     <a href="CONTRIBUTING-pt-br.md">Guia de colaboração</a>
-    <a href="TODO.md">Backlog</a>
+    <a href="TODO.html">Backlog</a>
   </nav>
   <div class="badge-row">
     <span class="badge">Orquestrador Bash</span>
@@ -797,6 +797,7 @@ svg .band{opacity:0.5;}
 ├── domains_found.tmp          <span class="c">← joining_subdomains() acumula aqui os hostnames já</span>
 │                                 <span class="c">interpretados de toda fonte (texto puro, um por linha)</span>
 └── ...</pre></div>
+  <p><strong>As funções de um arquivo <code>sources/*.sh</code> não sobrevivem à subshell em que ele roda.</strong> <code>subdomains_recon()</code> dispara cada fonte como <code>( source ".../sources/${src}" ) &amp;</code> — uma subshell em background por fonte. Qualquer função que essa subshell define desaparece no instante em que ela termina. <code>sources/github.sh</code> costumava definir <code>github_repos_scan_and_wordlist</code>/<code>github_secrets_scan</code>/<code>github_wordlist_build</code> junto do seu worker real <code>github-src</code>, o que quebrou com "command not found" depois que as fontes foram paralelizadas assim — confirmado num run real. Fix: essas três funções foram pra <code>functions/github_recon.sh</code>, sourced uma vez, no início, no shell principal. Regra prática: uma função chamável <em>depois</em> que <code>subdomains_recon()</code> retorna pertence a <code>functions/</code>, nunca a <code>sources/</code>.</p>
 
   <h3 class="sub">10.4 Os arquivos compartilhados do pipeline de subdomínios</h3>
   <div class="panel wide">
