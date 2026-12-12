@@ -155,7 +155,7 @@ COPY --from=builder /usr/local/bin/httpx /usr/local/bin/httpx
 
 # 4. Configuração Final
 COPY . .
-RUN chmod +x collector collector-docker && chmod +x functions/*.sh && chmod +x scans/*.sh && chmod +x sources/*.sh
+RUN chmod +x collector collector-docker && chmod +x functions/*.sh && chmod +x scans/*.sh && chmod +x sources/*.sh && chmod +x support/runtime/scripts/*.sh
 
 # Pin output_dir to the mounted volume path so every run writes results
 # to /opt/collector/outputs. The -o/--output CLI flag was removed; to
@@ -191,6 +191,18 @@ EXPOSE 8000 8010
 # allows overriding operation/functions/API-key config at runtime without
 # rebuilding.
 VOLUME ["/opt/collector/outputs", "/opt/collector/wordlists", "/opt/collector/support/database", "/opt/collector/support/web-report/run", "/opt/collector/support/mcp/run"]
+
+# Liveness/readiness probe for the web-report dashboard. Most containers
+# this image runs are plain recon with no dashboard at all (-ru|--report-up
+# was never passed), so the probe itself (support/runtime/scripts/
+# web_report_healthcheck.sh) treats a missing support/web-report/run/
+# web-report.pid as "nothing to check" and exits 0 — only a container that
+# actually started gunicorn (pidfile present) gets its /health endpoint
+# curled, and only THAT container can ever go unhealthy. start-period gives
+# gunicorn (or a slow recon tail-start of the dashboard) time to come up
+# before the first probe counts against it.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD ["/opt/collector/support/runtime/scripts/web_report_healthcheck.sh"]
 
 # collector is the only entry point — parameters are passed directly:
 #   docker run --rm -v $(pwd)/outputs:/opt/collector/outputs collector-image \

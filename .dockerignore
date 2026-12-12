@@ -9,3 +9,25 @@ conf.d/apis-emails.conf
 .git/
 outputs/
 wordlists/
+
+# web-report/mcp pidfile+logfile are host-specific runtime state, not
+# build input — same reasoning (and same patterns) as .gitignore's
+# support/web-report/run/* and support/mcp/run/* entries. COPY inside the
+# Dockerfile reads straight off the build-context filesystem regardless
+# of git, so without this a `docker build` run on a host that has ever
+# actually started the dashboard/MCP server bakes that host's live or
+# stale PID (confirmed: a real web-report.pid, containing a leftover PID
+# from a previous run, ends up inside brand-new containers that never
+# started gunicorn at all) straight into the image — every fresh
+# container then inherits a pidfile that looks like a running process,
+# which is exactly the state start_web_report's own stale-pidfile check
+# and this image's HEALTHCHECK (support/runtime/scripts/
+# web_report_healthcheck.sh) both need to NOT see. The runtime VOLUME
+# mount normally shadows this anyway, but collector-docker's directory-
+# level `-v support:/opt/collector/support:ro` mount only applies when
+# ${DEFAULT_ROOT}/support exists on the host running collector-docker —
+# not a guarantee for every way this image gets built or run elsewhere.
+support/web-report/run/*
+!support/web-report/run/.gitkeep
+support/mcp/run/*
+!support/mcp/run/.gitkeep
