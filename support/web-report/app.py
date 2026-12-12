@@ -96,6 +96,16 @@ SEVERITY_KEYS = ("critical", "high", "medium", "low", "info")
 def fmt_dt(value: str | None) -> str:
     if not value:
         return "—"
+    # recon_runs.run_date is date-only (YYYY-MM-DD, no time component —
+    # see functions/diff.sh's own column comment). Templates run it
+    # through this same filter as started_at/finished_at/ingested_at, but
+    # it isn't an instant: parsing it as UTC midnight and converting to
+    # local time (like the real timestamps below need) shifts it to the
+    # PREVIOUS calendar day in any negative-UTC-offset timezone (e.g.
+    # -03:00 turns every run_date into "<day-1> 21:00") — confirmed live.
+    # It's already the right calendar date; it needs no tz conversion.
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return value
     # SQLite stores ISO 8601 strings; render them in the operator's local
     # timezone for readability.
     try:
