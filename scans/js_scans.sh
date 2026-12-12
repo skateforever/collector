@@ -589,13 +589,14 @@ _jwt_b64url_decode(){
 #   1. Decode header+payload (pure bash+base64, no JWT library) to read alg.
 #   2. alg=RS256/ES256: look for the same host's own JWKS (the public key
 #      an attacker would reuse as an HS256 secret in an algorithm-confusion
-#      attack) at a small set of common well-known paths. Finding a JWKS at
-#      all is itself the finding here — actually forging a working HS256
-#      signature from it needs a JSON Web Key -> PEM conversion this
-#      function doesn't implement (real crypto-library territory, not a
-#      proportionate addition to a bash scanner); this is documented below,
-#      not silently skipped, so the gap is explicit rather than a quiet
-#      false negative.
+#      attack) at a small set of common well-known paths. If found, hands
+#      the JWKS URL + header/payload to jwt_forge_confusion.py (real
+#      crypto-library territory, not proportionate in bash), which does the
+#      JWK->PEM conversion and forges a working HS256-signed token with it
+#      — the forged token lands in webapp_jwt_forged_tokens.txt, ready for
+#      manual confirmation against whatever endpoint actually consumes this
+#      JWT (jwt_analyze() only knows the JWT and the JWKS host, not the
+#      consuming endpoint, so it stops at producing the artifact).
 #   3. alg=HS256: crack against collector_jwt_wordlist (short, curated —
 #      hundreds of known-weak defaults, not millions of candidates),
 #      computing HMAC-SHA256 per candidate via openssl and stopping at the
@@ -643,13 +644,21 @@ jwt_analyze(){
             done
             if [[ -n "${found_jwks}" ]]; then
                 # Found the public key material an algorithm-confusion attack
-                # would reuse as an HS256 secret — flagging this as the
-                # vulnerability signal. Actually forging+verifying the HS256
-                # re-signature needs JWK->PEM conversion (modulus/exponent to
-                # a usable RSA/EC public key), which is real crypto-library
-                # work, not a proportionate bash addition here — recorded as
-                # a documented gap, not a silent skip.
-                vulneravel="algorithm-confusion-candidate (JWKS exposed at ${found_jwks}, re-sign/verify not automated)"
+                # would reuse as an HS256 secret. jwt_forge_confusion.py does
+                # the actual JWK->PEM conversion + HS256 forge (real
+                # crypto-library work, not proportionate in bash) — this only
+                # sends it the pieces it needs and reads back the forged
+                # token, nothing is sent to the target itself.
+                local forged_token
+                forged_token="$(python3 "${collector_jwt_forge_script}" \
+                    --jwks-url "${found_jwks}" --header-b64 "${header_b64}" --payload-b64 "${payload_b64}" \
+                    2>>"${log_execution_file}")"
+                if [[ -n "${forged_token}" ]]; then
+                    vulneravel="algorithm-confusion-confirmed (forged HS256 token, see webapp_jwt_forged_tokens.txt)"
+                    printf '%s\t%s\n' "${truncated}" "${forged_token}" >> "${report_dir}/webapp_jwt_forged_tokens.txt"
+                else
+                    vulneravel="algorithm-confusion-candidate (JWKS exposed at ${found_jwks}, forge failed — see log)"
+                fi
             fi
             ;;
         HS256)
