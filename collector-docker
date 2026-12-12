@@ -737,12 +737,10 @@ _collector_dl_run() {
         dl_inspect_fails=("${still_inspect_fails[@]}")
     done
 
-    trap - INT TERM
-
     # Final summary — printed once the queue AND the running-containers
     # list are both empty (or the run was interrupted): end timestamp and
     # total duration, computed BEFORE the final _dl_render() call below so
-    # that render can show "Fim:"/"Duração total:" (mode "final") in the
+    # that render can show "Finished:"/"Total duration:" (mode "final") in the
     # exact spot "Domain list: ..." occupies during polling, instead of a
     # separate, duplicated block printed after it.
     local dl_end_epoch dl_end_fmt dl_duration_secs dl_duration_fmt
@@ -770,8 +768,8 @@ _collector_dl_run() {
     local dl_failed_file="${dl_file}.failed.txt"
     if [[ "${#dl_failed_domains[@]}" -gt 0 ]]; then
         printf '%s\n' "${dl_failed_domains[@]}" > "${dl_failed_file}"
-        echo "Lista de falhas salva em: ${dl_failed_file}"
-        echo "  reexecutar só essas: ./collector-docker -dl \"${dl_failed_file}\" ..."
+        echo "Failed-domains list saved to: ${dl_failed_file}"
+        echo "  re-run just these: ./collector-docker -dl \"${dl_failed_file}\" ..."
     else
         # No failures this run — remove a stale file from a previous run
         # so it doesn't look like there's still something to retry.
@@ -780,15 +778,29 @@ _collector_dl_run() {
     echo ""
 
     if [[ "${dl_interrupted}" == "yes" ]]; then
-        echo "collector-docker: interrompido — alvos ainda em execução continuam rodando em background."
-        echo "  acompanhar: docker ps --filter 'name=collector-dl-'"
-        echo "  pressione Ctrl-C novamente para parar e remover agora os containers ainda em execução."
+        echo "collector-docker: interrupted — targets still running continue in the background."
+        echo "  follow them: docker ps --filter 'name=collector-dl-'"
+        echo "  press Ctrl-C again within the next 5s to stop and remove the containers still running now."
+        # The trap (_dl_on_interrupt, still active at this point) is what
+        # actually does the kill-and-exit if a 2nd signal arrives — this
+        # sleep only exists to keep that window open long enough for a
+        # human to react to the message above. Before this, `trap - INT
+        # TERM` ran unconditionally right after the loop exited, clearing
+        # the handler within a fraction of a second of the 1st Ctrl-C —
+        # so by the time an operator actually pressed it a 2nd time, there
+        # was nothing left to catch it. Confirmed live: the containers
+        # kept running untouched. `sleep` itself returns immediately on
+        # signal receipt, so this adds no delay when no 2nd signal comes.
+        sleep 5
+        trap - INT TERM
         return 130
     fi
+
+    trap - INT TERM
     echo "Domain list finished: ${dl_ok} succeeded, ${dl_fail} failed (of ${dl_total})."
-    echo "Domínios que falharam:"
+    echo "Domains that failed:"
     if [[ "${#dl_failed_domains[@]}" -eq 0 ]]; then
-        echo "  (nenhum)"
+        echo "  (none)"
     else
         local fd_i
         for ((fd_i = 0; fd_i < ${#dl_failed_domains[@]}; fd_i++)); do
