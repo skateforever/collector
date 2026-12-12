@@ -394,12 +394,17 @@ scan_js_secrets(){
     local curated_out="${2:-${report_dir}/webapp_js_secrets.txt}"
     local imported_out="${report_dir}/webapp_js_secrets_imported.txt"
     local pii_out="${report_dir}/webapp_pii.txt"
-    local f out_file label regex hits line
+    local f out_file label regex hits line ext
     local total=0 total_curated=0 total_imported=0 total_pii=0
     local channel="${notify_high_channel:-${notify_recon_channel}}"
     local any_pattern_file=0
+    local -a secrets_scan_include_args=()
 
     [[ ! -d "${scan_dir}" ]] && return 0
+
+    for ext in "${collector_secrets_scan_extensions[@]}"; do
+        secrets_scan_include_args+=(--include="${ext}")
+    done
 
     for f in "${curated_out}" "${imported_out}" "${pii_out}"; do
         : > "${f}"
@@ -426,8 +431,12 @@ scan_js_secrets(){
             [[ -z "${label}" || "${label}" =~ ^[[:space:]]*# || -z "${regex}" ]] && continue
             # --exclude *.beautify.js: that copy is deobfuscate_js_files' input,
             # not its output — scanning it too would double-count every hit
-            # that survived (or never needed) deobfuscation.
-            hits="$(grep -rEHnIoi --include='*.js' --exclude='*.beautify.js' "${regex}" "${scan_dir}" 2>/dev/null)"
+            # that survived (or never needed) deobfuscation. File types come
+            # from collector_secrets_scan_extensions (conf.d/functions.conf),
+            # not a hardcoded *.js — this function is also reused as-is
+            # against a full git clone (github_repos_scan_and_wordlist()),
+            # where a secret commonly sits outside a .js file.
+            hits="$(grep -rEHnIoi "${secrets_scan_include_args[@]}" --exclude='*.beautify.js' "${regex}" "${scan_dir}" 2>/dev/null)"
             [[ -z "${hits}" ]] && continue
             while IFS= read -r line; do
                 printf '%s:%s\n' "${label}" "${line}" >> "${out_file}"
@@ -509,14 +518,19 @@ scan_js_params(){
     local scan_dir="${1:-${webapp_js_dir}}"
     local out_file="${2:-${report_dir}/webapp_js_params.txt}"
     local patterns_file="${collector_params_patterns}"
-    local label regex hits line total
+    local label regex hits line total ext
     local channel="${notify_recon_channel}"
+    local -a secrets_scan_include_args=()
 
     [[ ! -d "${scan_dir}" ]] && return 0
     if [[ ! -s "${patterns_file}" ]]; then
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} JS sinks: pattern file missing → ${patterns_file}"
         return 1
     fi
+
+    for ext in "${collector_secrets_scan_extensions[@]}"; do
+        secrets_scan_include_args+=(--include="${ext}")
+    done
 
     : > "${out_file}"
     {
@@ -532,8 +546,9 @@ scan_js_params(){
     total=0
     while IFS='|' read -r label regex; do
         [[ -z "${label}" || "${label}" =~ ^[[:space:]]*# || -z "${regex}" ]] && continue
-        # --exclude *.beautify.js: see scan_js_secrets for why.
-        hits="$(grep -rEHnIoi --include='*.js' --exclude='*.beautify.js' "${regex}" "${scan_dir}" 2>/dev/null)"
+        # --exclude *.beautify.js: see scan_js_secrets for why. File types:
+        # see scan_js_secrets for why this isn't hardcoded to *.js either.
+        hits="$(grep -rEHnIoi "${secrets_scan_include_args[@]}" --exclude='*.beautify.js' "${regex}" "${scan_dir}" 2>/dev/null)"
         [[ -z "${hits}" ]] && continue
         while IFS= read -r line; do
             printf '%s:%s\n' "${label}" "${line}" >> "${out_file}"
