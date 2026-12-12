@@ -378,17 +378,6 @@ WEB_REPORT_RUN_DIR="${WEB_REPORT_RUN_DIR:-${DEFAULT_ROOT}/support/web-report/run
 MCP_RUN_DIR="${MCP_RUN_DIR:-${DEFAULT_ROOT}/support/mcp/run}"
 CONF_D_DIR="${CONF_D_DIR:-${DEFAULT_ROOT}/conf.d}"
 
-# Without this, every timestamp collector logs/prints (log_execution_file
-# lines, the history CSV, the dashboard) is in the container's default
-# clock — UTC, unless the image sets otherwise — instead of the host's
-# actual local time. /etc/localtime's symlink target encodes the zone name
-# after "zoneinfo/" on both Linux (/usr/share/zoneinfo/<zone>) and macOS
-# (/var/db/timezone/zoneinfo/<zone>), so this works on either without
-# hardcoding a path style. Silently falls back to the container's own
-# default (UTC) if detection fails or the image lacks tzdata — same as
-# before this existed, not a new failure mode.
-TZ="${TZ:-$(readlink /etc/localtime 2>/dev/null | sed -n 's#.*/zoneinfo/##p')}"
-
 # Determine alert provider type
 # Priority: env var > conf.d/functions.conf > default
 get_alert_provider_type() {
@@ -421,6 +410,23 @@ _read_operation_conf_var() {
     [[ -f "${operation_conf}" ]] || return 0
     grep -E "^${name}=" "${operation_conf}" | tail -1 | sed -E "s/^${name}=\"?([^\"]*)\"?\$/\1/"
 }
+
+# Without this, every timestamp collector logs/prints (log_execution_file
+# lines, the history CSV, the dashboard) is in the container's default
+# clock — UTC, unless the image sets otherwise — instead of the
+# operator's actual local time. Priority: TZ environment variable (set
+# at invocation) > conf.d/operation.conf's collector_container_tz (pins
+# a timezone regardless of which machine runs collector-docker — e.g. a
+# VPS in a different timezone than the operator) > auto-detected from
+# the host's own /etc/localtime. /etc/localtime's symlink target encodes
+# the zone name after "zoneinfo/" on both Linux
+# (/usr/share/zoneinfo/<zone>) and macOS (/var/db/timezone/zoneinfo/<zone>),
+# so the auto-detect fallback works on either without hardcoding a path
+# style. Silently falls back to the container's own default (UTC) if
+# every source above is empty/detection fails or the image lacks tzdata
+# — same as before this existed, not a new failure mode.
+TZ="${TZ:-$(_read_operation_conf_var collector_container_tz)}"
+TZ="${TZ:-$(readlink /etc/localtime 2>/dev/null | sed -n 's#.*/zoneinfo/##p')}"
 
 # -dl|--domain-list (docs/TODO.md item 3) — real parallel Docker
 # containers per domain, one `docker run -d --name collector-dl-<domain>`
