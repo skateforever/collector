@@ -522,8 +522,8 @@ _collector_dl_run() {
     # `docker inspect` reads, never a confirmed exit code) rather than a
     # real non-zero exit code, so the final listing doesn't conflate the
     # two. Left empty for ordinary exit-code failures. Kept out of
-    # dl_failed_domains itself (and so out of the .failed.txt retry
-    # file) so that file stays pure domain names, one per line.
+    # dl_failed_domains itself (and so out of the .failed retry file) so
+    # that file stays pure domain names, one per line.
     local -a dl_failed_reasons=()
     local dl_ok=0 dl_fail=0 dl_interrupted=no dl_interrupt_count=0
 
@@ -554,7 +554,7 @@ _collector_dl_run() {
     # scope bug --shutdown's own collector-dl-* sweep elsewhere in this
     # file already has (and which cost the operator 11 real domains
     # earlier today). Then exit immediately without waiting for anything
-    # else — no final render, no .failed.txt, no remaining queue/running
+    # else — no final render, no .failed file, no remaining queue/running
     # bookkeeping: the operator asked to kill it now.
     _dl_on_interrupt() {
         ((dl_interrupt_count += 1))
@@ -612,9 +612,33 @@ _collector_dl_run() {
         dl_running_domains+=("${domain}")
     }
 
+    # _dl_mark_failed_output — renames the output directory a failed
+    # domain's container wrote to (outputs/<domain>/recon_YYYYMMDD/ →
+    # .../recon_YYYYMMDD.failed/) instead of leaving it indistinguishable
+    # from a successful run's, or deleting it outright: a failed run's
+    # partial tmp/log files are exactly what's needed to diagnose WHY it
+    # failed (this rename exists because that's precisely how an earlier
+    # hang — an infinite loop in joining_subdomains() — got root-caused
+    # live, from a "failed" run's own leftover tmp files). Picks the most
+    # recently modified recon_* directory for that domain, since that's
+    # the one the just-failed container was writing to; a domain with no
+    # recon_* dir yet (failed before create_directory_structure ran) is a
+    # silent no-op, and a dir already suffixed .failed (e.g. re-running a
+    # .failed list against a target that fails again) is left alone
+    # rather than double-suffixed.
+    _dl_mark_failed_output(){
+        local domain="$1"
+        local domain_dir="${OUTPUTS_DIR}/${domain}"
+        [[ -d "${domain_dir}" ]] || return 0
+        local latest
+        latest="$(ls -1dt "${domain_dir}"/recon_* 2>/dev/null | head -1)"
+        [[ -n "${latest}" && "${latest}" != *.failed ]] || return 0
+        mv "${latest}" "${latest}.failed" 2>/dev/null
+    }
+
     _dl_render() {
         # mode "final" (passed once, after the polling loop exits) swaps the
-        # "Domain list: ... — HH:MM:SS" line for "Finished:"/"Total duration:" in
+        # "Domain list: ... — DD/MM/YYYY HH:MM:SS" line for "Finished:"/"Total duration:" in
         # the exact same spot — everything else in this function is shared
         # between every live refresh and that one final render.
         local mode="${1:-live}"
@@ -626,7 +650,7 @@ _collector_dl_run() {
             echo "Finished: ${dl_end_fmt}"
             echo "Total duration: ${dl_duration_fmt}"
         else
-            echo "Domain list: ${dl_file} — $(date +'%H:%M:%S')"
+            echo "Domain list: ${dl_file} — $(date +'%d/%m/%Y %H:%M:%S')"
         fi
         echo ""
         echo "Running (${#dl_running_names[@]}/${max_parallel}):"
@@ -708,6 +732,7 @@ _collector_dl_run() {
                 ((dl_fail += 1))
                 dl_failed_domains+=("${dl_running_domains[${i}]}")
                 dl_failed_reasons+=("failed: could not verify the container's status")
+                _dl_mark_failed_output "${dl_running_domains[${i}]}"
                 docker rm "${cname}" >/dev/null 2>&1
                 continue
             fi
@@ -729,6 +754,7 @@ _collector_dl_run() {
                 ((dl_fail += 1))
                 dl_failed_domains+=("${dl_running_domains[${i}]}")
                 dl_failed_reasons+=("")
+                _dl_mark_failed_output "${dl_running_domains[${i}]}"
             fi
             docker rm "${cname}" >/dev/null 2>&1
         done
@@ -758,14 +784,14 @@ _collector_dl_run() {
     _dl_render final
     echo ""
 
-    # Persist failed domains to a sibling file (<dl_file>.failed.txt) so
+    # Persist failed domains to a sibling file (<dl_file-without-ext>.failed) so
     # the operator can re-run just those with a fresh -dl invocation
     # instead of re-typing them by hand from the printed list below.
     # Written here, before the interrupted/normal branches that follow,
     # so it covers both outcomes — a domain whose container already
     # exited non-zero before an interrupt is just as real a failure as
     # one from a run that finished normally.
-    local dl_failed_file="${dl_file}.failed.txt"
+    local dl_failed_file="${dl_file%.*}.failed"
     if [[ "${#dl_failed_domains[@]}" -gt 0 ]]; then
         printf '%s\n' "${dl_failed_domains[@]}" > "${dl_failed_file}"
         echo "Failed-domains list saved to: ${dl_failed_file}"
