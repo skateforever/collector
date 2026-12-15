@@ -6,6 +6,9 @@
 # this stage and never reach the final image — only the already
 # compiled binaries cross over, via COPY --from=builder in stage 2.
 FROM archlinux:latest AS builder
+# BuildKit-provided target arch (amd64/arm64): selects matching Go, aquatone
+# and cloudflared binaries so the image is native on the host's architecture.
+ARG TARGETARCH
 
 ENV GOROOT=/usr/local/go \
     GOPATH=/go \
@@ -21,43 +24,43 @@ RUN pacman -Syu --noconfirm && pacman -S --noconfirm \
     && pacman -Scc --noconfirm
 
 # 2. Go installation
-RUN wget -q https://go.dev/dl/go1.26.2.linux-amd64.tar.gz -O /tmp/go.tar.gz && \
+RUN wget -q https://go.dev/dl/go1.26.2.linux-${TARGETARCH}.tar.gz -O /tmp/go.tar.gz && \
     tar -C /usr/local -xzf /tmp/go.tar.gz && \
     rm /tmp/go.tar.gz && \
     mkdir -p /go
 
 # 3. Go tools
-RUN go install github.com/projectdiscovery/tlsx/cmd/tlsx@latest && \
-    go install github.com/projectdiscovery/notify/cmd/notify@latest && \
-    go install github.com/projectdiscovery/urlfinder/cmd/urlfinder@latest && \
-    go install github.com/tomnomnom/waybackurls@latest && \
-    go install github.com/lc/gau/v2/cmd/gau@latest && \
-    go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest && \
-    go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest && \
-    go install github.com/projectdiscovery/httpx/cmd/httpx@latest && \
-    go install github.com/OJ/gobuster/v3@latest && \
-    go install github.com/ffuf/ffuf/v2@latest && \
-    go install github.com/hahwul/dalfox/v2@latest && \
-    CGO_ENABLED=1 go install github.com/projectdiscovery/katana/cmd/katana@latest && \
+RUN go install -trimpath -ldflags "-s -w" github.com/projectdiscovery/tlsx/cmd/tlsx@latest && \
+    go install -trimpath -ldflags "-s -w" github.com/projectdiscovery/notify/cmd/notify@latest && \
+    go install -trimpath -ldflags "-s -w" github.com/projectdiscovery/urlfinder/cmd/urlfinder@latest && \
+    go install -trimpath -ldflags "-s -w" github.com/tomnomnom/waybackurls@latest && \
+    go install -trimpath -ldflags "-s -w" github.com/lc/gau/v2/cmd/gau@latest && \
+    go install -trimpath -ldflags "-s -w" github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest && \
+    go install -trimpath -ldflags "-s -w" github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest && \
+    go install -trimpath -ldflags "-s -w" github.com/projectdiscovery/httpx/cmd/httpx@latest && \
+    go install -trimpath -ldflags "-s -w" github.com/OJ/gobuster/v3@latest && \
+    go install -trimpath -ldflags "-s -w" github.com/ffuf/ffuf/v2@latest && \
+    go install -trimpath -ldflags "-s -w" github.com/hahwul/dalfox/v2@latest && \
+    CGO_ENABLED=1 go install -trimpath -ldflags "-s -w" github.com/projectdiscovery/katana/cmd/katana@latest && \
     # Pinned to the v5.1.1 release tag instead of @main — main is an active
     # development branch (confirmed identical to v5.1.1 today, but it's a
     # floating target with no reproducibility guarantee). See sources/amass.sh
     # for why amass now needs a 2-command enum+subs flow.
-    CGO_ENABLED=0 go install github.com/owasp-amass/amass/v5/cmd/amass@v5.1.1 && \
-    go install github.com/evilsocket/dnssearch@master && \
+    CGO_ENABLED=0 go install -trimpath -ldflags "-s -w" github.com/owasp-amass/amass/v5/cmd/amass@v5.1.1 && \
+    go install -trimpath -ldflags "-s -w" github.com/evilsocket/dnssearch@master && \
     # getJS's go.mod is already .../getJS/v2 — installing without the /v2
     # suffix silently resolves @latest to the old v1.0.0 (different deps,
     # years out of date) instead of erroring, since the path is still a
     # technically-valid (if outdated) module.
-    go install github.com/003random/getJS/v2@latest && \
-    go install github.com/PentestPad/subzy@latest && \
+    go install -trimpath -ldflags "-s -w" github.com/003random/getJS/v2@latest && \
+    go install -trimpath -ldflags "-s -w" github.com/PentestPad/subzy@latest && \
     # subjack's go.mod is "github.com/haccer/subjack" (no /v2, /v3 suffix)
     # even though the repo has tags v2.x/v3.x — Go's major-version-suffix
     # rule makes those tags unresolvable ("invalid version: module contains
     # a go.mod file, so module path must match major version"), which is
     # what breaks the build if subjack is pinned to a release tag. Pinned
     # here to the commit behind the v3.0.0 tag instead, which builds fine.
-    go install github.com/haccer/subjack@b53899ce6230767beb1c4a9f879c6ebba23a98fa
+    go install -trimpath -ldflags "-s -w" github.com/haccer/subjack@b53899ce6230767beb1c4a9f879c6ebba23a98fa
 
 # Note: subjack no longer ships fingerprints.json at the repo root, nor a
 # runtime "-c <path>" flag to load a custom one — since the subjack/subjack
@@ -68,14 +71,14 @@ RUN go install github.com/projectdiscovery/tlsx/cmd/tlsx@latest && \
 # 4. Aquatone, MassDNS and Cloudflared (ready-made binaries, no runtime
 # deps beyond libc — confirmed via ldd: every Go binary above, and these
 # three, are static or only link libc.so.6/linux-vdso.so.1).
-RUN wget -q https://github.com/michenriksen/aquatone/releases/download/v1.7.0/aquatone_linux_amd64_1.7.0.zip -O /tmp/aquatone.zip && \
+RUN wget -q https://github.com/michenriksen/aquatone/releases/download/v1.7.0/aquatone_linux_${TARGETARCH}_1.7.0.zip -O /tmp/aquatone.zip && \
     unzip /tmp/aquatone.zip -d /usr/local/bin && \
     rm /tmp/aquatone.zip
 
 RUN git clone --depth 1 https://github.com/blechschmidt/massdns.git /tmp/massdns && \
     cd /tmp/massdns && make && mv bin/massdns /usr/local/bin/ && rm -rf /tmp/massdns
 
-RUN wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O /usr/local/bin/cloudflared && \
+RUN wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${TARGETARCH} -O /usr/local/bin/cloudflared && \
     chmod +x /usr/local/bin/cloudflared
 
 RUN wget -q https://raw.githubusercontent.com/christophetd/censys-subdomain-finder/master/censys-subdomain-finder.py -O /usr/local/bin/censys-subdomain-finder.py && \
@@ -109,11 +112,7 @@ RUN pacman -Syu --noconfirm && pacman -S --noconfirm \
     sqlmap \
     && pacman -Scc --noconfirm
 
-# 2. Binaries compiled in the builder stage (Go tools, aquatone, massdns,
-# cloudflared, censys-subdomain-finder.py)
-COPY --from=builder /usr/local/bin/ /usr/local/bin/
-
-# 3. Python tools
+# 2. Python tools
 # setuptools pinned below 81: the shodan CLI (shodan/__main__.py) still does
 # `import pkg_resources`, which setuptools stopped bundling as of 81 —
 # `pip install --upgrade setuptools` pulls whatever's latest and breaks the
@@ -146,12 +145,10 @@ RUN sublist3r_path="$(python -c 'import sublist3r; print(sublist3r.__file__)')" 
     sed -i "s/token = csrf_regex\.findall(resp)\[0\]/token = (csrf_regex.findall(resp) or [''])[0]/" \
         "${sublist3r_path}"
 
-# dirsearch pulls in the Python httpx/httpx-ntlm packages (step above),
-# which install their own console-script stub at /usr/local/bin/httpx,
-# overwriting the real ProjectDiscovery Go binary brought in by step 2.
-# Re-copy it from the builder stage (already compiled there — no Go
-# toolchain in this stage) so it's the final writer to that path.
-COPY --from=builder /usr/local/bin/httpx /usr/local/bin/httpx
+# 3. Binaries compiled in the builder stage (Go tools, aquatone, massdns,
+# cloudflared, censys-subdomain-finder.py) — copied AFTER pip so the Go
+# httpx wins over pip's httpx console-script stub with no extra layer.
+COPY --from=builder /usr/local/bin/ /usr/local/bin/
 
 # 4. Final configuration
 COPY . .
