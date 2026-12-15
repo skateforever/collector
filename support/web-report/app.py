@@ -633,7 +633,13 @@ def index():
 
     feedback = {
         key: request.args.get(key, "")
-        for key in ("deleted", "removed_dirs", "not_found", "invalid", "errors", "error")
+        for key in (
+            "deleted", "deleted_count",
+            "removed_dirs", "removed_dirs_count",
+            "not_found", "not_found_count",
+            "invalid", "invalid_count",
+            "errors", "error",
+        )
     }
     return render_template(
         "index.html",
@@ -646,13 +652,26 @@ def index():
     )
 
 
+def _short_list(items: list[str], limit: int = 8) -> str:
+    """Keep redirect URLs below the server's request-line limit."""
+    shown = ", ".join(items[:limit])
+    extra = len(items) - limit
+    return f"{shown} … (+{extra} more)" if extra > 0 else shown
+
+
 @app.route("/targets/delete", methods=["POST"])
 def delete_targets_route():
     domains = request.form.getlist("domain")
     if not domains:
         return redirect(url_for("index", error="No domains selected."))
     result = delete_domains(domains)
-    params = {key: ", ".join(values) for key, values in result.items() if values}
+    params = {}
+    for key in ("deleted", "removed_dirs", "not_found", "invalid"):
+        if result[key]:
+            params[key] = _short_list(result[key])
+            params[f"{key}_count"] = str(len(result[key]))
+    if result["errors"]:
+        params["errors"] = " | ".join(result["errors"])[:900]
     return redirect(url_for("index", **params))
 
 

@@ -22,13 +22,13 @@
 </section>
 {% else %}
 
-{% if feedback and (feedback.deleted or feedback.removed_dirs or feedback.not_found or feedback.invalid or feedback.errors or feedback.error) %}
+{% if feedback and (feedback.deleted_count or feedback.removed_dirs_count or feedback.not_found_count or feedback.invalid_count or feedback.errors or feedback.error) %}
 <section class="bg-white dark:bg-slate-900 rounded-lg shadow p-4 mb-6 text-sm space-y-1">
   {% if feedback.error %}<p class="text-red-700 dark:text-red-400">{{ feedback.error }}</p>{% endif %}
-  {% if feedback.deleted %}<p class="text-emerald-700 dark:text-emerald-400"><strong>Deleted from database:</strong> {{ feedback.deleted }}</p>{% endif %}
-  {% if feedback.removed_dirs %}<p class="text-emerald-700 dark:text-emerald-400"><strong>Removed output directories:</strong> {{ feedback.removed_dirs }}</p>{% endif %}
-  {% if feedback.not_found %}<p class="text-amber-700 dark:text-amber-400"><strong>Not found in database:</strong> {{ feedback.not_found }}</p>{% endif %}
-  {% if feedback.invalid %}<p class="text-red-700 dark:text-red-400"><strong>Invalid domains:</strong> {{ feedback.invalid }}</p>{% endif %}
+  {% if feedback.deleted_count %}<p class="text-emerald-700 dark:text-emerald-400"><strong>Deleted from database ({{ feedback.deleted_count }}):</strong> {{ feedback.deleted }}</p>{% endif %}
+  {% if feedback.removed_dirs_count %}<p class="text-emerald-700 dark:text-emerald-400"><strong>Removed output directories ({{ feedback.removed_dirs_count }}):</strong> {{ feedback.removed_dirs }}</p>{% endif %}
+  {% if feedback.not_found_count %}<p class="text-amber-700 dark:text-amber-400"><strong>Not found in database ({{ feedback.not_found_count }}):</strong> {{ feedback.not_found }}</p>{% endif %}
+  {% if feedback.invalid_count %}<p class="text-red-700 dark:text-red-400"><strong>Invalid domains ({{ feedback.invalid_count }}):</strong> {{ feedback.invalid }}</p>{% endif %}
   {% if feedback.errors %}<p class="text-red-700 dark:text-red-400"><strong>Errors:</strong> {{ feedback.errors }}</p>{% endif %}
 </section>
 {% endif %}
