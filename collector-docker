@@ -1107,8 +1107,6 @@ if [[ "${want_shutdown}" == "yes" ]]; then
     esac
     unset _sd_scopes
 
-    echo "collector-docker: --shutdown scope=${shutdown_scope}"
-
     # report/mcp — surgical, single-service: docker-exec the internal-
     # only -rd|--report-down / -md|--mcp-down flags (reintroduced inside
     # `collector` purely for this call site — see that script's own
@@ -1194,8 +1192,6 @@ if [[ "${want_shutdown}" == "yes" ]]; then
         ;;
     esac
 
-    echo ""
-    echo "collector-docker: heads up — containers launched BEFORE this change don't carry the '${COLLECTOR_SCOPE_LABEL_KEY}' label and are NOT (and won't be) affected by any label-based scope (recon/url/domain-list, and 'all''s label half). Only the named container '${COLLECTOR_CONTAINER_NAME}' (used by the report/mcp scopes and 'all''s fixed half) keeps being located by name, as always."
     exit 0
 fi
 
