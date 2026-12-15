@@ -599,11 +599,17 @@ joining_subdomains(){
                 # echo "Done!"
             fi
         else
-            # echo "Fail!"
-            echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Make sure all necessary files exist to get all the found domains. Stopping the script."
-            echo -e "Make sure all necessary files exist to get all the found domains. Stopping the script." | notify "${notify_options[@]}" -id "${notify_recon_channel}" > /dev/null 2>&1
-            message "${domain}" failed
-            exit 1
+            # No subdomain found by any OSINT source is NOT a failed run —
+            # the domain itself (apex) is still a valid target. Fall back to
+            # the root domain and let the rest of the pipeline continue.
+            echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} No subdomains found for ${domain} — continuing with the root domain."
+        fi
+
+        # Also covers the case where domains_found.tmp had lines but all were
+        # filtered out (invalid chars, exclusions, duplicates) leaving
+        # domains_found.txt empty.
+        if [ ! -s "${report_dir}/domains_found.txt" ]; then
+            printf '%s\n' "${domain}" > "${report_dir}/domains_found.txt"
         fi
 
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Looking for Zone Transfer... "
