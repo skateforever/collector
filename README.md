@@ -190,6 +190,7 @@ The hook calls `collector-docker --image build-only` internally.
 |------|-------------|
 | `-ed \| --exclude-domain <d1,d2>` | Comma-separated subdomains to exclude from results. Used with `-d`. |
 | `-el \| --exclude-domain-list <file>` | File of subdomains to exclude. Used with `-d` or `-dl`. |
+| `-dd \| --delete-domains <d1,d2>` | Deletes one or more domains from `collector-results` (`targets`, `recon_runs`, `findings`, `assets`, `search_index`) and removes `outputs/<domain>/` completely. Comma-separated domains; may be repeated. Must be used alone. |
 
 ### Dashboard control
 
@@ -411,11 +412,13 @@ sqlite3 /opt/collector/support/database/collector-results \
 
 ## Web UI
 
-Flask + HTMX read-only dashboard at `http://0.0.0.0:8001` by default — **on-demand only**, via `-ru|--report-up` (see [Dashboard control](#dashboard-control) for the full flag reference). It never starts automatically: a plain recon doesn't publish the port or touch the dashboard at all. Add `--report-up` to any recon invocation to bring it up afterward, in the same container — `collector-docker` figures out the port mapping for you (derived from `conf.d/operation.conf`, see below):
+Flask + HTMX dashboard at `http://0.0.0.0:8001` by default — **on-demand only**, via `-ru|--report-up` (see [Dashboard control](#dashboard-control) for the full flag reference). It never starts automatically: a plain recon doesn't publish the port or touch the dashboard at all. Add `--report-up` to any recon invocation to bring it up afterward, in the same container — `collector-docker` figures out the port mapping for you (derived from `conf.d/operation.conf`, see below):
 
 ```bash
 collector-docker -d example.com --recon --webapp-discovery --webapp-short-detection --report-up
 ```
+
+The Dashboard `Targets — latest run` table lets you select one or more domains and delete them after confirmation; deletion removes every DB row for the domain and its complete `outputs/<domain>/` directory (the same action as `-dd|--delete-domains` on the CLI).
 
 Reopening the dashboard from an earlier scan (no new recon):
 

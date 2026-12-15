@@ -14,7 +14,7 @@
 # collector-docker sources this file and reads these arrays directly; flat
 # indexed arrays only (host may be bash 3.2: no associative arrays/mapfile).
 collector_options=()
-collector_options+=(-d --domain -dl --domain-list -dr --dry-run -ed --exclude-domains -el --exclude-domain-list -h --help)
+collector_options+=(-d --domain -dd --delete-domains -dl --domain-list -dr --dry-run -ed --exclude-domains -el --exclude-domain-list -h --help)
 collector_options+=(-l --limit-urls -md --mcp-down -mu --mcp-up -p --proxy -r --recon -rd --report-down -ru --report-up)
 collector_options+=(-s --subdomain-brute -sd --shutdown -u --url -vc --vhost-check -vp --vhost-probe -vpw --vhost-probe-wordlist)
 collector_options+=(-w --watch -wc --webapp-crawler -wcp --webapp-common-ports -wd --webapp-discovery -we --webapp-enum)
@@ -32,7 +32,7 @@ collector_option_in(){
 
 collector_option_takes_value() {
     case "$1" in
-        -d|--domain|-dl|--domain-list|-ed|--exclude-domains|-el|--exclude-domain-list|-l|--limit-urls|-p|--proxy|-s|--subdomain-brute|-u|--url|-vpw|--vhost-probe-wordlist|-ww|--webapp-wordlists)
+        -d|--domain|-dd|--delete-domains|-dl|--domain-list|-ed|--exclude-domains|-el|--exclude-domain-list|-l|--limit-urls|-p|--proxy|-s|--subdomain-brute|-u|--url|-vpw|--vhost-probe-wordlist|-ww|--webapp-wordlists)
             return 0 ;;
     esac
     return 1
@@ -40,7 +40,7 @@ collector_option_takes_value() {
 
 collector_option_skip_replay() {
     case "$1" in
-        -d|--domain|-dl|--domain-list|-ed|--exclude-domains|-el|--exclude-domain-list|-u|--url|-dr|--dry-run|-md|--mcp-down|-mu|--mcp-up|-rd|--report-down|-ru|--report-up|-sd|--shutdown|-w|--watch)
+        -d|--domain|-dd|--delete-domains|-dl|--domain-list|-ed|--exclude-domains|-el|--exclude-domain-list|-u|--url|-dr|--dry-run|-md|--mcp-down|-mu|--mcp-up|-rd|--report-down|-ru|--report-up|-sd|--shutdown|-w|--watch)
             return 0 ;;
     esac
     return 1
@@ -145,6 +145,25 @@ menu(){
                 domain="$2"
                 domain_check="yes"
                 [[ -n "${domain}" && "${domain_check}" == "yes" ]] && directory_structure="domain"
+                shift 2
+                ;;
+            -dd|--delete-domains)
+                check_argument "$1" "$2"
+                IFS="," read -ra _dd_parts <<< "$2"
+                local _dd
+                for _dd in "${_dd_parts[@]}"; do
+                    _dd="${_dd//[[:space:]]/}"
+                    if [[ -z "${_dd}" ]]; then
+                        echo -e "Empty domain in ${yellow}\"$1\"${reset} value — use comma-separated domains.\n"
+                        usage
+                    fi
+                    if ! validate_domain "${_dd}"; then
+                        usage
+                    fi
+                    delete_domains+=("${_dd}")
+                done
+                delete_domains_check="yes"
+                delete_domains_tokens=$((delete_domains_tokens + 2))
                 shift 2
                 ;;
             -dl|--domain-list)

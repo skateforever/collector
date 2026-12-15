@@ -1,9 +1,11 @@
 """
 collector web-report — Flask + HTMX UI over collector-results.
 
-Read-only by design: the recon flow is the only writer (via db_usage),
-this app just renders. Single-process gunicorn worker is enough for the
-expected audience (operator + a couple of viewers).
+Reads use a read-only SQLite connection; the dashboard's delete action
+(select one or more targets) opens a separate read-write connection to
+remove those domains from the database and deletes their outputs/<domain>
+directories. Single-process gunicorn worker is enough for the expected
+audience (operator + a couple of viewers).
 
 Configuration is taken from environment variables populated by
 start_web_report() in functions/web_report.sh, which itself sources
@@ -22,11 +24,12 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flask import Flask, Response, abort, g, render_template, request
+from flask import Flask, Response, abort, g, redirect, render_template, request, url_for
 
 # Fallbacks are anchored to this file's own location, not the process's
 # CWD — "collector-results" / "." used to resolve relative to wherever
@@ -83,6 +86,96 @@ def query(sql: str, params: tuple = ()) -> list[sqlite3.Row]:
 
 def query_one(sql: str, params: tuple = ()) -> sqlite3.Row | None:
     return get_db().execute(sql, params).fetchone()
+
+
+DOMAIN_RE = re.compile(
+    r"^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$"
+)
+
+
+def delete_domains(domains: list[str]) -> dict[str, list[str]]:
+    """Delete domains from collector-results and remove their output dirs.
+
+    Returns lists of canonical domains deleted/not found/invalid, output
+    directories removed, and errors. The DB transaction commits before any
+    filesystem deletion; if the DB write fails nothing on disk is touched.
+    """
+    result: dict[str, list[str]] = {
+        "deleted": [],
+        "removed_dirs": [],
+        "not_found": [],
+        "invalid": [],
+        "errors": [],
+    }
+    valid: list[str] = []
+    for raw in domains:
+        domain = raw.strip()
+        if not domain or len(domain) > 253 or not DOMAIN_RE.fullmatch(domain):
+            result["invalid"].append(raw.strip() or "(empty)")
+        else:
+            valid.append(domain)
+    if not valid:
+        return result
+
+    try:
+        conn = sqlite3.connect(str(DB_PATH), timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            with conn:
+                for domain in valid:
+                    row = conn.execute(
+                        "SELECT domain FROM targets WHERE domain = ? COLLATE NOCASE",
+                        (domain,),
+                    ).fetchone()
+                    if row is None:
+                        result["not_found"].append(domain)
+                        continue
+                    canonical = row["domain"]
+                    conn.execute(
+                        "DELETE FROM findings WHERE domain = ? COLLATE NOCASE",
+                        (canonical,),
+                    )
+                    conn.execute(
+                        "DELETE FROM search_index WHERE domain = ?", (canonical,)
+                    )
+                    conn.execute(
+                        "DELETE FROM assets WHERE domain = ? COLLATE NOCASE",
+                        (canonical,),
+                    )
+                    conn.execute(
+                        "DELETE FROM recon_runs WHERE domain = ? COLLATE NOCASE",
+                        (canonical,),
+                    )
+                    cur = conn.execute(
+                        "DELETE FROM targets WHERE domain = ? COLLATE NOCASE",
+                        (canonical,),
+                    )
+                    if cur.rowcount:
+                        result["deleted"].append(canonical)
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        result["deleted"] = []
+        result["errors"].append(f"database: {exc}")
+        return result
+
+    out_root = OUTPUT_DIR.resolve()
+    for domain in result["deleted"]:
+        try:
+            out_dir = (out_root / domain).resolve()
+            out_dir.relative_to(out_root)
+            if out_dir == out_root:
+                raise ValueError("refusing to remove outputs root")
+            if out_dir.exists():
+                if out_dir.is_dir():
+                    shutil.rmtree(out_dir)
+                else:
+                    out_dir.unlink()
+                result["removed_dirs"].append(domain)
+        except (OSError, ValueError) as exc:
+            result["errors"].append(f"{domain}: {exc}")
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -538,6 +631,10 @@ def index():
         "js_secrets": [r["js_secrets"] or 0 for r in trend_rows],
     }
 
+    feedback = {
+        key: request.args.get(key, "")
+        for key in ("deleted", "removed_dirs", "not_found", "invalid", "errors", "error")
+    }
     return render_template(
         "index.html",
         targets_total=targets_total,
@@ -545,7 +642,18 @@ def index():
         totals=totals,
         rows=rows,
         chart=chart,
+        feedback=feedback,
     )
+
+
+@app.route("/targets/delete", methods=["POST"])
+def delete_targets_route():
+    domains = request.form.getlist("domain")
+    if not domains:
+        return redirect(url_for("index", error="No domains selected."))
+    result = delete_domains(domains)
+    params = {key: ", ".join(values) for key, values in result.items() if values}
+    return redirect(url_for("index", **params))
 
 
 @app.route("/targets/<domain>")

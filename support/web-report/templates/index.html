@@ -22,6 +22,17 @@
 </section>
 {% else %}
 
+{% if feedback and (feedback.deleted or feedback.removed_dirs or feedback.not_found or feedback.invalid or feedback.errors or feedback.error) %}
+<section class="bg-white dark:bg-slate-900 rounded-lg shadow p-4 mb-6 text-sm space-y-1">
+  {% if feedback.error %}<p class="text-red-700 dark:text-red-400">{{ feedback.error }}</p>{% endif %}
+  {% if feedback.deleted %}<p class="text-emerald-700 dark:text-emerald-400"><strong>Deleted from database:</strong> {{ feedback.deleted }}</p>{% endif %}
+  {% if feedback.removed_dirs %}<p class="text-emerald-700 dark:text-emerald-400"><strong>Removed output directories:</strong> {{ feedback.removed_dirs }}</p>{% endif %}
+  {% if feedback.not_found %}<p class="text-amber-700 dark:text-amber-400"><strong>Not found in database:</strong> {{ feedback.not_found }}</p>{% endif %}
+  {% if feedback.invalid %}<p class="text-red-700 dark:text-red-400"><strong>Invalid domains:</strong> {{ feedback.invalid }}</p>{% endif %}
+  {% if feedback.errors %}<p class="text-red-700 dark:text-red-400"><strong>Errors:</strong> {{ feedback.errors }}</p>{% endif %}
+</section>
+{% endif %}
+
 <section class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
   <div class="bg-white dark:bg-slate-900 rounded-lg shadow p-4">
     <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Targets</div>
@@ -55,14 +66,19 @@
 </section>
 
 <section class="bg-white dark:bg-slate-900 rounded-lg shadow overflow-hidden">
-  <div class="px-4 py-3 border-b dark:border-slate-700 flex items-center justify-between">
+  <form id="delete-targets-form" method="post" action="/targets/delete">
+  <div class="px-4 py-3 border-b dark:border-slate-700 flex items-center justify-between gap-3">
     <h2 class="font-semibold">Targets — latest run</h2>
-    <span class="text-xs text-slate-500 dark:text-slate-400">sorted by criticality</span>
+    <div class="flex items-center gap-3">
+      <span class="text-xs text-slate-500 dark:text-slate-400">sorted by criticality</span>
+      <button type="submit" class="bg-red-600 hover:bg-red-700 text-white text-xs font-semibold px-3 py-1.5 rounded">Delete selected</button>
+    </div>
   </div>
   <div class="overflow-x-auto">
     <table class="min-w-full text-sm">
       <thead class="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
         <tr>
+          <th scope="col" class="px-3 py-2 text-center"><input type="checkbox" id="select-all-targets" aria-label="Select all targets"></th>
           <th scope="col" class="text-left px-3 py-2">Domain</th>
           <th scope="col" class="text-left px-3 py-2">Last run</th>
           <th scope="col" class="text-right px-3 py-2">Subs alive</th>
@@ -76,6 +92,7 @@
       <tbody>
         {% for r in rows %}
         <tr class="border-t dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50">
+          <td class="px-3 py-2 text-center"><input type="checkbox" name="domain" value="{{ r.domain }}" class="target-checkbox" aria-label="Select {{ r.domain }}"></td>
           <td class="px-3 py-2"><a class="text-emerald-700 dark:text-emerald-400 hover:underline" href="/targets/{{ r.domain }}">{{ r.domain }}</a></td>
           <td class="px-3 py-2 text-slate-600 dark:text-slate-400">{{ r.run_date|fmt_dt }}</td>
           <td class="px-3 py-2 text-right">{{ r.subdomains_alive }}<span class="text-slate-400 dark:text-slate-500 text-xs"> / {{ r.subdomains }}</span></td>
@@ -86,11 +103,12 @@
           <td class="px-3 py-2 text-right">{{ r.findings_medium }}</td>
         </tr>
         {% else %}
-        <tr><td colspan="8" class="px-3 py-6 text-center text-slate-500 dark:text-slate-400">No runs ingested yet.</td></tr>
+        <tr><td colspan="9" class="px-3 py-6 text-center text-slate-500 dark:text-slate-400">No runs ingested yet.</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+  </form>
 </section>
 {% endif %}
 
@@ -139,4 +157,36 @@
   });
 </script>
 {% endif %}
+<script>
+  (function () {
+    var selectAll = document.getElementById('select-all-targets');
+    var boxes = Array.prototype.slice.call(document.querySelectorAll('.target-checkbox'));
+    var form = document.getElementById('delete-targets-form');
+    if (selectAll) {
+      selectAll.addEventListener('change', function () {
+        boxes.forEach(function (box) { box.checked = selectAll.checked; });
+      });
+    }
+    if (boxes.length) {
+      boxes.forEach(function (box) {
+        box.addEventListener('change', function () {
+          if (selectAll) selectAll.checked = boxes.every(function (b) { return b.checked; });
+        });
+      });
+    }
+    if (form) {
+      form.addEventListener('submit', function (event) {
+        var selected = boxes.filter(function (box) { return box.checked; }).map(function (box) { return box.value; });
+        if (!selected.length) {
+          event.preventDefault();
+          alert('Select at least one domain.');
+          return;
+        }
+        if (!confirm('Delete ' + selected.length + ' domain(s) from the database and remove their outputs directories?\n\n' + selected.join('\n') + '\n\nThis cannot be undone.')) {
+          event.preventDefault();
+        }
+      });
+    }
+  })();
+</script>
 {% endblock %}

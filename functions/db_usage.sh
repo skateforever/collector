@@ -397,6 +397,70 @@ SQL
     rm -f "${stage}"
 }
 
+
+# db_delete_domains — deletes every row belonging to each passed domain
+# (findings, search_index, assets, recon_runs, targets) and removes its
+# complete outputs/<domain> directory. Domains must already be validated
+# by the caller (validate_domain). Prints one status line per action.
+db_delete_domains(){
+    local db="${collector_db}" out_root="${output_dir:-/opt/collector/outputs}"
+    local domain canonical d_safe out rc=0
+    if ! command -v sqlite3 >/dev/null 2>&1; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} delete-domains: sqlite3 binary not found."
+        return 1
+    fi
+    if [[ ! -s "${db}" ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} delete-domains: database not found at ${db}."
+        return 1
+    fi
+    out_root="${out_root%/}"
+    for domain in "$@"; do
+        if ! validate_domain "${domain}"; then
+            rc=1
+            continue
+        fi
+        canonical="$(db_exec "${db}" "SELECT domain FROM targets WHERE domain='$(sql_escape "${domain}")' COLLATE NOCASE LIMIT 1;" 2>/dev/null || true)"
+        local target_domain="${domain}"
+        if [[ -n "${canonical}" ]] && validate_domain "${canonical}"; then
+            target_domain="${canonical}"
+        fi
+        d_safe="$(sql_escape "${target_domain}")"
+        local err
+        if ! err="$(db_exec "${db}" 2>&1 <<SQL
+.bail on
+PRAGMA foreign_keys = ON;
+BEGIN IMMEDIATE;
+DELETE FROM findings WHERE domain = '${d_safe}';
+DELETE FROM search_index WHERE domain = '${d_safe}';
+DELETE FROM assets WHERE domain = '${d_safe}';
+DELETE FROM recon_runs WHERE domain = '${d_safe}';
+DELETE FROM targets WHERE domain = '${d_safe}';
+COMMIT;
+SQL
+)"; then
+            echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} delete-domains: failed to delete '${domain}' from database: ${err}"
+            rc=1
+            continue
+        fi
+        if [[ -n "${canonical}" ]]; then
+            echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Removed from database: ${canonical}"
+        else
+            echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Domain not found in database: ${domain}"
+            rc=1
+        fi
+        out="${out_root}/${target_domain}"
+        if [[ -n "${out_root}" && "${out}" == "${out_root}/"* && -e "${out}" ]]; then
+            if rm -rf -- "${out}"; then
+                echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Removed output directory: ${out}"
+            else
+                echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} delete-domains: failed to remove ${out}"
+                rc=1
+            fi
+        fi
+    done
+    return ${rc}
+}
+
 # Ingest the current run's row from ${domain}_history.csv into a local
 # SQLite database. The DB lives at support/database/collector-results (see
 # collector_db in conf.d/operation.conf) so every target on this host

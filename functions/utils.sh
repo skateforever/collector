@@ -55,6 +55,9 @@ reset_vars(){
     unset webapp_xss_confirm_check
     unset webapp_port_detect
     unset webapp_wordlists
+    unset delete_domains_check
+    unset delete_domains_tokens
+    unset delete_domains
     unset report_up_check
     unset mcp_up_check
     unset shutdown_check

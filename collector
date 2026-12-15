@@ -544,6 +544,15 @@ fi
 # same reasoning as --shutdown's own inline "must be used alone" check
 # right above: a flag combination that can never do anything useful
 # should be rejected before dispatch, not silently accepted.
+if [[ "${delete_domains_check}" == "yes" ]]; then
+    if [[ "${args_count}" -ne "${delete_domains_tokens:-0}" ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} -dd|--delete-domains must be used alone, with no other parameters."
+        usage
+    fi
+    db_delete_domains "${delete_domains[@]}"
+    exit $?
+fi
+
 if [[ "${watch_check}" == "yes" && "${report_up_check}" != "yes" ]]; then
     echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} -w|--watch requires -ru|--report-up — a watch cycle is only useful while the dashboard container stays up to run it."
     usage
