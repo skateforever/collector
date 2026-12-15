@@ -60,6 +60,10 @@ Override defaults via environment variables (`<root>` is the checkout directory 
 | Variable | Default |
 |----------|---------|
 | `COLLECTOR_IMAGE` | `collector:latest` |
+| `COLLECTOR_PLATFORM` | overrides `collector_platform` from `conf.d/operation.conf` (default `auto` — follows the host's Docker architecture: `linux/arm64` on Apple Silicon/arm64 Linux, `linux/amd64` on x86_64) — passed to `docker build`/`docker run`; the Dockerfile selects Go/aquatone/cloudflared binaries by `TARGETARCH`, so the image builds and runs natively for the chosen platform |
+| `DOCKERFILE` | `Dockerfile` — build context file used by `-i\|--image` subcommands |
+| `BUILD_ARGS` | extra `docker build` arguments appended to `-i\|--image` builds |
+| `BUILD_PROGRESS` | `plain` (verbose, every step shown; use `auto` for the interactive TTY UI) |
 | `OUTPUTS_DIR` | `<root>/outputs` (mounted to `/opt/collector/outputs`) |
 | `WORDLISTS_DIR` | `<root>/wordlists` (mounted to `/opt/collector/wordlists`) |
 | `DATABASE_DIR` | `<root>/support/database` (mounted onto itself, `/opt/collector/support/database`) |
@@ -100,7 +104,7 @@ Neither is published unless `--report-up` is passed — the dashboard itself nev
 
 ## Keeping collector up to date
 
-`collector-docker --image <subcommand>` automates pulling changes and rebuilding the Docker image **only when necessary**:
+`collector-docker --image <subcommand>` automates pulling changes and rebuilding the Docker image **only when necessary**. `update`/`build-only`/`pull`/`create` must run from inside the repo checkout (they need `.git` and the `Dockerfile` as build context); `rm`/`remove` only need Docker:
 
 ```bash
 ./collector-docker --image update              # git pull + conditional rebuild
@@ -250,7 +254,7 @@ collector-docker -dl /opt/collector/outputs/targets.list --recon --webapp-discov
 
 > **Warning:** going above `collector_domainlist_max_parallel=10` commonly causes slowness and freezing — every container runs its own heavy tools (nmap, nuclei, ~60 internally-parallel OSINT sources) and they all compete for the same host CPU, network, and Docker daemon. Raise it gradually and watch host load.
 
-While it runs, the terminal shows a frame refreshed every ~2s (the invoking command + banner, `Started:`/running/queued/done lists) instead of N raw container logs, swapping to `Finished:`/`Total duration:` once it's done. Any domain that fails gets listed in the final summary **and** saved to `<list-file-without-extension>.failed` — a sibling of the input list, ready for a direct retry (`collector-docker -dl <list-file-without-extension>.failed ...`). Ctrl-C is two-stage: the first press stops launching new targets and lets whatever's already running finish in the background, with a 5-second window to press it again — a second press within that window force-removes only that invocation's containers immediately. Scope a shutdown to just these containers with `collector-docker --shutdown domain-list` (plain `--shutdown` tears down everything else too).
+Before launching anything, `-dl` validates every target's DNS (A record): non-resolving domains are not run and are saved to `<stem>.skipped`, while resolving ones go to `<stem>.valid` and are the only ones started. If `<stem>.valid` or `<stem>.skipped` already exist, `-dl` refuses to start and prints the `rm -f` command — remove them before validating that list again. Only real container failures end up in `<stem>.failed` (a sibling ready for direct retry via `collector-docker -dl <stem>.failed ...`). While it runs, the terminal shows a frame refreshed every ~2s (the invoking command + banner, `Started:`/running/queued/done lists) instead of N raw container logs, swapping to `Finished:`/`Total duration:` once it's done. Ctrl-C is two-stage: the first press stops launching new targets and lets whatever's already running finish in the background, with a 5-second window to press it again — a second press within that window force-removes only that invocation's containers immediately. Scope a shutdown to just these containers with `collector-docker --shutdown domain-list` (plain `--shutdown` tears down everything else too).
 
 Single URL (no subdomain/infra discovery):
 
