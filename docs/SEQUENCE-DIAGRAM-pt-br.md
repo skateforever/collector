@@ -331,15 +331,65 @@ depois de confirmá-lo vivo.
 Dois pontos de entrada mais estreitos reaproveitam a mesma maquinaria por
 alvo:
 
-- **`-dl <arquivo>` (lista de domínios)**: repete a sequência das Fases 1–5
-  acima uma vez por linha, cada iteração adquirindo/liberando seu próprio
-  `flock` numa subshell, e adia o hold de dashboard/MCP até a lista inteira
-  terminar.
+- **`-dl <arquivo>` (lista de domínios)**: por padrão, **não** roda dentro de
+  um container só — `collector-docker` intercepta `-dl` no host e sobe um
+  `docker run -d --name collector-dl-<domínio>` independente por alvo,
+  limitado por `collector_domainlist_max_parallel` (`conf.d/operation.conf`,
+  default `1` — preserva o comportamento serial até o operador decidir
+  aumentar). Cada container adquire/libera seu próprio `flock` normalmente
+  (`collector_acquire_lock()` já é por-domínio, então containers de verdade
+  em paralelo não colidem entre si) e é removido pelo próprio
+  `collector-docker` assim que termina — `--shutdown` também limpa qualquer
+  `collector-dl-*` deixado por um Ctrl-C no meio do caminho. O terminal
+  mostra uma tela que se atualiza a cada ~2s com quem está em execução/na
+  fila/concluído, em vez do log cru de N containers. O loop antigo dentro do
+  próprio `collector` (`collector:599-675`, a sequência das Fases 1–5 uma
+  vez por linha numa subshell) continua existindo só como fallback — ainda
+  é o caminho usado quando `-dl` é combinado com `--report-up`/`--mcp-up`
+  (nesse caso o container único persistente de sempre assume, não o
+  esquema por-domínio) ou quando alguém executa `collector -dl ...`
+  manualmente dentro de um container já de pé.
 - **`-u <url>` (URL única)**: pula inteiramente a descoberta de subdomínios e
   o mapeamento de infra — a verificação de alcançabilidade é um único `dig`,
   então roda `webapp_enum → robots/sitemap → tech/crawl/scan → aquatone`
   diretamente contra aquele único alvo, antes das mesmas fases de
   persistência/entrega (4–5 acima).
+
+O próprio loop de orquestração do `-dl`, do comando do operador até o
+resultado final:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Op as Operador
+    participant Host as collector-docker (host)
+    participant Ctr as containers collector-dl-&lt;domínio&gt;
+
+    Op->>Host: collector-docker -dl &lt;arquivo&gt; --recon
+    Host->>Host: lê &lt;arquivo&gt; → monta a fila de domínios válidos<br/>(linhas em branco / # de comentário são ignoradas)
+    loop enquanto a fila não estiver vazia ou algum container ainda estiver rodando
+        Host->>Ctr: docker run -d --name collector-dl-&lt;domínio&gt; (sem --rm)<br/>collector -d &lt;domínio&gt; &lt;flags replicadas&gt;<br/>até collector_domainlist_max_parallel concorrentes (default 1)
+        Ctr->>Ctr: collector -d &lt;domínio&gt; (PID 1) — pipeline normal de recon,<br/>adquire/libera seu PRÓPRIO flock via collector_acquire_lock()<br/>em outputs/&lt;domínio&gt;/.collector.lock
+        Host->>Host: redesenha a tela de status (~2s): rodando / na fila / concluído
+        Host->>Ctr: docker ps -f name=^&lt;cname&gt;$ -f status=running<br/>(sondagem — docker run -d desanexa na hora, não há PID no host para observar)
+        alt ainda rodando
+            Ctr-->>Host: continua sendo acompanhado, sonda de novo no próximo quadro
+        else saiu
+            Host->>Ctr: docker inspect -f '{{.State.ExitCode}}' &lt;cname&gt;
+            Host->>Host: soma no total de sucesso/falha
+            Host->>Ctr: docker rm &lt;cname&gt;
+        end
+    end
+    Host->>Op: tally final: N sucesso, M falha
+
+    alt Ctrl-C no meio da execução
+        Op->>Host: SIGINT
+        Host->>Host: para de lançar novos;<br/>containers já em execução continuam rodando sem serem tocados,<br/>nada sobra para recolhê-los quando terminarem
+    else limpeza depois
+        Op->>Host: collector-docker --shutdown
+        Host->>Ctr: docker rm -f collector-dl-* (rodando ou já encerrado)
+    end
+```
 
 ## 8. Layout de saída
 
@@ -514,6 +564,30 @@ Nenhuma fonte grava em `domains_found.tmp` diretamente — só
 fonte. Essa indireção é o que permite que cada fonte use qualquer formato
 cru que sua API upstream devolva (JSON, HTML, CSV, texto puro) sem que o
 resto do pipeline precise se importar.
+
+**As funções de um arquivo `sources/*.sh` não sobrevivem à subshell em que
+ele roda.** `subdomains_recon()` (`functions/domains_sources.sh`) dispara
+cada arquivo de `source_files` como `( source "${collector_path}/sources/${src}" ) &`
+— uma subshell em background por fonte. Qualquer função que essa subshell
+define desaparece no instante em que ela termina; só os efeitos colaterais
+gravados em disco (`${tmp_dir}/...`) sobrevivem. Isso é um contrato real, não
+teórico: `sources/github.sh` costumava definir
+`github_repos_scan_and_wordlist`/`github_secrets_scan`/`github_wordlist_build`
+junto do `github-src` (seu worker paralelo real, de disparo único), o que
+funcionava bem enquanto `subdomains_recon()` rodava suas fontes em série, no
+shell principal. Depois que as fontes foram paralelizadas nesse padrão de
+subshell, toda chamada posterior a `github_secrets_scan` (de
+`functions/domains_recon.sh`, logo após `subdomains_recon()` retornar) passou
+a quebrar com "command not found" — confirmado num run real. O fix foi mover
+essas três funções pra `functions/github_recon.sh`, um arquivo de
+`functions/` sourced uma vez, no início, no shell principal (a própria
+sequência de bootstrap do `collector`, §4, passo "source functions/*.sh,
+scans/*.sh") — então elas continuam definidas sempre que
+algo as chama depois. `sources/github.sh` em si agora só define `github-src`,
+no mesmo formato de todo outro arquivo em `sources/`. **Regra prática**: se
+uma função precisa ser chamável depois que `subdomains_recon()` retorna, ela
+pertence a `functions/`, nunca a `sources/`, não importa quão relacionada
+esteja aos dados daquela fonte.
 
 ### 10.4 Os arquivos compartilhados do pipeline de subdomínios
 

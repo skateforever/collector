@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backlog do collector</title>
+<meta name="description" content="O que ficou deliberadamente aberto no backlog do collector: decisões de arquitetura pendentes, incluindo orquestração host-side baseada em eventos.">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="page">
+
+<h1>TODO — pontos de atenção para revisitar</h1>
+
+<nav class="crosslinks" aria-label="Links cruzados entre documentos">
+<a href="index.html">Índice</a>
+<a href="collector_how_works_pt-br.html">Manual de uso</a>
+<a href="sequence-diagram-pt-br.html">Diagramas de sequência</a>
+<a href="CONTRIBUTING-pt-br.html">Guia de colaboração</a>
+</nav>
+
+<p>O backlog estruturado que viveu neste arquivo (Etapa 0 até Etapa 4, mais os<br>
+itens pontuais — 39 itens numerados no total) foi implementado por completo.<br>
+O histórico de cada item — arquivo tocado, decisão de design, teste feito —<br>
+não vive mais aqui; está no histórico de commits/PRs de <code>testing</code>/<code>main</code>.</p>
+
+<p>Este arquivo passa a registrar só o que ficou deliberadamente aberto: uma<br>
+decisão que exige confirmação humana antes de qualquer esforço de<br>
+implementação, e exclusões de escopo que podem valer a pena revisitar se a<br>
+necessidade real aparecer — nenhuma delas é um item pronto pra implementar<br>
+direto, cada uma precisa de uma decisão ou de um gatilho concreto primeiro.</p>
+
+<h2>Decisão de arquitetura pendente</h2>
+
+<p><strong>Servidor REST / <code>POST /trigger</code> no dashboard.</strong> Expor um único endpoint<br>
+que dispara <code>collector</code> via subprocess a partir de <code>support/web-report/app.py</code><br>
+seria a forma mais simples de dar ao dashboard uma "API própria" — mas isso<br>
+introduz execução remota de comando numa aplicação hoje estritamente<br>
+read-only (<code>mode=ro</code> no SQLite, <code>app.py</code> nunca escreve nem executa nada). É<br>
+mudança de postura de segurança que merece decisão explícita antes de<br>
+qualquer esforço de implementação fazer sentido.</p>
+
+<p><strong>Orquestração host-side (<code>collector-docker</code>) baseada em eventos + estado<br>
+persistido, em vez de polling + arrays bash.</strong> Ver detalhamento abaixo —<br>
+não é um item pronto pra implementar, é uma direção de arquitetura que<br>
+só vale a pena avaliar se os sintomas do "porquê" abaixo continuarem<br>
+aparecendo.</p>
+
+<h2>O que já está bem ordenado, confirmado em auditoria (2026-12-09, não revisitar)</h2>
+
+<p><code>takeover_scan</code> roda antes de <code>vhost_check</code> de propósito (comentário<br>
+explícito em <code>domains_recon.sh</code> — vhost_check tira hosts confirmados de<br>
+<code>domains_without_resolution.txt</code>, escondendo-os do takeover se rodasse<br>
+depois); <code>infra_cloud_provider_label</code> roda logo após <code>infra_data</code> por ser<br>
+zero-scan-novo sobre dado já coletado; <code>build_llm_prompt</code> roda antes de<br>
+<code>record_history</code> de propósito, documentado; a cadeia de dependência entre<br>
+flags em <code>functions/check_execution.sh</code> está completa, sem aresta<br>
+faltando.</p>
+
+<h2>Detalhamento: orquestração host-side baseada em eventos (2026-12-12)</h2>
+
+<h3>Por que isso é diferente do resto do projeto</h3>
+
+<p>O pipeline dentro do container (<code>collector</code>, <code>functions/*.sh</code>, <code>sources/*.sh</code>,<br>
+<code>scans/*.sh</code>) roda inteiro como <strong>um processo bash só</strong>, do início ao fim —<br>
+<code>functions/*.sh</code> são sourced uma vez no boot e ficam vivas pra sempre nesse<br>
+processo; <code>sources/*.sh</code> rodam em subshells paralelas só durante a etapa de<br>
+recon e morrem quando terminam. Toda a complexidade fica dentro da memória<br>
+de um processo (bash é bom nisso).</p>
+
+<p><code>collector-docker</code> (host-side, roda fora de qualquer container) é outra<br>
+categoria de problema: no modo <code>-dl</code>, ele orquestra <strong>múltiplos containers<br>
+Docker independentes</strong>, cada um um processo isolado gerenciado pelo daemon<br>
+do Docker, não pelo script. Isso introduz 3 dificuldades estruturais que<br>
+não existem no lado in-container:</p>
+
+<ol>
+<li><strong>O estado real vive em outro lugar.</strong> O script não sabe se um<br>
+container ainda está rodando — pergunta ao daemon via <code>docker ps</code>/<br>
+<code>docker inspect</code>, chamadas de IPC/rede pra um processo separado, que<br>
+podem vir vazias/erradas sob carga (<code>docker ps -f status=running</code><br>
+retornando vazio com o container genuinamente ainda rodando — causa<br>
+confirmada, em teste real, de um container <code>collector-dl-*</code> ficar<br>
+órfão rodando sem rastreamento, enquanto o script já tinha contado<br>
+"sucesso" pra ele; mitigado em 2026-12-12 com <code>docker inspect<br>
+.State.Status</code> como fonte única + contador de 3 tentativas antes de<br>
+desistir, em <code>_collector_dl_run()</code>).</li>
+<li><strong>Containers não morrem com o script que os lançou</strong> — ao contrário de<br>
+uma subshell interna, que morre com o processo pai. Ótimo pra "deixar<br>
+rodando em background" depois de um Ctrl-C, mas significa que todo<br>
+controle de ciclo de vida (parar, saber o que é seu, limpar) precisa<br>
+ser reconstruído manualmente, sem nada "de fábrica".</li>
+<li><strong>"É meu ou é de outro engajamento?"</strong> só é respondível com convenção<br>
+de nome ou metadado explícito, nunca escopo de memória de processo. Um<br>
+filtro de nome mal pensado (<code>collector-dl-*</code> batendo em qualquer<br>
+coisa, no <code>--shutdown</code> de antes de 2026-12-12) já causou um incidente<br>
+real: matou 11 domínios de um engajamento ativo que não tinham nada a<br>
+ver com o comando disparado.</li>
+</ol>
+
+
+<h3>3 direções concretas, não mutuamente exclusivas</h3>
+
+<ul>
+<li><strong><code>docker events</code> em vez de polling a cada 2s.</strong> O Docker já emite um<br>
+stream de eventos (start/die/...) — consumir isso diretamente<br>
+eliminaria a classe de race do item 1 acima na raiz (nunca pergunta<br>
+"ainda tá rodando?", só reage a "acabou de morrer"), em vez de só<br>
+mitigar com retry como o fix de 2026-12-12 fez.</li>
+<li><strong>Estado persistido em arquivo, reconciliado contra <code>docker ps</code> no<br>
+início.</strong> Hoje, se <code>collector-docker</code> morrer (terminal fechado, Ctrl-C<br>
+sem o --shutdown duplo), a memória de "o que eu lancei" desaparece com<br>
+o processo — só sobra a label/nome do container pra reconstruir depois.<br>
+Um arquivo de estado simples (json ou linha-a-linha, um por invocação<br>
+de <code>-dl</code>) tornaria isso recuperável: uma nova invocação poderia<br>
+perguntar "o que EU já tinha lançado antes?" em vez de só "o que existe<br>
+no host agora com essa label?".</li>
+<li><strong>Mover a orquestração pra uma ferramenta dedicada (não bash).</strong> bash<br>
+não tem fila, não tem struct, não tem concorrência real além de job<br>
+control — e ainda fica restrito a bash 3.2 no host (macOS), sem array<br>
+associativo. Um script pequeno em Python/Go só pra essa parte ganharia<br>
+estrutura de dados de verdade sem essas limitações. Não precisa<br>
+substituir <code>collector-docker</code> inteiro — só a parte de orquestração de<br>
+múltiplos containers (<code>_collector_dl_run()</code>).</li>
+</ul>
+
+
+<h3>Quando revisitar</h3>
+
+<p>Não é urgente — o pipeline de recon em si não tem esse problema (é um<br>
+processo só). Só faz sentido investir nisso se os sintomas continuarem<br>
+aparecendo com frequência real: containers órfãos mesmo depois do fix de<br>
+2026-12-12, operadores perdendo rastro do que lançaram depois de fechar o<br>
+terminal, ou o próprio <code>-dl</code> crescendo pra orquestrar volumes grandes o<br>
+suficiente pra polling a cada 2s virar custo real de CPU/rede no host.</p>
+
+<footer class="back-link"><a href="index.html">← Voltar ao índice</a></footer>
+
+</div>
+</body>
+</html>

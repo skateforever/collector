@@ -547,8 +547,24 @@ joining_subdomains(){
             sed -E -i 's/\.\./\./g ; s/^http(|s):\/\///g ; s/ //g ; s/^$//g ; /^[[:space:]]*$/d' "${tmp_dir}/domains_found.tmp"
             # Removing duplicated domains per subdomain
             # Example: www.domain.com.domain.com
+            # The loop condition has to match the exact same end-anchored
+            # shape the sed below acts on — grep -qF only checked for the
+            # substring ANYWHERE in the file, unanchored. A real OSINT
+            # source (Shodan's own "hostnames" field, built from TLS
+            # cert SANs, not just live DNS) can return a hostname that
+            # CONTAINS "domain.domain" without ending there, e.g.
+            # "mail.c6bank.com.c6bank.com.br" (confirmed non-resolving,
+            # real noise, not something collector itself constructed).
+            # With the old unanchored grep, that line's mere presence
+            # kept the condition true forever while the end-anchored sed
+            # never touched it — an infinite loop, confirmed live (a
+            # container stuck ~17h on exactly this line). Anchoring the
+            # grep the same way the sed is anchored means it only loops
+            # while a genuine end-anchored duplicate still exists, and
+            # leaves lines like the Shodan one above untouched instead of
+            # hanging on them.
             local domain_re="${domain//./\\.}"
-            while grep -qF "${domain}.${domain}" "${tmp_dir}/domains_found.tmp"; do
+            while grep -qE "${domain_re}\.${domain_re}\$" "${tmp_dir}/domains_found.tmp"; do
                 sed -i "s/${domain_re}\.${domain_re}$/${domain_re}/" "${tmp_dir}/domains_found.tmp"
             done
 
@@ -583,11 +599,17 @@ joining_subdomains(){
                 # echo "Done!"
             fi
         else
-            # echo "Fail!"
-            echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Make sure all necessary files exist to get all the found domains. Stopping the script."
-            echo -e "Make sure all necessary files exist to get all the found domains. Stopping the script." | notify "${notify_options[@]}" -id "${notify_recon_channel}" > /dev/null 2>&1
-            message "${domain}" failed
-            exit 1
+            # No subdomain found by any OSINT source is NOT a failed run —
+            # the domain itself (apex) is still a valid target. Fall back to
+            # the root domain and let the rest of the pipeline continue.
+            echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} No subdomains found for ${domain} — continuing with the root domain."
+        fi
+
+        # Also covers the case where domains_found.tmp had lines but all were
+        # filtered out (invalid chars, exclusions, duplicates) leaving
+        # domains_found.txt empty.
+        if [ ! -s "${report_dir}/domains_found.txt" ]; then
+            printf '%s\n' "${domain}" > "${report_dir}/domains_found.txt"
         fi
 
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Looking for Zone Transfer... "

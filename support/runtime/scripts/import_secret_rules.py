@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """
-import_secret_rules.py — baixa o ruleset público do gitleaks e emite as
-regras ERE-compatíveis no formato <label>|<ERE regex> que secrets.txt já
-usa, gravando em secrets-imported.txt.
+import_secret_rules.py — downloads gitleaks' public ruleset and emits the
+ERE-compatible rules in the <label>|<ERE regex> format that secrets.txt
+already uses, writing to secrets-imported.txt.
 
-Uso manual (curadoria, não roda durante o recon):
+Manual usage (curation, doesn't run during recon):
     python3 support/runtime/scripts/import_secret_rules.py
 
-gitleaks publica suas regras como dados abertos (TOML, [[rules]] com id +
-regex PCRE) em vez de código embutido — por isso dá pra converter sem
-depender da ferramenta gitleaks em si, só parseando o TOML público.
+gitleaks publishes its rules as open data (TOML, [[rules]] with id +
+PCRE regex) instead of embedded code — that's why it's possible to convert
+them without depending on the gitleaks tool itself, just by parsing the
+public TOML.
 """
 import re
 import sys

@@ -18,11 +18,24 @@ infra_data(){
         # The -- option is needed.
         echo "AS      | IP               | BGP Prefix          | CC | Registry | Allocated  | AS Name" >> "${report_dir}/infra_as.txt"
         local IP ownerid whois_domain_out ownerid_field ownerid_candidate ib_whois
-        while IFS= read -r IP; do
-            echo -e "\n" >> "${log_execution_file}"
-            echo "whois -h whois.cymru.com -- \"-v ${IP}\" | tail -n +2 >> \"${report_dir}/infra_as.txt\"" >> "${log_execution_file}"
-            whois -h whois.cymru.com -- "-v ${IP}" | tail -n +2 >> "${report_dir}/infra_as.txt"
-        done < <(awk '{print $2}' "${report_dir}/domains_external_ipv4.txt" | sort -u)
+        # Bulk mode (TODO.md: "infra_data() consulta whois IP por IP").
+        # The old loop here opened one whois process/TCP round-trip per
+        # IP. whois.cymru.com's single "-v IP1 IP2 ..." query does NOT
+        # batch — verified live: extra IPs after the first just get
+        # echoed back into the reply's own "Info" field instead of being
+        # queried. collector_whois_bulk_asn (support/runtime/scripts/
+        # whois_bulk_asn.py) speaks the server's real raw-socket bulk
+        # protocol instead — see that script's own docstring for why —
+        # and prints the same 7-field pipe-delimited shape (AS|IP|BGP
+        # Prefix|CC|Registry|Allocated|AS Name) the old per-IP loop did,
+        # so every downstream reader (infra_cloud_provider_label below,
+        # functions/llm_prompt.sh's _llm_infra_summary) needs no change.
+        echo -e "\n" >> "${log_execution_file}"
+        echo "awk '{print \$2}' domains_external_ipv4.txt | sort -u | python3 \"${collector_whois_bulk_asn}\" >> infra_as.txt" >> "${log_execution_file}"
+        if ! awk '{print $2}' "${report_dir}/domains_external_ipv4.txt" | sort -u \
+            | python3 "${collector_whois_bulk_asn}" >> "${report_dir}/infra_as.txt" 2>>"${log_execution_file}"; then
+            log_source_error "infra_data" "bulk whois.cymru.com query failed"
+        fi
         # echo "Done!"
 
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Getting target IPv4... "

@@ -67,6 +67,11 @@ collector/
 │   ├── diff.sh                         computes per-artifact deltas vs. previous run
 │   ├── infra.sh                        ASN/IPv4/IPv6/netblocks + zone transfer
 │   ├── emails_recon.sh                 email harvesting via APIs + crawl
+│   ├── github_recon.sh                 github_repos_scan_and_wordlist + github_secrets_scan +
+│   │                                   github_wordlist_build (item 1.8 — called right after
+│   │                                   subdomains_recon() returns; lives in functions/, not
+│   │                                   sources/, because a function defined inside sources/github.sh's
+│   │                                   `( source ... ) &` subshell wouldn't survive it)
 │   ├── webapp_discovery.sh             httpx + port list + webapp_consolidated.txt
 │   ├── webapp_enum.sh                  gobuster + dirsearch + aquatone + robots/sitemap
 │   ├── webapp_crawler.sh               katana + waybackurls + JS and parameter extraction
@@ -103,9 +108,15 @@ collector/
 │   │   ├── patterns/                   regexes for secrets and sensitive parameter names
 │   │   ├── prompts/                    header for llm-prompt.txt
 │   │   ├── schema/                     SQL schema for collector-results
-│   │   └── scripts/                    js_deobfuscator.py (reverses JS obfuscation) +
+│   │   └── scripts/                    web_report_healthcheck.sh (the image's Docker
+│   │                                   HEALTHCHECK probe — only reports unhealthy if the
+│   │                                   dashboard was actually requested via -ru|--report-up
+│   │                                   and its /health fails to answer) +
+│   │                                   js_deobfuscator.py (reverses JS obfuscation) +
 │   │                                   js_api_extractor.py (reconstructs API calls into
-│   │                                   OpenAPI 3.0 YAML + Postman Collection v2.1)
+│   │                                   OpenAPI 3.0 YAML + Postman Collection v2.1) +
+│   │                                   jwt_forge_confusion.py (JWK→PEM conversion + HS256
+│   │                                   token forge for jwt_analyze()'s algorithm-confusion branch)
 │   ├── docker/                         Docker configuration and volume strategy
 │   │   ├── docker.env.template         template for environment variables (Docker Compose)
 │   │   └── VOLUME_STRATEGY.md          detailed documentation on volumes (code replication)
@@ -133,6 +144,13 @@ collector/
 │           ├── README.md               setup guide for each provider
 │           └── MIGRATION.md            migration guide from legacy notify system
 │
+├── exploits/                            standalone, manual, active-confirmation scripts —
+│                                        NOT sourced by collector, not reachable from any flag
+│                                        (see exploits/README.md for the full rationale)
+│   ├── aem_dam_ssrf_proxy.sh            confirms the AEM /libs/opensocial|shindig/proxy SSRF
+│   │                                   (CVE-2018-12809 and correlated findings)
+│   └── README.md                        why this lives outside functions/ + scans/ + sources/
+│
 └── demo/                               promo screenshots
 ```
 
@@ -141,7 +159,7 @@ collector/
 The container entrypoint is the `collector` script. The flow is, in short:
 
 1. **Bootstrap.** `collector` loads `functions/utils.sh` (banner, helpers, global-variable reset) and then `source`s `conf.d/operation.conf` and `conf.d/functions.conf` (required) followed by `conf.d/apis-recon.conf` and `conf.d/apis-emails.conf` — falling back to their `.example` templates if the real, gitignored files don't exist — to inherit timeouts, threads, short/long port lists and API keys.
-2. **Module loading.** Every essential file under `functions/` (`menu.sh`, `usage.sh`, `check_*`, `domains_*`, `url_recon.sh`, `webapp_*`, `emails_recon.sh`, `git.sh`, `diff.sh`, `files.sh`, `infra.sh`, plus the web-report/dashboard modules `cloudflare_tunnel.sh`, `web_report.sh`, `mcp_server.sh`, `db_usage.sh`, `llm_prompt.sh`) and `scans/` (`acunetix.sh`, `nmap.sh`, `nuclei.sh`, `shodan.sh`, `js_scans.sh`) is sourced in sequence.
+2. **Module loading.** Every essential file under `functions/` (`menu.sh`, `usage.sh`, `check_*`, `domains_*`, `url_recon.sh`, `webapp_*`, `emails_recon.sh`, `github_recon.sh`, `git.sh`, `diff.sh`, `files.sh`, `infra.sh`, plus the web-report/dashboard modules `cloudflare_tunnel.sh`, `web_report.sh`, `mcp_server.sh`, `db_usage.sh`, `llm_prompt.sh`) and `scans/` (`acunetix.sh`, `nmap.sh`, `nuclei.sh`, `shodan.sh`, `js_scans.sh`) is sourced in sequence — into the main shell, once, up front, which is exactly why `github_recon.sh` has to be a `functions/` file and not part of `sources/github.sh`: its functions are called *after* `subdomains_recon()`'s per-source `( source ... ) &` subshells have already exited, and a function defined inside one of those subshells doesn't survive it.
 3. **Validation.** `check_container` confirms execution is happening inside Docker (the script aborts otherwise); `check_binaries` validates the presence of the required tools in PATH.
 4. **CLI parsing.** `menu "$@"` processes the flags (`-d`, `-dl`, `-u`, `-r`, `-wd`, `-we`, `-ws`, `-wc`, `-vc`, `-dr`, etc.). `validate_domain` applies a strict regex to each target. With no arguments, `usage` is shown.
 5. **Coherence.** `check_execution` validates invalid flag combinations, `check_parameter_conflicts` rejects mutually exclusive ones, `check_directory_permission` ensures `/opt/collector/outputs` is writable.
@@ -162,7 +180,7 @@ The container entrypoint is the `collector` script. The flow is, in short:
    11. `build_consolidated_urls` — produces `webapp_consolidated.txt` (every live HTTP(S) URL, DNS + STRONG vhosts);
    12. `webapp_tech` — captures response headers for fingerprinting (in `report/webapp/tech/`);
    13. `emails_recon` — Hunter.io + IntelX (phonebook target=2) + Lampyre + Snov.io + page/JS crawl of the consolidated list;
-   14. `crawler_js` + `crawler_params` — katana + waybackurls extract JS and parameters and recursively expand `sitemap.xml`. `crawler_js` then runs every downloaded `.js` through a post-process chain: `beautify_js_files` pretty-prints it and moves it to `<name>.beautify.js` (kept as a permanent audit copy, still obfuscated); `deobfuscate_js_files` reverses hex/unicode escapes, base64, the Dean Edwards packer and javascript-obfuscator's string-array encoding, creating the final `<name>.js` from that copy; `scan_js_api` reconstructs the app's API calls (method/url/body) into a text report, an OpenAPI 3.0 YAML and a Postman Collection v2.1; `scan_js_secrets` searches the de-obfuscated JS for hardcoded secrets. `crawler_params` then classifies discovered parameters by sink (`scan_js_params`);
+   14. `crawler_js` + `crawler_params` — katana + waybackurls extract JS and parameters and recursively expand `sitemap.xml`. `crawler_js` then runs every downloaded `.js` through a post-process chain: `beautify_js_files` pretty-prints it and moves it to `<name>.beautify.js` (kept as a permanent audit copy, still obfuscated); `deobfuscate_js_files` reverses hex/unicode escapes, base64, the Dean Edwards packer and javascript-obfuscator's string-array encoding, creating the final `<name>.js` from that copy; `scan_js_api` reconstructs the app's API calls (method/url/body) into a text report, an OpenAPI 3.0 YAML and a Postman Collection v2.1; `scan_js_secrets` searches the de-obfuscated JS for hardcoded secrets — the file types it (and `scan_js_params`) grep for come from the `collector_secrets_scan_extensions` array in `conf.d/functions.conf` — by default already a ten-extension array (`*.js`, `*.py`, `*.env`, `*.yml`, `*.yaml`, `*.json`, `*.ts`, `*.properties`, `*.xml`, `*.config`), not a hardcoded `*.js` — meant to cover both `webapp_js_dir` (browser-downloaded JS, almost always plain `.js`) and a full git clone (`github_repos_scan_and_wordlist()` below, where a secret commonly sits outside a `.js` file). For every JWT `scan_js_secrets` finds, `jwt_analyze` (`scans/js_scans.sh`) decodes it and, for an RS256/ES256 token whose signing host exposes its own JWKS, calls `jwt_forge_confusion.py` (`collector_jwt_forge_script` in `conf.d/operation.conf`) to convert that JWKS to a PEM and forge a working HS256-signed token with it — a real algorithm-confusion proof, not just a "JWKS was found" note — written to `webapp_jwt_forged_tokens.txt` for manual confirmation against whatever endpoint actually consumes the JWT (no request is made against the target itself). `crawler_params` then classifies discovered parameters by sink (`scan_js_params`);
    15. `nuclei_scan` — vulnerability scan against the consolidated list;
    16. `webapp_enum` — gobuster + dirsearch against the consolidated list, `robots.txt`, `sitemap.xml`; `aquatone_screenshot` for each batch; `git_rebuild` (git-dumper) if exposed `.git/` directories are found;
    17. `diff_artifacts` — generates `*_diff.txt` for each relevant artifact;
@@ -171,8 +189,8 @@ The container entrypoint is the `collector` script. The flow is, in short:
    20. `record_history` — appends a row to `<domain>_history.csv` (trend log);
    21. `db_usage` — idempotent upsert of the run into `collector-results` (SQLite, WAL, FKs);
    22. `run_summary` — prints a human-readable tally (subdomains found/alive, unique IPs, web apps, nuclei findings, duration) and pushes the same summary to the notify channel;
-   23. `start_web_report` — starts (or reuses) gunicorn on port 8000 (container-internal; published on 8001 by default via `-ru|--report-up`, see §5.5); optionally brings up a Cloudflare tunnel if `cloudflare_tunnel="yes"`;
-   24. `start_mcp_server` — starts (or reuses) `collector-mcp.py` over `streamable-http` on port 8010, when `-mu|--mcp-up` was passed (see §5.6);
+   23. `start_web_report` — starts (or reuses) gunicorn on port 8000 (container-internal; published on 8001 by default via `-ru|--report-up`, see §5.6); optionally brings up a Cloudflare tunnel if `cloudflare_tunnel="yes"`;
+   24. `start_mcp_server` — starts (or reuses) `collector-mcp.py` over `streamable-http` on port 8010, when `-mu|--mcp-up` was passed (see §5.7);
    25. `message "${domain}" finished` — sends a final notification via `notify` (Slack/Discord/Telegram/etc., per the `<provider>-provider.yaml` pointed at by `notify_config` in `conf.d/functions.conf`).
 
 For `-u <url>`, the pipeline is reduced to webapp_enum + robots + sitemap + crawler + nuclei + aquatone — no subdomain recon, no infrastructure, no nmap/Shodan.
@@ -211,6 +229,7 @@ Every final artifact lives under `outputs/<domain>/recon_YYYYMMDD/`:
 `report/robots_urls.txt` — URLs extracted from the harvested `robots.txt` files.
 `report/sitemap_urls.txt` — URLs harvested recursively from `sitemap.xml`/`sitemapindex`.
 `report/webapp_js_secrets.txt` — secrets, tokens, JWTs and API keys found in the de-obfuscated JS.
+`report/webapp_jwt_forged_tokens.txt` — for every RS256/ES256 JWT where `jwt_analyze` found the signing host's own JWKS: the original (truncated) JWT, tab-separated from the HS256 token `jwt_forge_confusion.py` forged from that JWKS via JWK→PEM conversion — an algorithm-confusion attack proof, ready for manual confirmation. Only written when forging succeeds; a found-but-unforgeable JWKS stays a candidate note in `log/recon_YYYYMMDD.log` instead.
 `report/webapp_js_params.txt` — discovered parameters + sink classification (SQLi, XSS, SSRF, XXE, CMD, etc.).
 `report/webapp_js_api.txt` — API calls (method/url/body) reconstructed from the JS, as raw source text — a static best-effort for manual triage, never a resolved/verified value.
 `report/webapp_js_api_openapi.yaml` — the same reconstructed calls as an OpenAPI 3.0 document; every operation carries an `x-source` extension pointing back at the file:line it came from.
@@ -236,7 +255,7 @@ Every final artifact lives under `outputs/<domain>/recon_YYYYMMDD/`:
 ### Synthesis and persistence
 `report/llm-prompt.txt` — single bundle with every artifact above plus an instruction header; ready to paste into any LLM for follow-up analysis.
 `<domain>_history.csv` (inside this `report/`) — one row per run, feeds the trend view in the dashboard.
-`support/database/collector-results` (its own volume, `DATABASE_DIR`, shared by web-report and collector-mcp.py) — SQLite with `targets(domain PK)` + `recon_runs(domain, run_id, ...)` + `latest_run` view. Idempotent: re-running the same `run_id` only writes when the payload changes.
+`support/database/collector-results` (its own volume, `DATABASE_DIR`, shared by web-report and collector-mcp.py) — SQLite with `targets(domain PK)` + `recon_runs(domain, run_id, ...)` + `latest_run` view, plus a `search_index` FTS5 virtual table (one row per line of every `*.txt` file under a run's `report_dir`, populated by `ingest_search_index()` in `db_usage.sh`) that backs the dashboard's `/search` route — only the latest run per domain stays indexed, same scope the route always had. Idempotent: re-running the same `run_id` only writes when the payload changes.
 
 ## 5. How to run collector
 
@@ -275,9 +294,47 @@ collector-docker -d example.com --recon --webapp-discovery --webapp-short-detect
 
 This executes every pre-flight check (CLI parsing, domain validation, directory creation, lock acquisition) and prints a summary of resolved parameters. It exits 0 on success without generating any traffic.
 
-The examples below use the `collector-docker` wrapper exclusively, which automatically injects the volumes (`outputs`, `wordlists`, `conf.d/`) — and `-p 0.0.0.0:8001:8000` (host-port:container-port, per `conf.d/operation.conf`'s defaults), but **only** when `-ru|--report-up` is present (the dashboard never starts otherwise, see §5.5). Running collector via a bare `docker run`/`docker compose` instead is possible — `collector` is, underneath, just a container entrypoint — but means hand-managing every volume, the dashboard port, and container naming/lifecycle yourself, which is exactly the bookkeeping `collector-docker` exists to remove; this guide no longer shows that path, since mismatched hand-assembled flags were the most common source of dashboard confusion reported.
+The examples below use the `collector-docker` wrapper exclusively, which automatically injects the volumes (`outputs`, `wordlists`, `conf.d/`) — and `-p 0.0.0.0:8001:8000` (host-port:container-port, per `conf.d/operation.conf`'s defaults), but **only** when `-ru|--report-up` is present (the dashboard never starts otherwise, see §5.6). Running collector via a bare `docker run`/`docker compose` instead is possible — `collector` is, underneath, just a container entrypoint — but means hand-managing every volume, the dashboard port, and container naming/lifecycle yourself, which is exactly the bookkeeping `collector-docker` exists to remove; this guide no longer shows that path, since mismatched hand-assembled flags were the most common source of dashboard confusion reported.
 
-### 5.2. Basic reconnaissance commands
+The wrapper also injects the timezone automatically, as `-e TZ=...` on every container it launches (`-d`, `-dl`, the persistent dashboard/MCP container). Priority: the `TZ` environment variable at invocation time > `collector_container_tz` in `conf.d/operation.conf` (pins every container's timezone regardless of the host's own clock — check the file for the current value) > auto-detected from the host's `/etc/localtime` (reads the symlink target, works on both Linux and macOS). If all three are empty, it falls back to the container's own default (UTC) — same as always, not a new failure mode.
+
+### 5.2. Chained Steps (with explicit dependency)
+
+The most complete command possible in a single call — the whole pipeline against one target, end to end — is:
+
+```
+collector-docker -d domain.com -r -wd -wsd -vc -vp -vpw wordlist_vhost.txt -we -ww wordlist_dirs.txt -wc -wxc -ws
+```
+
+Before seeing how it splits into stages, it's worth breaking that line down flag by flag, in the order they appear — each one adds exactly one capability on top of the previous one (table **A**, in §5.9 below, details for every flag exactly which functions and files it adds; the summary here is just enough to understand the command):
+
+- `-d domain.com` — the target domain.
+- `-r` — pure recon: discovers subdomains, infrastructure, ASN/IPs, and runs nmap/Shodan. The starting point; nothing after it works without it (or without a `domains_alive.txt` from an earlier run).
+- `-wd -wsd` — discovery of live web apps on the short HTTP port list. Produces `webapp_consolidated.txt`, the file almost every later stage depends on.
+- `-vc -vp -vpw wordlist_vhost.txt` — vhost validation: `-vc` cross-validates curl+httpx against every IP in `infra_ipv4.txt`; `-vp` tests a generic wordlist (hence requiring `-vpw`). Two independent flags, used together here.
+- `-we -ww wordlist_dirs.txt` — directory/file enumeration (gobuster + dirsearch) against `webapp_consolidated.txt`; requires a wordlist via `-ww`.
+- `-wc` — JS crawler and parameter mining, including secret/JWT detection and API reconstruction.
+- `-wxc` — active confirmation (dalfox/sqlmap) of the XSS/SQLi candidates the crawler already flagged; only has an effect paired with `-wc`.
+- `-ws` — vulnerability scan (nuclei) against the consolidated list.
+
+That same pipeline can be split into separate stages — for example, to review one stage's findings before deciding to run the next, or to run them in different time windows:
+
+| # | Command | Depends on | Error if the dependency is missing |
+|---|---|---|---|
+| 1 | `collector-docker -d domain.com -r` | nothing — this is the starting point | — |
+| 2 | `collector-docker -d domain.com -wd -wsd -vc -vp -vpw wordlist_vhost.txt` | `domains_alive.txt` from stage 1 | *"The -wd\|--webapp-discovery option requires -r\|--recon to discover alive domains first..."* |
+| 3 | `collector-docker -d domain.com -we -ww wordlist_dirs.txt` | `webapp_consolidated.txt` from stage 2 | *"The -we\|--webapp-enum option requires -wd\|--webapp-discovery to discover web applications first..."* |
+| 4 | `collector-docker -d domain.com -wc -wxc` | `webapp_consolidated.txt` from stage 2 (not stage 3) | *"The -wc\|--webapp-crawler option requires -wd\|--webapp-discovery to discover web applications first..."* |
+| 5 | `collector-docker -d domain.com -ws` | `webapp_consolidated.txt` from stage 2 (not stage 3 or 4) | *"The -ws\|--webapp-scan option requires -wd\|--webapp-discovery to discover web applications first..."* |
+
+**Each stage depends on the previous one having run against the same target — that's a data dependency, not a bug.** Each one checks whether the file it needs already exists in that target's most recent run (`create_directory_structure` automatically picks the most recent `recon_*/` that has the right file — see §3, step 7). Skipping a stage (for example, running stage 3 without ever having run stage 2 first) **does not hang or silently fail** — collector prints the exact error message from the column above and stops, before attempting anything. Running out of order isn't "collector doesn't work," it's the dependency check doing exactly what it's supposed to do.
+
+Two caveats about splitting it into stages this way:
+
+- **Stage 2 can't be split any further** — `-vc`/`-vp` require the **flag** `-wd` present in that same call (not an already-existing `webapp_consolidated.txt`), unlike stages 3-5. There's no way to run vhost discovery in a separate call reusing a previous `-wd`; they always have to go together.
+- **Running stages 4/5 separately from 3 covers fewer URLs than running them together.** `-wc`/`-ws` alone only process `webapp_consolidated.txt`; they don't pick up the URLs stage 3 (`-we`) discovered via `robots.txt`/`sitemap.xml` (`robots_urls.txt`/`sitemap_urls.txt`). For full coverage including those URLs, run `-wc`/`-ws` **together** with `-we` in the same call: `collector-docker -d domain.com -we -ww wordlist_dirs.txt -wc -wxc -ws`.
+
+### 5.3. Basic reconnaissance commands
 
 Pure recon — only discovers subdomains, infra, ASN, IPs and runs nmap/Shodan. No HTTP traffic:
 
@@ -304,7 +361,7 @@ collector-docker -d example.com --recon --webapp-discovery --webapp-short-detect
 
 What you get: everything above plus `vhost_subdomains_strong.txt`, `vhost_subdomains_weak.txt` (from `-vc`), `vhost_probe_hits.txt` (from `-vp`), `etc_hosts_file.txt`. `vhost_check` probes every IP in `infra_ipv4.txt` using dual-tool (curl + httpx) cross-validation; `vhost_probe` tests a generic wordlist with a single tool (or `ffuf`, if enabled), confirming via reproducibility. STRONG (vhost_check) and any confirmed hit (vhost_probe) get injected into `/etc/hosts` and feed `webapp_consolidated.txt`; WEAK (vhost_check) is persisted for manual review only.
 
-### 5.3. Intermediate commands
+### 5.4. Intermediate commands
 
 Directory and file enumeration against an existing recon (reuses the most recent `recon_YYYYMMDD/`):
 
@@ -323,7 +380,7 @@ JS crawler and parameter mining (also reuse):
 collector-docker -d example.com --webapp-crawler
 ```
 
-What you get: `webapp/javascript/` (de-obfuscated JS as `<name>.js`, plus the still-obfuscated `<name>.beautify.js` audit copy), `webapp/params/` (katana + waybackurls output), `webapp_js_secrets.txt` (hardcoded keys/tokens/JWTs), `webapp_js_params.txt` (parameters with sink classification), `webapp_js_api.txt` + `webapp_js_api_openapi.yaml` + `webapp_js_api_postman_collection.json` (the app's API calls reconstructed from the JS — import the Postman collection directly, or the OpenAPI spec into any client). Focus on finding injection vectors and mapping the API surface for the exploitation phase.
+What you get: `webapp/javascript/` (de-obfuscated JS as `<name>.js`, plus the still-obfuscated `<name>.beautify.js` audit copy), `webapp/params/` (katana + waybackurls output), `webapp_js_secrets.txt` (hardcoded keys/tokens/JWTs) + `webapp_jwt_forged_tokens.txt` (forged HS256 tokens for any JWT whose RS256/ES256 signing host exposed its own JWKS), `webapp_js_params.txt` (parameters with sink classification), `webapp_js_api.txt` + `webapp_js_api_openapi.yaml` + `webapp_js_api_postman_collection.json` (the app's API calls reconstructed from the JS — import the Postman collection directly, or the OpenAPI spec into any client). Focus on finding injection vectors and mapping the API surface for the exploitation phase.
 
 Standalone vulnerability scan (also reuse):
 
@@ -333,7 +390,7 @@ collector-docker -d example.com --webapp-scan
 
 What you get: `scan/nuclei/nuclei_scan.result` and `nuclei_scan_diff.txt` against `webapp_consolidated.txt`.
 
-Recon against a list of targets (cron/mass scheduling) with scope filtering:
+Recon against a list of targets, in parallel (cron/mass scheduling) with scope filtering — **this is the right way to scale collector against multiple domains at once**, instead of firing off several manual `-d` runs:
 
 ```bash
 collector-docker -dl /opt/collector/outputs/targets.list \
@@ -341,7 +398,11 @@ collector-docker -dl /opt/collector/outputs/targets.list \
   -el /opt/collector/outputs/exclude.list
 ```
 
-What you get: the full pipeline per target, with an independent lock per domain and each target writing into its own `outputs/<domain>/recon_YYYYMMDD/`.
+What you get: the full pipeline per target, with an independent lock per domain and each target writing into its own `outputs/<domain>/recon_YYYYMMDD/`. `collector-docker` runs each target in its own **real, independent Docker container** (`collector-dl-<domain>`), not inside one container — and it's precisely because these are real containers, not threads in a script, that `-dl` scales: the degree of parallelism is controlled by `collector_domainlist_max_parallel` in `conf.d/operation.conf` (default `10`), lower it to `1` (serial) if the target's OSINT API rate limits require it, or raise it past `10` with caution (see the warning below). While it runs, the terminal shows a frame that refreshes every ~2s with what's running/queued/done instead of N containers' raw logs; follow a specific target with `docker logs -f collector-dl-<domain-with-hyphens>` (progress narration) or `tail -f outputs/<domain>/recon_*/log/recon_*.log` (full log). `collector-docker --shutdown domain-list` (or plain `--shutdown`, which also tears down everything else) stops and removes any still-running `collector-dl-*`, including after a Ctrl-C mid-list.
+
+> **Warning:** above **10 parallel containers** (`collector_domainlist_max_parallel` > 10) it's common to see slowness and freezing. Each container runs heavy tools on its own (nmap, nuclei, `subdomains_recon()`'s ~60 OSINT sources already parallelized internally, etc.), and all of them compete for the same CPU, network, and Docker-daemon resources on the host running `collector-docker`. Raise this value incrementally and watch the machine's load before going past that threshold.
+
+While the list runs, the frame (refreshed every ~2s) prints the invoking command and collector's own banner at the top, followed by `Started: <timestamp>` and the "Running"/"Queued"/"Completed" lists; once it finishes, the same frame swaps the live status line for `Finished: <timestamp>` and `Total duration: <Xh Ym Zs>`. Any domain that fails (a non-zero exit code, or a container status that couldn't be confirmed after 3 consecutive `docker inspect` attempts — a Docker daemon under heavy load can return an empty read for a container that's still genuinely running) lands in the final summary **and** gets written to `<list-file-without-extension>.failed`, a sibling of the original list ready for a direct retry: `collector-docker -dl <list-file-without-extension>.failed ...`. Ctrl-C has two stages: the first signals "stop launching new targets" and lets whatever's already running finish on its own in the background, with a 5-second window to press it again; a second Ctrl-C within that window force-`docker rm -f`s only the containers from that specific invocation right away, without waiting for anything (and without writing a `.failed` file for that interruption).
 
 Single URL (no subdomain recon, no nmap/Shodan, no vhost discovery):
 
@@ -354,7 +415,7 @@ What you get: the full webapp pipeline (enum + robots + sitemap + crawler + nucl
 
 Two more flags narrow or redirect traffic rather than adding a pipeline stage: `-l|--limit-urls <n>` caps how many URLs `webapp_enum` actually tests (`functions/webapp_enum.sh`'s loop breaks once `urls_tested` reaches `limit_urls`) — useful to sanity-check a wordlist against a handful of URLs before committing to the full `webapp_consolidated.txt`. `-p|--proxy <ip:port>` routes every curl/httpx/gobuster/ffuf/git-dumper request made during the run (`webapp_discovery.sh`, `webapp_enum.sh`, `git.sh`) through that proxy — useful for inspecting collector's own traffic in Burp/mitmproxy or for staying on a controlled egress path.
 
-### 5.4. Full collector command
+### 5.5. Full collector command
 
 End-to-end pipeline — recon + web discovery + vhost + enumeration + crawler + vulnerability scan — in a single shot:
 
@@ -370,7 +431,7 @@ collector-docker -d example.com \
 
 What you get: **every** artifact described in section 4, including `llm-prompt.txt`, an updated `<domain>_history.csv`, and ingestion into `collector-results`. Add `--report-up` to this command if you also want the dashboard up afterward (see below) — it's typically left off for the cron/systemd (weekly) invocation, where only the per-artifact diff needs to hit the notification channel.
 
-### 5.5. The dashboard — on-demand only, via `--report-up`
+### 5.6. The dashboard — on-demand only, via `--report-up`
 
 The dashboard never starts on its own. `collector` runs as the container's PID 1, so a dashboard merely left running in the background would be killed the instant the recon finishes and PID 1 exits — the kernel tears down the whole PID namespace the moment its init process dies, independent of `docker run --rm`. So the dashboard only ever comes up when `-ru|--report-up` is explicitly passed, and when it is, the container itself stays alive (detached, no `--rm`, port published) for exactly as long as the dashboard should keep serving:
 
@@ -384,9 +445,11 @@ collector-docker -d example.com --recon --report-up
 collector-docker --shutdown           # stop when done
 ```
 
-`--report-up` alone requires a `collector-results` inside `support/database/` (it aborts with a clear message otherwise, before even starting a container); combined with a recon, that recon is what creates the DB, so no such preflight applies. Either way it refuses to start when another instance is already running (via container-name collision + pidfile), and the dashboard itself is a strict read-only path — the Flask app opens the SQLite database with `mode=ro`. The wrapper names the container `collector-reconnaissance` (override via `COLLECTOR_CONTAINER_NAME=<name>` in the environment), which is what `--shutdown` targets on the host regardless of which of the two forms above started it (and regardless of whether the MCP server is also running there — see 5.6 below).
+`--report-up` alone requires a `collector-results` inside `support/database/` (it aborts with a clear message otherwise, before even starting a container); combined with a recon, that recon is what creates the DB, so no such preflight applies. Either way it refuses to start when another instance is already running (via container-name collision + pidfile), and the dashboard itself is a strict read-only path — the Flask app opens the SQLite database with `mode=ro`. The wrapper names the container `collector-reconnaissance` (override via `COLLECTOR_CONTAINER_NAME=<name>` in the environment), which is what `--shutdown` targets on the host regardless of which of the two forms above started it (and regardless of whether the MCP server is also running there — see 5.7 below).
 
-`--shutdown` must be used alone — passing any other flag alongside it (a target flag, `--report-up`, anything) is rejected with a usage error instead of silently ignored. This is checked twice: by `collector-docker` on the host (before it even touches Docker) and by `collector` itself inside the container (so the rule holds even if you call `collector` directly, bypassing the wrapper).
+`--shutdown` must be used alone, **optionally followed by a scope**: `recon|url|report|mcp|domain-list|all` (no scope = `all`, today's behavior — tears everything down). Passing any other flag alongside it (a target flag, `--report-up`, anything) is rejected with a usage error instead of silently ignored. This is checked twice: by `collector-docker` on the host (before it even touches Docker) and by `collector` itself inside the container (so the rule holds even if you call `collector` directly, bypassing the wrapper). The `report`/`mcp` scopes are what this section and §5.7 below detail — stop just the dashboard or just the MCP server without tearing down the other.
+
+Both Docker images (`Dockerfile-debian`/`Dockerfile-archlinux`) also declare a native Docker `HEALTHCHECK` (`--interval=30s --timeout=5s --start-period=15s --retries=3`) that runs `support/runtime/scripts/web_report_healthcheck.sh` inside the container. Since most containers this image runs are plain recon with no `--report-up`, the probe treats a missing dashboard pidfile (`support/web-report/run/web-report.pid`) as "nothing to check" and reports healthy — only a container that actually started gunicorn (via `-ru|--report-up`) has its `/health` genuinely curled, and only that container can ever go `unhealthy`. The status shows up in `docker ps`/`docker inspect`, not in any `collector-docker` command.
 
 Without `--report-up`, nothing changes from a plain recon invocation: the container runs attached, uses `--rm`, and the dashboard port is never published — there's no dashboard to reach either way, so publishing the port would be pointless. When `--report-up` *is* passed and the host port is already bound, `collector-docker` now fails fast with a clear message instead of silently dropping the `-p` flag — a persistent, `--rm`-less container that never actually published its port would otherwise sit there uselessly.
 
@@ -394,7 +457,7 @@ Every setting that affects dashboard exposure lives in `conf.d/operation.conf` �
 
 Note that `--report-up` names a single fixed container (`COLLECTOR_CONTAINER_NAME`, default `collector-reconnaissance`) and publishes a single fixed port — it's meant to run once, not multiple times in parallel. Running several recons at once against different domains is fine without `--report-up` (per-target lock + anonymous containers + a WAL-mode results DB make that safe); bring up one shared dashboard afterward to see all of them together.
 
-### 5.6. The MCP server — on-demand only, via `--mcp-up`
+### 5.7. The MCP server — on-demand only, via `--mcp-up`
 
 `support/mcp/collector-mcp.py` (see `support/mcp/MCP.md`) exposes collector's results as MCP tools for an agent client. Normally an MCP client (Claude Desktop/Code) launches it itself over stdio — nothing in `collector`'s own CLI is involved. `-mu|--mcp-up` adds a second way to run it: as a long-lived `streamable-http` service managed exactly like the dashboard, for a client on another machine or just to keep it running independently of any one client's lifecycle.
 
@@ -414,13 +477,13 @@ One hard requirement unique to `--mcp-up`: `collector_mcp_transport` in `conf.d/
 
 Ports follow the same container-vs-host split as the dashboard above: `collector_mcp_container_port` (default `8010`) is the port `collector-mcp.py` binds to *inside* the container; `collector_mcp_host_address`/`collector_mcp_host_port` (defaulting to `0.0.0.0`/`collector_mcp_container_port`) are what gets published and printed in the "MCP server is up" message. `MCP_HOST_ADDRESS`/`MCP_HOST_PORT` environment variables override the latter pair for a single invocation, same pattern as `WEB_REPORT_HOST_ADDRESS`/`WEB_REPORT_HOST_PORT`.
 
-`--mcp-up` and `--report-up` share the SAME persistent container and name (`COLLECTOR_CONTAINER_NAME`) when both are passed — one container publishing both ports, not two containers. `--shutdown` always stops the whole container, both services included, whichever of the two (or both) happen to be running there — there is no narrower "stop just one service" mode (an earlier design had `--mcp-down` reach into the container surgically via `docker exec` while leaving web-report running; that asymmetry was removed in favor of one single "stop everything" flag, matching what `docker stop` already does). `collector`'s own SIGTERM trap calls `stop_web_report` and `stop_mcp_server` first, so this is graceful, not a kernel SIGKILL.
+`--mcp-up` and `--report-up` share the SAME persistent container and name (`COLLECTOR_CONTAINER_NAME`) when both are passed — one container publishing both ports, not two containers. `collector-docker --shutdown` (no scope, or `all`) stops the whole container, both services included — `collector`'s own SIGTERM trap calls `stop_web_report` and `stop_mcp_server` first, so this is graceful, not a kernel SIGKILL. To stop just one of the two without touching the other, use `collector-docker --shutdown report` or `collector-docker --shutdown mcp`: the wrapper runs `docker exec <container> /opt/collector/collector --report-down` (or `--mcp-down`) — internal flags, not listed in `--help`, that exist solely for this surgical `docker exec` — instead of stopping the whole container. This is a narrower "stop just one service" mode coming back (an earlier `--mcp-down` did something similar before), now reintroduced through `--shutdown`'s scopes instead of standalone flags on `collector-docker`'s own CLI.
 
 When combined with a recon target, ordering matters: `start_web_report` always runs before `start_mcp_server` at the tail of `domains_recon`/`url_recon` (see `functions/domains_recon.sh`/`functions/url_recon.sh`), so the dashboard's "is up" line reads before the MCP server's, regardless of which flag was typed first on the command line.
 
 `--report-up --mcp-up` passed together with no target flag is handled specially in `collector`: both services start in the **background**, and `collector` holds the process open afterward (`_collector_hold_for_dashboard` + `_collector_hold_for_mcp_server`) rather than `exec`-replacing itself with either service in the foreground — there's no way to `exec`-replace PID 1 with two programs at once, so running both requires this background+hold shape regardless of how `--shutdown` stops them later.
 
-### 5.7. Vhost-specific configuration (conf.d/functions.conf)
+### 5.8. Vhost-specific configuration (conf.d/functions.conf)
 
 Vhost discovery has its own tuning section in `conf.d/functions.conf`. `vhost_baseline_samples`/`vhost_connect_timeout`/`vhost_max_time`/`vhost_prefilter_timeout`/`vhost_fingerprint_cluster_min` are shared by both tools; `vhost_check_*` only matters with `-vc|--vhost-check`, `vhost_probe_*`/`vhost_use_ffuf` only with `-vp|--vhost-probe`:
 
@@ -449,9 +512,9 @@ Key behaviors controlled by these variables:
 - **Fingerprint-cluster dedup:** a target's "no such vhost" handler sometimes returns the exact same byte-identical page for every plausible-looking `Host` header — stable, so it clears the baseline+reproducibility bar for *every* candidate, but it's one generic page, not dozens of real applications. `vhost_dedupe_fingerprint_clusters()` (`functions/utils.sh`) drops every hit sharing an (IP, port, fingerprint) tuple hit by `vhost_fingerprint_cluster_min` or more distinct candidate hostnames — two or three real vhosts legitimately serving identical content (aliases of the same app) happens by chance; dozens of unrelated wordlist entries landing on the exact same bytes doesn't.
 - **ffuf mode:** setting `vhost_use_ffuf=yes` replaces the Bash-loop probe with a single `ffuf` invocation per (IP, port) pair — orders of magnitude faster for large wordlists. `-fs` gets the comma-separated size list from every baseline sample, and each candidate that clears ffuf's filter is still re-verified (size + hash + reproducibility) before making it into the result. Falls back to the Bash loop if `ffuf` is not in PATH.
 
-### 5.8. Progressive flow and resuming by stage
+### 5.9. Progressive flow and resuming by stage
 
-This section doesn't introduce any new artifact or rule — it's a quick-reference summary that gathers, into two tables and a list, flag combinations already documented in prose in §5.0-5.7 above. Where something was already explained in detail there, the text below points back instead of repeating it.
+This section doesn't introduce any new artifact or rule — it's a quick-reference summary that gathers, into two tables and a list, flag combinations already documented in prose in §5.0, §5.1 and §5.3-5.8 above. (§5.2, immediately before this one, already walked through a guided example of chained stages — table **A** below details what each flag used there adds.) Where something was already explained in detail, the text below points back instead of repeating it.
 
 **A. From the simplest command to the most complete**
 
@@ -459,13 +522,13 @@ Each row adds exactly one capability on top of the previous one. Confirm the rea
 
 | Command | What it adds over the previous row | New functions/artifacts |
 |---|---|---|
-| `collector-docker -d example.com --recon` | Starting point: pure perimeter recon | `subdomains_recon`, `joining_subdomains`, `diff_domains`, `organizing_subdomains`, `infra_data`, `takeover_scan`, `asn_sweep`+`ptr_sweep`, `nmap_scan`, `shodan_scan`, `s3_bucket_scan` → `domains_found.txt`, `domains_alive.txt`, `infra_*.txt`, `domains_takeover.txt` |
-| `... --webapp-discovery --webapp-short-detection` | Discovery of live web apps on the short port list | `webapp_alive`, `webapp_risky_content_scan`, `webapp_exposure_scan`, `graphql_introspection_scan`, `build_consolidated_urls`, `webapp_tech` → `webapp_consolidated.txt` |
+| `collector-docker -d example.com --recon` | Starting point: pure perimeter recon | `subdomains_recon`, `github_secrets_scan`, `joining_subdomains`, `diff_domains`, `organizing_subdomains`, `infra_data`, `infra_cloud_provider_label`, `takeover_scan`, `asn_sweep`+`ptr_sweep`, `nmap_scan`, `shodan_scan`, `s3_bucket_scan` → `domains_found.txt`, `domains_alive.txt`, `infra_*.txt`, `infra_cloud_providers.txt`, `domains_takeover.txt`, `s3_buckets_found.txt`, `github_secrets_findings.txt`, `github_derived_wordlist.txt` |
+| `... --webapp-discovery --webapp-short-detection` | Discovery of live web apps on the short port list | `webapp_alive`, `webapp_risky_content_scan`, `webapp_exposure_scan`, `graphql_introspection_scan`, `mcp_exposure_scan`, `webapp_security_headers_scan`, `webapp_cors_scan`, `webapp_http_methods_scan`, `build_consolidated_urls`, `webapp_tech` → `webapp_consolidated.txt`, `mcp_exposure_findings.txt`, `webapp_security_headers.txt`, `webapp_cors_findings.txt`, `webapp_dangerous_methods.txt`, `webapp_waf_detected.txt` |
 | `... --vhost-check --vhost-probe --vhost-probe-wordlist <file>` | Vhost discovery (two independent flags, both here) | `vhost_check`, `vhost_probe` → `vhost_subdomains_strong/weak.txt`, `vhost_probe_hits.txt`, `etc_hosts_file.txt` (feeds back into `build_consolidated_urls`) |
 | `... --webapp-enum --webapp-wordlists <file>` | Directory/file brute-force + screenshots | `webapp_enum`, `robots_txt`, `sitemap_xml`, `aquatone_screenshot`, `git_rebuild` (if any `.git/` is exposed) → `webapp/enum/`, `robots_urls.txt`, `sitemap_urls.txt`, `webapp/aquatone/` |
-| `... --webapp-crawler` | JS crawler, parameter mining, reflection scan | `crawler_js` (+ `beautify_js_files`/`deobfuscate_js_files`/`scan_js_api`/`scan_js_secrets`), `crawler_params` (+ `scan_js_params`), `extract_internal_packages`, `dependency_confusion_scan`, `webapp_reflection_scan`, `spider_src` → `webapp/javascript/`, `webapp_js_secrets.txt`, `webapp_js_params.txt`, `webapp_js_api*`, `webapp_reflection_candidates.txt` |
+| `... --webapp-crawler` | JS crawler, parameter mining, reflection scan | `crawler_js` (+ `beautify_js_files`/`deobfuscate_js_files`/`scan_js_api`/`scan_js_secrets`), `crawler_params` (+ `scan_js_params`), `extract_internal_packages`, `dependency_confusion_scan`, `webapp_reflection_scan`, `webapp_open_redirect_confirm`, `spider_src` → `webapp/javascript/`, `webapp_js_secrets.txt` (curated tier) + `webapp_js_secrets_imported.txt`/`webapp_pii.txt` (other tiers), `webapp_js_params.txt`, `webapp_js_api*`, `webapp_reflection_candidates.txt`, `webapp_open_redirect_confirmed.txt` |
 | `... --webapp-xss-confirm` | **Active exploitation, opt-in**: confirms with dalfox/sqlmap the candidates `webapp_reflection_scan` already flagged — doesn't re-scan the whole corpus | `webapp_xss_confirm` (dalfox), `webapp_sqli_confirm` (sqlmap) → `webapp_xss_confirmed.txt`, `webapp_sqli_confirmed.txt` |
-| `... --webapp-scan` | Vulnerability scan against the consolidated list | `nuclei_scan`, `nuclei_scan_by_stack` → `scan/nuclei/nuclei_scan.result`, `nuclei_web_fuzzing.result` |
+| `... --webapp-scan` | Vulnerability scan against the consolidated list | `nuclei_scan`, `nuclei_scan_by_stack`, `nuclei_cve_enrich` → `scan/nuclei/nuclei_scan.result`, `nuclei_web_fuzzing.result`, `nuclei_cve_enrichment.txt` |
 | `collector-docker --report-up --watch` (no target flag; every already-known target needs to have run at least once before, with any subset of the rows above) | Keeps the dashboard up and starts periodically re-running recon for **every** target already present in the `targets` table, reusing each target's own recon-shaping flags from its last run (persisted in `targets.last_recon_args`) — no need to re-invoke `collector-docker` every cycle | `start_web_report`, `_collector_watch_loop_start` → `_collector_watch_cycle` (every `watch_interval_hours`, default 24h in `conf.d/operation.conf`) fires `collector -d <target> <last flags>` per target |
 
 The last row is the most complete combination in a different sense: it doesn't add one more scan stage, it adds automating the repetition of any of the stages above indefinitely, with no operator present.
@@ -480,9 +543,9 @@ Every reuse below depends on the most recent `recon_YYYYMMDD/` (or `url_YYYYMMDD
 | Already have `-wd`, now just want `-wc` | `collector-docker -d example.com --webapp-crawler` | `webapp_consolidated.txt` from a previous `-wd` | *"The -wc\|--webapp-crawler option requires -wd\|--webapp-discovery to discover web applications first. Run with -wd\|--webapp-discovery (and -wsd, -wld, or -wcp) to generate webapp_consolidated.txt, then run crawler."* |
 | Just want `-ws` (nuclei) against existing URLs | `collector-docker -d example.com --webapp-scan` | `webapp_consolidated.txt` from a previous `-wd` | *"The -ws\|--webapp-scan option requires -wd\|--webapp-discovery to discover web applications first. Run with -wd\|--webapp-discovery (and -wsd, -wld, or -wcp) to generate webapp_consolidated.txt, then run scan."* |
 | Just want `-we` (directory/file fuzzing) in isolation | `collector-docker -d example.com --webapp-enum --webapp-wordlists /opt/collector/wordlists/common.txt` | `webapp_consolidated.txt` from a previous `-wd` **and** `-ww` on the same invocation | *"The -we\|--webapp-enum option requires -wd\|--webapp-discovery to discover web applications first..."* (missing `webapp_consolidated.txt`) or *"The -we\|--webapp-enum option requires at least one wordlist for directory and file discovery. Add -ww\|--webapp-wordlists /path/to/wordlist to specify wordlists for enumeration."* (missing `-ww`) |
-| Just want the dashboard up against existing results, no new recon | `collector-docker --report-up` | an existing `collector-results` under `support/database/` | `run_web_report`'s message: *"${tag}: ${collector_db_name} not found at ${db}."* followed by *"no scan has completed on this outputs dir, so there is nothing to render."* (see §5.5) |
-| Just want the MCP server, no recon | `collector-docker --mcp-up` | `collector_mcp_transport="streamable-http"` in `conf.d/operation.conf` (default is `"stdio"`) | *"${tag}: collector_mcp_transport is '${collector_mcp_transport}', not 'streamable-http'."* followed by the hint to fix the config (see §5.6) |
-| `-sd\|--shutdown` used alone | `collector-docker --shutdown` | nothing — it stops whatever is up (dashboard and/or MCP), a no-op for whatever is already stopped | combining it with any other flag is rejected: *"-sd\|--shutdown must be used alone, with no other parameters."* (checked both by `collector-docker` on the host and by `collector` inside the container — see §5.5) |
+| Just want the dashboard up against existing results, no new recon | `collector-docker --report-up` | an existing `collector-results` under `support/database/` | `run_web_report`'s message: *"${tag}: ${collector_db_name} not found at ${db}."* followed by *"no scan has completed on this outputs dir, so there is nothing to render."* (see §5.6) |
+| Just want the MCP server, no recon | `collector-docker --mcp-up` | `collector_mcp_transport="streamable-http"` in `conf.d/operation.conf` (default is `"stdio"`) | *"${tag}: collector_mcp_transport is '${collector_mcp_transport}', not 'streamable-http'."* followed by the hint to fix the config (see §5.7) |
+| `-sd\|--shutdown` used alone (optionally with a scope: `recon\|url\|report\|mcp\|domain-list\|all`) | `collector-docker --shutdown` (or `--shutdown report`/`mcp`/`recon`/`url`/`domain-list`) | nothing — stops whatever is up within the requested scope (`all` by default), a no-op for whatever is already stopped | combining it with any other flag is rejected: *"-sd\|--shutdown must be used alone, with no other parameters."* (checked both by `collector-docker` on the host and by `collector` inside the container — see §5.6) |
 | Just validate config, no traffic generated | — | see **§5.1** (`-dr\|--dry-run`) — not repeated here | — |
 
 **C. Flag dependency rules — quick reference**
@@ -493,10 +556,10 @@ Every reuse below depends on the most recent `recon_YYYYMMDD/` (or `url_YYYYMMDD
 - `-wxc|--webapp-xss-confirm` only fires when paired with `-wc|--webapp-crawler` — without the crawler there's no `webapp_reflection_candidates.txt` to confirm, so the flag simply has no effect on its own (there's no dedicated check rejecting the combination; the real gate is that `webapp_xss_confirm_check` is only consulted inside the crawler blocks in `functions/domains_recon.sh`).
 - `-w|--watch` is only accepted paired with `-ru|--report-up` **and** no target flag (`-d`/`-dl`/`-u`) at all — any other combination is rejected: *"The -w\|--watch option requires -ru\|--report-up — a watch cycle is only useful while the dashboard container stays up to run it."*
 - `-ru|--report-up` and `-mu|--mcp-up` alone (no target flag) trigger no recon at all — they only bring up the corresponding service against whatever already exists in `support/database/`.
-- `-sd|--shutdown` must be used alone — any other flag alongside it is rejected with a usage error, checked both by `collector-docker` (host) and by `collector` (inside the container).
+- `-sd|--shutdown` must be used alone, optionally followed by a scope (`recon|url|report|mcp|domain-list|all`, default `all`) — any other flag alongside it is rejected with a usage error, checked both by `collector-docker` (host) and by `collector` (inside the container).
 
 ## 6. Further details
 
-For the full reference of every flag, the wrapper's environment variables (`COLLECTOR_IMAGE`, `OUTPUTS_DIR`, `WORDLISTS_DIR`, `DATABASE_DIR`, `CONF_D_DIR`, `WEB_REPORT_HOST_ADDRESS`, `WEB_REPORT_HOST_PORT`, `MCP_HOST_ADDRESS`, `MCP_HOST_PORT`, `NOTIFY_CONFIG`), the `conf.d/*.conf` parameters (timeouts, threads, port lists, API keys, Cloudflare quick-tunnel options), the cron/systemd templates, the `projectdiscovery/notify` integration, the SQLite schema and ready-made queries, **see the `README.md` in the collector repository**.
+For the full reference of every flag, the wrapper's environment variables (`COLLECTOR_IMAGE`, `OUTPUTS_DIR`, `WORDLISTS_DIR`, `DATABASE_DIR`, `CONF_D_DIR`, `WEB_REPORT_HOST_ADDRESS`, `WEB_REPORT_HOST_PORT`, `MCP_HOST_ADDRESS`, `MCP_HOST_PORT`, `TZ`, `NOTIFY_CONFIG`), the `conf.d/*.conf` parameters (timeouts, threads, port lists, API keys, Cloudflare quick-tunnel options), the cron/systemd templates, the `projectdiscovery/notify` integration, the SQLite schema and ready-made queries, **see the `README.md` in the collector repository**.
 
 > **Warning:** collector generates a significant amount of traffic. Use only against targets you have explicit authorization to test.

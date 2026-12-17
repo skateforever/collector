@@ -10,6 +10,51 @@
 #                                                           #
 #############################################################
 
+# CLI option registry — single source of truth for collector's options.
+# collector-docker sources this file and reads these arrays directly; flat
+# indexed arrays only (host may be bash 3.2: no associative arrays/mapfile).
+collector_options=()
+collector_options+=(-d --domain -dd --delete-domains -dl --domain-list -dr --dry-run -ed --exclude-domains -el --exclude-domain-list -h --help)
+collector_options+=(-l --limit-urls -md --mcp-down -mu --mcp-up -p --proxy -r --recon -rd --report-down -ru --report-up)
+collector_options+=(-s --subdomain-brute -sd --shutdown -u --url -vc --vhost-check -vp --vhost-probe -vpw --vhost-probe-wordlist)
+collector_options+=(-w --watch -wc --webapp-crawler -wcp --webapp-common-ports -wd --webapp-discovery -we --webapp-enum)
+collector_options+=(-wld --webapp-long-detection -ws --webapp-scan -wsd --webapp-short-detection -ww --webapp-wordlists -wxc --webapp-xss-confirm)
+collector_shutdown_scopes=(recon url report mcp domain-list all)
+collector_docker_image_subcommands=(update build-only pull create rm remove)
+collector_option_in(){
+    local needle="$1" _option
+    shift
+    for _option in "$@"; do
+        [[ "${_option}" == "${needle}" ]] && return 0
+    done
+    return 1
+}
+
+collector_option_takes_value() {
+    case "$1" in
+        -d|--domain|-dd|--delete-domains|-dl|--domain-list|-ed|--exclude-domains|-el|--exclude-domain-list|-l|--limit-urls|-p|--proxy|-s|--subdomain-brute|-u|--url|-vpw|--vhost-probe-wordlist|-ww|--webapp-wordlists)
+            return 0 ;;
+    esac
+    return 1
+}
+
+collector_option_skip_replay() {
+    case "$1" in
+        -d|--domain|-dd|--delete-domains|-dl|--domain-list|-ed|--exclude-domains|-el|--exclude-domain-list|-u|--url|-dr|--dry-run|-md|--mcp-down|-mu|--mcp-up|-rd|--report-down|-ru|--report-up|-sd|--shutdown|-w|--watch)
+            return 0 ;;
+    esac
+    return 1
+}
+
+collector_target_scope() {
+    case "$1" in
+        -d|--domain)       printf '%s' "recon" ;;
+        -dl|--domain-list) printf '%s' "domain-list" ;;
+        -u|--url)          printf '%s' "url" ;;
+        *) return 1 ;;
+    esac
+}
+
 # Validates a domain/hostname string before it is interpolated into URLs
 # and filesystem paths. Allows: letters, digits, hyphen, underscore, dot.
 # Rejects path separators, shell metacharacters, whitespace, schemes, etc.
@@ -32,32 +77,17 @@ validate_domain(){
 }
 
 check_argument(){
-    # local arrays — rebuild from scratch on each call (was accumulating across
-    # successive invocations because it was global, but the logic never relied
-    # on the accumulation).
-    local options=()
-    options+=(-d --domain -dl --domain-list -ed --exclude-domains -el --exclude-domain-list -h --help)
-    options+=(-l --limit-urls -mu --mcp-up -p --proxy -r --recon -ru --report-up -s --subdomain-brute -sd --shutdown -u --url)
-    options+=(-vc --vhost-check -vp --vhost-probe -vpw --vhost-probe-wordlist -wc --webapp-crawler -wd --webapp-discovery -we --webapp-enum -ws --webapp-scan)
-    options+=(-wcp --webapp-common-ports -wld --webapp-long-detection -wsd --webapp-short-detection -ww --webapp-wordlists -dr --dry-run)
-    options+=(-wxc --webapp-xss-confirm -w --watch)
     local argument=$2
-    local option
     if [[ -z "${argument}" ]]; then
         echo -e "The argument of ${yellow}\"$1\"${reset} it can not be ${red}\"empty\"${reset} or you forgot to inform it, please, ${yellow}specify a valid one${reset}.\n"
         usage
-    else
-        for option in "${options[@]}"; do
-            if [[ "${option}" == "${argument}" ]]; then
-                echo -e "The argument of ${yellow}\"$1\"${reset} it can not be ${red}\"$2\"${reset}, please, ${yellow}specify a valid one${reset}.\n"
-                usage
-            fi
-        done
+    elif collector_option_in "${argument}" "${collector_options[@]}"; then
+        echo -e "The argument of ${yellow}\"$1\"${reset} it can not be ${red}\"$2\"${reset}, please, ${yellow}specify a valid one${reset}.\n"
+        usage
     fi
 }
 
 menu(){
-    local args=("$@")
     args_count="$#"   # GLOBAL — lido por check_parameter_dependency() em check_execution.sh
     # recon_replay_args — GLOBAL array, item 3.5's --watch daemon replay
     # input: every recon-SHAPING flag (and its value, for the ones that
@@ -84,29 +114,28 @@ menu(){
     local _i=0 _tok
     while [[ "${_i}" -lt "${#_menu_args[@]}" ]]; do
         _tok="${_menu_args[${_i}]}"
-        case "${_tok}" in
-            # Drop the flag AND its value — target-selection, replaced by
-            # the watch loop's own fresh -d <domain>.
-            -d|--domain|-dl|--domain-list|-u|--url|-ed|--exclude-domains|-el|--exclude-domain-list)
+        if collector_option_skip_replay "${_tok}"; then
+            # Drop the flag alone (lifecycle/meta) or with its value
+            # (target-selection) — never replayed by --watch.
+            if collector_option_takes_value "${_tok}"; then
                 ((_i += 2))
-                ;;
-            # Drop the flag alone — lifecycle/meta, never replayed.
-            -ru|--report-up|-mu|--mcp-up|-sd|--shutdown|-dr|--dry-run|-w|--watch)
+            else
                 ((_i += 1))
-                ;;
-            # Keep the flag AND its value — recon-shaping, takes one token.
-            -l|--limit-urls|-p|--proxy|-s|--subdomain-brute|-vpw|--vhost-probe-wordlist|-ww|--webapp-wordlists)
-                recon_replay_args+=("${_tok}" "${_menu_args[$((_i + 1))]}")
-                ((_i += 2))
-                ;;
-            # Keep the flag alone — recon-shaping, no value.
-            *)
-                recon_replay_args+=("${_tok}")
-                ((_i += 1))
-                ;;
-        esac
+            fi
+        elif collector_option_takes_value "${_tok}"; then
+            recon_replay_args+=("${_tok}" "${_menu_args[$((_i + 1))]}")
+            ((_i += 2))
+        else
+            recon_replay_args+=("${_tok}")
+            ((_i += 1))
+        fi
     done
     while [ $# -ne 0 ]; do
+        # The option registry is authoritative for what exists.
+        if ! collector_option_in "$1" "${collector_options[@]}"; then
+            echo -e "You are specifying the parameter ${yellow}$1${reset}, which is invalid.\n"
+            usage
+        fi
         case $1 in
             -d|--domain)
                 check_argument "$1" "$2"
@@ -116,6 +145,25 @@ menu(){
                 domain="$2"
                 domain_check="yes"
                 [[ -n "${domain}" && "${domain_check}" == "yes" ]] && directory_structure="domain"
+                shift 2
+                ;;
+            -dd|--delete-domains)
+                check_argument "$1" "$2"
+                IFS="," read -ra _dd_parts <<< "$2"
+                local _dd
+                for _dd in "${_dd_parts[@]}"; do
+                    _dd="${_dd//[[:space:]]/}"
+                    if [[ -z "${_dd}" ]]; then
+                        echo -e "Empty domain in ${yellow}\"$1\"${reset} value — use comma-separated domains.\n"
+                        usage
+                    fi
+                    if ! validate_domain "${_dd}"; then
+                        usage
+                    fi
+                    delete_domains+=("${_dd}")
+                done
+                delete_domains_check="yes"
+                delete_domains_tokens=$((delete_domains_tokens + 2))
                 shift 2
                 ;;
             -dl|--domain-list)
@@ -269,6 +317,33 @@ menu(){
                 # service isn't running). Also handled early in collector;
                 # no target needed.
                 shutdown_check="yes"
+                shift
+                ;;
+            -rd|--report-down)
+                # Internal-only, undocumented in --help: stops ONLY the
+                # web-report dashboard (stop_web_report), leaving the MCP
+                # server (if also running in this same container) alone.
+                # Reintroduced solely so collector-docker's host-side
+                # `--shutdown report` scope can reach it via `docker exec
+                # <container> /opt/collector/collector --report-down`
+                # without tearing down the whole container the way
+                # -sd|--shutdown does — there's no reason for an operator
+                # to type this directly, so it's deliberately left out of
+                # usage()'s listed options. Same "must be used alone" rule
+                # as -sd|--shutdown, enforced in collector.
+                report_down_check="yes"
+                shift
+                ;;
+            -md|--mcp-down)
+                # Internal-only, undocumented in --help: stops ONLY the MCP
+                # server (stop_mcp_server), leaving the web-report dashboard
+                # (if also running in this same container) alone. Same
+                # rationale and "must be used alone" rule as
+                # -rd|--report-down above — reachable only via
+                # collector-docker's host-side `--shutdown mcp` scope
+                # through `docker exec <container> /opt/collector/collector
+                # --mcp-down`.
+                mcp_down_check="yes"
                 shift
                 ;;
             -u|--url)

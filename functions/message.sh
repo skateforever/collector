@@ -30,7 +30,6 @@ message(){
         # anything of substance to print after this line anyway.
         _collector_final_message="${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} The reconnaissance on ${yellow}${target}${reset} ${green}finished!${reset}"
         echo -e "${_collector_final_message}"
-        [[ -n "${log_execution_file:-}" ]] && echo -e "${_collector_final_message}" >> "${log_execution_file}"
         # message() usually runs inside domains_recon()/url_recon()'s own
         # subshell (their body is wrapped in one so cleanup_on_exit/tee
         # scope correctly) — a subshell is a forked child, so the variable
@@ -48,7 +47,6 @@ message(){
         # immediately now instead of deferred to cleanup_global.
         _collector_final_message="${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} The reconnaissance on ${yellow}${target}${reset} ${red}failed!${reset}"
         echo -e "${_collector_final_message}"
-        [[ -n "${log_execution_file:-}" ]] && echo -e "${_collector_final_message}" >> "${log_execution_file}"
         [[ -n "${output_dir:-}" ]] && printf '%s' "${_collector_final_message}" > "${output_dir}/.final_message.$$" 2>/dev/null
         echo "The reconnaissance on ${target} failed at $(date +"%Y%m%d %H:%M")!" | notify "${notify_options[@]}" -id "${notify_recon_channel}" > /dev/null 2>&1
     fi

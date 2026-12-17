@@ -1,185 +1,83 @@
 #!/bin/bash
-# collector-docker — run AND manage the collector Docker image.
-#
-# This file has two independent halves. Only ONE runs per invocation,
-# decided by whether the first argument is -i or --image (every real
-# collector flag starts with '-', so this keeps the two halves consistent
-# with each other and with the rest of the collector CLI):
-#
-#   ┌─ SECTION 1: IMAGE MANAGEMENT ──────────────────────────────────────┐
-#   │ collector-docker -i|--image <subcommand> [--no-cache|--progress=X|--force-build|--force] │
-#   │                                                                     │
-#   │   update       Pull latest changes, rebuild only if a structural   │
-#   │                 file changed (Dockerfile*, check_binaries.sh)      │
-#   │   build-only   Skip git pull, rebuild the image (uses Docker's     │
-#   │                 build cache)                                       │
-#   │   pull         Pull latest changes without rebuilding              │
-#   │   create       Full clean rebuild from scratch: --no-cache --pull, │
-#   │                 ignores git entirely                               │
-#   │   rm|remove    Remove the local image (docker rmi)                 │
-#   │                                                                     │
-#   │ update/build-only/pull/create must be run from inside the repo     │
-#   │ checkout (need .git and the Dockerfile as build context); rm/remove│
-#   │ only need Docker. Unaffected by where collector-docker itself is   │
-#   │ installed for SECTION 2 below.                                     │
-#   └─────────────────────────────────────────────────────────────────────┘
-#
-#   ┌─ SECTION 2: CONTAINER RUN (default) ──────────────────────────────┐
-#   │ collector-docker -d example.com --recon --webapp-discovery ...   │
-#   │ collector-docker -dl /opt/collector/outputs/targets.list --recon │
-#   │ collector-docker --help                                          │
-#   │                                                                    │
-#   │ Wrapper that injects the standard volumes/port and forwards every │
-#   │ argument straight to the collector CLI inside the container.      │
-#   └────────────────────────────────────────────────────────────────────┘
-#
-# Default path resolution (hybrid, SECTION 2 only):
-#   1. If the script is running from a repo checkout (i.e. conf.d/
-#      lives next to the script itself), the defaults point at that
-#      checkout — you can run it straight after 'git clone' with no sudo
-#      and no need to copy anything into /opt/.
-#   2. Otherwise (typical when the binary was installed into
-#      /usr/local/bin/), the defaults fall back to /opt/collector/, which
-#      is the layout expected when you run 'sudo install ...'.
-#   Any variable below can be overridden explicitly in the environment
-#   to point at a different path.
-#
-# Volume mounts strategy (SECTION 2 only):
-#   Scripts (collector, functions/, scans/, sources/, support/runtime/)
-#   are mounted read-only from the host repo. This means any code change
-#   is immediately available without rebuilding the Docker image. The
-#   image only needs to be rebuilt when binaries/packages change (i.e.
-#   Dockerfile or check_binaries.sh modifications) — that's what
-#   `collector-docker -i update` detects automatically.
-#
-# Environment variables for overrides:
-#   COLLECTOR_IMAGE       — Docker image (default: collector:latest)
-#   DOCKERFILE            — Dockerfile to use for `-i|--image` subcommands (default: Dockerfile)
-#   BUILD_ARGS            — extra `docker build` arguments for `-i|--image` subcommands
-#   BUILD_PROGRESS        — docker build --progress mode (default: plain — verbose,
-#                           shows every step as it starts; use "auto" for the
-#                           interactive TTY UI back)
-#   OUTPUTS_DIR           — outputs directory (default: <root>/outputs)
-#   WORDLISTS_DIR         — wordlists directory (default: <root>/wordlists)
-#   DATABASE_DIR          — results DB directory (default: <root>/support/database,
-#                           i.e. mounted onto itself — same path host and container side) —
-#                           persists support/database/collector-results across
-#                           `docker run --rm` invocations; separate from OUTPUTS_DIR
-#                           since the DB isn't per-run recon output (see collector_db
-#                           in conf.d/operation.conf). Shared by the web-report
-#                           dashboard AND collector-mcp.py — a sibling of both
-#                           under support/, not nested inside either.
-#   WEB_REPORT_RUN_DIR    — web-report runtime directory (default: <root>/support/web-report/run,
-#                           mounted onto itself) —
-#                           persists support/web-report/run/web-report.{pid,log} across
-#                           `docker run --rm` invocations, same reasoning as
-#                           DATABASE_DIR (see functions/web_report.sh).
-#   CONF_D_DIR            — path to the conf.d/ directory (default: <root>/conf.d),
-#                           mounted whole so operation.conf, functions.conf,
-#                           and whichever of apis-recon.conf/apis-emails.conf
-#                           you've created from their *.conf.example templates
-#                           are all visible inside the container in one mount.
-#   ALERT_PROVIDER_TYPE   — alert provider type: discord, slack, teams, telegram, signal
-#                           (default: discord; read from conf.d/functions.conf if available)
-#   ALERT_PROVIDER_FILE   — path to alert provider config file
-#                           (default: <root>/{type}-provider.yaml — optional;
-#                           if missing, uses template baked into image)
-#   WEB_REPORT_HOST_ADDRESS — overrides web_report_host_address from
-#                           conf.d/operation.conf for this invocation only
-#                           (that file is the actual source of truth — see
-#                           its own comment on the variable). Set to the
-#                           machine's LAN/public IP, or 0.0.0.0 for every
-#                           interface, to reach the dashboard from another
-#                           machine. Only takes effect with -ru|--report-up.
-#   WEB_REPORT_HOST_PORT  — overrides web_report_host_port from
-#                           conf.d/operation.conf for this invocation only.
-#                           Set only if you need the externally-published
-#                           port to differ from the container's internal
-#                           web_report_container_port. Only takes
-#                           effect with -ru|--report-up.
-#   MCP_HOST_ADDRESS      — overrides collector_mcp_host_address from
-#                           conf.d/operation.conf for this invocation only
-#                           — same override pattern as WEB_REPORT_HOST_ADDRESS
-#                           above. Set to the machine's LAN/public IP, or
-#                           0.0.0.0 for every interface, to reach the MCP
-#                           server from another machine. Only takes effect
-#                           with -mu|--mcp-up.
-#   MCP_HOST_PORT         — overrides collector_mcp_host_port from
-#                           conf.d/operation.conf for this invocation only.
-#                           Set only if you need the externally-published
-#                           port to differ from the container's internal
-#                           collector_mcp_container_port. Same
-#                           container-vs-host-port split as
-#                           WEB_REPORT_HOST_PORT above. Only takes effect
-#                           with -mu|--mcp-up.
-#   MCP_RUN_DIR           — collector-mcp.py runtime directory (default:
-#                           <root>/support/mcp/run, mounted onto itself) —
-#                           persists support/mcp/run/collector-mcp.{pid,log}
-#                           across `docker run --rm` invocations, same
-#                           reasoning as WEB_REPORT_RUN_DIR (see
-#                           functions/mcp_server.sh).
-#   TZ                    — timezone for every timestamp collector logs/prints
-#                           (default: auto-detected from the host's
-#                           /etc/localtime; falls back to the image's own
-#                           default — UTC — if that detection fails)
-#
-# Configuration precedence (alert provider type):
-#   1. ALERT_PROVIDER_TYPE environment variable (if set)
-#   2. conf.d/functions.conf notify_config value (if available)
-#   3. Default: discord
-#
-# Configuration precedence (dashboard host address/port):
-#   1. WEB_REPORT_HOST_ADDRESS / WEB_REPORT_HOST_PORT environment
-#      variables (if set) — e.g. WEB_REPORT_HOST_ADDRESS=0.0.0.0 to
-#      publish on every interface
-#   2. web_report_host_address / web_report_host_port in
-#      conf.d/operation.conf — THE source of truth; every variable that
-#      changes collector's behavior belongs there, not hardcoded in this
-#      wrapper (this script only reads it, same as
-#      web_report_container_port below). An empty
-#      web_report_host_port falls back to web_report_container_port
-#      (same port, container and published side).
-#   3. Fallback if operation.conf can't be read: 127.0.0.1, port 8000
-#
-# Installation:
-#   sudo install -m 0755 collector-docker /usr/local/bin/collector-docker
-#   sudo mkdir -p /opt/collector/{outputs,wordlists}
-#   sudo cp -r conf.d /opt/collector/conf.d
+# collector-docker — run and manage the collector Docker image (host-side
+# wrapper around docker run/image management). Options, subcommands and
+# usage live in functions/menu.sh and functions/usage.sh; env vars, image
+# subcommands, --shutdown scopes and installation are documented in
+# README.md.
 
-# Real directory of this script (resolves symlinks and relative paths).
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# collector_path: collector tree root on the host — this script's directory
+# when conf.d/ sits next to it (repo checkout), otherwise /opt/collector
+# (installed layout). Same name/semantics as collector_path in the collector
+# script (/opt/collector inside the container).
+collector_path="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ ! -d "${collector_path}/conf.d" ]]; then
+    collector_path="/opt/collector"
+fi
+CONF_D_DIR="${CONF_D_DIR:-${collector_path}/conf.d}"
+
+# Read a single conf.d/operation.conf variable (plain NAME="value" or
+# NAME=value lines only — a deliberately dumb grep/sed reader, not a shell
+# parser). Every variable that changes collector's own behavior lives in
+# operation.conf (the single source of truth collector itself sources); this
+# wrapper only ever READS it, never hardcodes its own default out of sync
+# with that file.
+_read_operation_conf_var() {
+    local name="$1" operation_conf="${CONF_D_DIR}/operation.conf"
+    [[ -f "${operation_conf}" ]] || return 0
+    grep -E "^${name}=" "${operation_conf}" | tail -1 | sed -E "s/^${name}=\"?([^\"]*)\"?\$/\1/"
+}
+
+# Platform for docker build/run comes from conf.d/operation.conf's
+# collector_platform. "auto" (or empty) resolves the host's own architecture
+# from the Docker daemon (fallback uname); an explicit value or COLLECTOR_PLATFORM
+# in the environment overrides it for one invocation.
+_collector_docker_platform() {
+    local conf_platform="${COLLECTOR_PLATFORM:-$(_read_operation_conf_var collector_platform)}"
+    if [[ -n "${conf_platform}" && "${conf_platform}" != "auto" ]]; then
+        printf '%s' "${conf_platform}"
+        return 0
+    fi
+    local arch
+    arch="$(docker info --format '{{.Architecture}}' 2>/dev/null)"
+    [[ -n "${arch}" ]] || arch="$(uname -m)"
+    case "${arch}" in
+        x86_64|amd64) printf '%s' "linux/amd64" ;;
+        aarch64|arm64) printf '%s' "linux/arm64" ;;
+        *) printf '%s' "linux/amd64" ;;
+    esac
+}
+COLLECTOR_PLATFORM="$(_collector_docker_platform)"
+
+# Extra DNS resolvers appended to the container's /etc/resolv.conf after
+# Docker's own nameserver(s), from conf.d/operation.conf's collector_dns_servers
+# (space-separated); env COLLECTOR_DNS_SERVERS overrides one invocation. The
+# file is bind-mounted into the container because Docker's --dns replaces the
+# default resolver instead of appending to it.
+COLLECTOR_DNS_SERVERS="${COLLECTOR_DNS_SERVERS:-$(_read_operation_conf_var collector_dns_servers)}"
+
+# ---------------------------------------------------------------------------
+# CLI option registry — sourced from functions/menu.sh at startup, never
+# duplicated here. The collector container sources that exact file and reads
+# these same arrays; this wrapper reads them too, so it knows every valid
+# option/alias, arity, subcommand and scope without keeping its own copy of
+# the lists. Sourced up here (before SECTION 1) because the image-management
+# dispatch needs collector_option_in() immediately. menu.sh only defines
+# variables/functions at source time — nothing executes.
+# ---------------------------------------------------------------------------
+for _req_fn in menu.sh usage.sh; do
+    _req_file="${collector_path}/functions/${_req_fn}"
+    if [[ ! -s "${_req_file}" ]]; then
+        echo "collector-docker: ${_req_file} not found." >&2
+        echo "  collector-docker reads its CLI option registry/usage from functions/ — copy functions/ alongside conf.d/." >&2
+        exit 1
+    fi
+    source "${_req_file}"
+done
+unset _req_fn _req_file
 
 # ==============================================================================
 # SECTION 1 — IMAGE MANAGEMENT  (was the standalone collector-update script)
 # ==============================================================================
-
-_image_usage() {
-    cat <<EOF
-Usage: collector-docker -i|--image <subcommand> [--no-cache] [--force-build] [--force]
-
-Subcommands:
-  update       Pull latest changes, rebuild only if structural files changed
-  build-only   Skip git pull, rebuild the image (uses Docker's build cache)
-  pull         Pull latest changes without rebuilding
-  create       Full clean rebuild from scratch (--no-cache --pull), ignoring git
-  rm|remove    Remove the local image (docker rmi)
-
-Options:
-  --no-cache        Pass --no-cache to docker build (implied by 'create')
-  --progress=<mode> Docker build progress output: plain (default), auto, tty
-  --force-build     Rebuild even if no structural changes were detected (update only)
-  --force           Force removal even if a stopped container still references it (rm/remove only)
-
-The image is only rebuilt when structural files change (Dockerfiles, binary
-dependencies). Script changes are picked up automatically via host volume
-mounts (see SECTION 2 / 'collector-docker -d ...').
-
-Environment:
-  COLLECTOR_IMAGE=${COLLECTOR_IMAGE:-collector:latest}
-  DOCKERFILE=${DOCKERFILE:-Dockerfile}
-  BUILD_PROGRESS=${BUILD_PROGRESS:-plain}
-EOF
-}
 
 # Files that require a Docker image rebuild (binary/package changes).
 # Script-only changes are served via volume mounts and don't need a rebuild.
@@ -236,7 +134,7 @@ _image_build() {
     # diagnosable instead of just a spinner. Override with BUILD_PROGRESS=auto
     # if you want the interactive UI back.
     # shellcheck disable=SC2086
-    if ! docker build --progress="${BUILD_PROGRESS}" ${extra} ${BUILD_ARGS} -f "${DOCKERFILE}" -t "${COLLECTOR_IMAGE}" .; then
+    if ! docker build --platform "${COLLECTOR_PLATFORM}" --progress="${BUILD_PROGRESS}" ${extra} ${BUILD_ARGS} -f "${DOCKERFILE}" -t "${COLLECTOR_IMAGE}" .; then
         echo "collector-docker: build failed." >&2
         exit 1
     fi
@@ -271,14 +169,14 @@ _image_cmd() {
     shift || true
 
     case "${subcmd}" in
-        ""|-h|--help|help) _image_usage; exit 0 ;;
-        update|build-only|pull|create|rm|remove) ;;
-        *)
-            echo "collector-docker: unknown --image subcommand '${subcmd}'" >&2
-            _image_usage >&2
-            exit 1
-            ;;
+        ""|-h|--help|help)
+            collector_docker_image_usage; exit 0 ;;
     esac
+    if ! collector_option_in "${subcmd}" "${collector_docker_image_subcommands[@]}"; then
+        echo "collector-docker: unknown --image subcommand '${subcmd}'" >&2
+        collector_docker_image_usage >&2
+        exit 1
+    fi
 
     COLLECTOR_IMAGE="${COLLECTOR_IMAGE:-collector:latest}"
     DOCKERFILE="${DOCKERFILE:-Dockerfile}"
@@ -290,8 +188,8 @@ _image_cmd() {
     local arg
     for arg in "$@"; do
         case "${arg}" in
+            --progress=*)  BUILD_PROGRESS="${arg#*=}" ;;
             --no-cache)    BUILD_ARGS="--no-cache ${BUILD_ARGS}" ;;
-            --progress=*)  BUILD_PROGRESS="${arg#--progress=}" ;;
             --force-build) force_build=yes ;;
             --force)       force_rm="-f" ;;
             *)
@@ -301,11 +199,10 @@ _image_cmd() {
         esac
     done
 
-    # rm/remove don't need a git checkout or build context — skip straight
-    # to Docker. Everything else needs SCRIPT_DIR as the build/pull root.
-    if [[ "${subcmd}" != "rm" && "${subcmd}" != "remove" ]]; then
-        cd "${SCRIPT_DIR}" || exit 1
-    fi
+    case "${subcmd}" in
+        rm|remove) ;;
+        *) cd "${collector_path}" || exit 1 ;;
+    esac
 
     case "${subcmd}" in
         update)
@@ -339,55 +236,23 @@ _image_cmd() {
     exit 0
 }
 
-if [[ "${1:-}" == "-i" || "${1:-}" == "--image" ]]; then
-    shift
-    _image_cmd "$@"
-fi
-
-# Validate BEFORE doing any work (image checks, volume setup, docker run):
-# every real collector flag starts with '-' (see functions/menu.sh), and
-# image management is now -i|--image too, so a bare word here is never
-# valid — it's either a typo (e.g. "imagem create") or a plain mistake.
-# Catch it now with a precise error instead of falling through to checks
-# (like "is the image built?") that would report a misleading cause. An
-# empty $1 is fine (falls through to collector's own no-args usage screen).
-if [[ -n "${1:-}" && "${1:0:1}" != "-" ]]; then
-    echo "collector-docker: unknown command '$1'." >&2
-    echo "  did you mean '-i'/'--image'? Subcommands: --image <update|build-only|pull|create|rm|remove>" >&2
-    echo "  every collector flag starts with '-' — see 'collector-docker --help' (once the image is built)" >&2
-    exit 1
-fi
+case "${1:-}" in
+    -i|--image)
+        shift
+        _image_cmd "$@"
+        ;;
+esac
 
 # ==============================================================================
 # SECTION 2 — CONTAINER RUN  (original collector-docker behavior, unchanged)
 # ==============================================================================
 
-# Pick the default root: repo checkout if conf.d/ sits next to the
-# script, otherwise /opt/collector (installed layout).
-if [[ -d "${SCRIPT_DIR}/conf.d" ]]; then
-    DEFAULT_ROOT="${SCRIPT_DIR}"
-else
-    DEFAULT_ROOT="/opt/collector"
-fi
-
 COLLECTOR_IMAGE="${COLLECTOR_IMAGE:-collector:latest}"
-OUTPUTS_DIR="${OUTPUTS_DIR:-${DEFAULT_ROOT}/outputs}"
-WORDLISTS_DIR="${WORDLISTS_DIR:-${DEFAULT_ROOT}/wordlists}"
-DATABASE_DIR="${DATABASE_DIR:-${DEFAULT_ROOT}/support/database}"
-WEB_REPORT_RUN_DIR="${WEB_REPORT_RUN_DIR:-${DEFAULT_ROOT}/support/web-report/run}"
-MCP_RUN_DIR="${MCP_RUN_DIR:-${DEFAULT_ROOT}/support/mcp/run}"
-CONF_D_DIR="${CONF_D_DIR:-${DEFAULT_ROOT}/conf.d}"
-
-# Without this, every timestamp collector logs/prints (log_execution_file
-# lines, the history CSV, the dashboard) is in the container's default
-# clock — UTC, unless the image sets otherwise — instead of the host's
-# actual local time. /etc/localtime's symlink target encodes the zone name
-# after "zoneinfo/" on both Linux (/usr/share/zoneinfo/<zone>) and macOS
-# (/var/db/timezone/zoneinfo/<zone>), so this works on either without
-# hardcoding a path style. Silently falls back to the container's own
-# default (UTC) if detection fails or the image lacks tzdata — same as
-# before this existed, not a new failure mode.
-TZ="${TZ:-$(readlink /etc/localtime 2>/dev/null | sed -n 's#.*/zoneinfo/##p')}"
+OUTPUTS_DIR="${OUTPUTS_DIR:-${collector_path}/outputs}"
+WORDLISTS_DIR="${WORDLISTS_DIR:-${collector_path}/wordlists}"
+DATABASE_DIR="${DATABASE_DIR:-${collector_path}/support/database}"
+WEB_REPORT_RUN_DIR="${WEB_REPORT_RUN_DIR:-${collector_path}/support/web-report/run}"
+MCP_RUN_DIR="${MCP_RUN_DIR:-${collector_path}/support/mcp/run}"
 
 # Determine alert provider type
 # Priority: env var > conf.d/functions.conf > default
@@ -407,19 +272,670 @@ get_alert_provider_type() {
 }
 
 ALERT_PROVIDER_TYPE="$(get_alert_provider_type)"
-ALERT_PROVIDER_FILE="${ALERT_PROVIDER_FILE:-${DEFAULT_ROOT}/${ALERT_PROVIDER_TYPE}-provider.yaml}"
+ALERT_PROVIDER_FILE="${ALERT_PROVIDER_FILE:-${collector_path}/${ALERT_PROVIDER_TYPE}-provider.yaml}"
 
-# Read a single conf.d/operation.conf variable (plain NAME="value" or
-# NAME=value lines only — this is a deliberately dumb grep/sed reader,
-# not a shell parser). Every variable that changes collector's own
-# behavior lives in operation.conf (the single source of truth collector
-# itself sources); this wrapper only ever READS it, never hardcodes its
-# own default out of sync with that file. Same pattern already used for
-# notify_config above.
-_read_operation_conf_var() {
-    local name="$1" operation_conf="${CONF_D_DIR}/operation.conf"
-    [[ -f "${operation_conf}" ]] || return 0
-    grep -E "^${name}=" "${operation_conf}" | tail -1 | sed -E "s/^${name}=\"?([^\"]*)\"?\$/\1/"
+# ---------------------------------------------------------------------------
+# Host-side presentation: colors come from conf.d/operation.conf (the single
+# source of truth) read through _read_operation_conf_var — only the color
+# variables are needed here, so there is no reason to source the whole file.
+# functions/utils.sh provides banner().
+# ---------------------------------------------------------------------------
+green="$(_read_operation_conf_var green)"
+red="$(_read_operation_conf_var red)"
+reset="$(_read_operation_conf_var reset)"
+yellow="$(_read_operation_conf_var yellow)"
+if [[ -s "${collector_path}/functions/utils.sh" ]]; then
+    source "${collector_path}/functions/utils.sh"
+fi
+
+_collector_docker_cli_fail() {
+    local msg="$1"
+    type banner >/dev/null 2>&1 && banner
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} collector-docker: ${msg}" >&2
+    echo "" >&2
+    collector_docker_usage
+    exit 1
+}
+
+# _collector_docker_validate_args — validates argv once against menu.sh's
+# registry and records what the wrapper needs (service flags, target scope,
+# --shutdown scope, -dl file) so later sections don't walk "$@" again.
+has_target_flag=no
+want_report_up=no
+want_mcp_up=no
+want_shutdown=no
+target_scope=""
+dl_file=""
+
+_collector_docker_validate_args() {
+    local -a _args=("$@")
+    local _i=0 _argc="${#_args[@]}" _tok _next _image_subcommands _ts
+    _image_subcommands="$(IFS='|'; printf '%s' "${collector_docker_image_subcommands[*]}")"
+    while [[ "${_i}" -lt "${_argc}" ]]; do
+        _tok="${_args[${_i}]}"
+        if [[ "${_tok:0:1}" != "-" ]]; then
+            _collector_docker_cli_fail "unknown command '${_tok}'.
+  did you mean '-i'/'--image'? Subcommands: --image <${_image_subcommands}>
+  every collector flag starts with '-' — see 'collector-docker --help' (once the image is built)"
+        fi
+        if ! collector_option_in "${_tok}" "${collector_options[@]}"; then
+            _collector_docker_cli_fail "invalid option '${_tok}'."
+        fi
+        case "${_tok}" in
+            -sd|--shutdown)
+                want_shutdown=yes
+                _i=$(( _i + 1 ))
+                if [[ "${_i}" -lt "${_argc}" ]]; then
+                    _next="${_args[${_i}]}"
+                    [[ "${_next:0:1}" != "-" ]] && _i=$(( _i + 1 ))
+                fi
+                continue
+                ;;
+            -ru|--report-up) want_report_up=yes ;;
+            -mu|--mcp-up)    want_mcp_up=yes ;;
+        esac
+        if _ts="$(collector_target_scope "${_tok}")"; then
+            has_target_flag=yes
+            target_scope="${_ts}"
+        fi
+        if collector_option_takes_value "${_tok}"; then
+            if [[ $((_i + 1)) -ge "${_argc}" ]]; then
+                _collector_docker_cli_fail "option '${_tok}' requires an argument."
+            fi
+            _next="${_args[$((_i + 1))]}"
+            if [[ -z "${_next}" ]] || collector_option_in "${_next}" "${collector_options[@]}"; then
+                _collector_docker_cli_fail "option '${_tok}' requires a valid argument (got '${_next}')."
+            fi
+            case "${_tok}" in
+                -dl|--domain-list) dl_file="${_next}" ;;
+            esac
+            _i=$(( _i + 2 ))
+            continue
+        fi
+        _i=$(( _i + 1 ))
+    done
+}
+
+_collector_docker_validate_args "$@"
+
+# Without this, every timestamp collector logs/prints (log_execution_file
+# lines, the history CSV, the dashboard) is in the container's default
+# clock — UTC, unless the image sets otherwise — instead of the
+# operator's actual local time. Priority: TZ environment variable (set
+# at invocation) > conf.d/operation.conf's collector_container_tz (pins
+# a timezone regardless of which machine runs collector-docker — e.g. a
+# VPS in a different timezone than the operator) > auto-detected from
+# the host's own /etc/localtime. /etc/localtime's symlink target encodes
+# the zone name after "zoneinfo/" on both Linux
+# (/usr/share/zoneinfo/<zone>) and macOS (/var/db/timezone/zoneinfo/<zone>),
+# so the auto-detect fallback works on either without hardcoding a path
+# style. Silently falls back to the container's own default (UTC) if
+# every source above is empty/detection fails or the image lacks tzdata
+# — same as before this existed, not a new failure mode.
+TZ="${TZ:-$(_read_operation_conf_var collector_container_tz)}"
+TZ="${TZ:-$(readlink /etc/localtime 2>/dev/null | sed -n 's#.*/zoneinfo/##p')}"
+
+# -dl|--domain-list (docs/TODO.md item 3) — real parallel Docker
+# containers per domain, one `docker run -d --name collector-dl-<domain>`
+# each, throttled by collector_domainlist_max_parallel, instead of
+# forwarding the whole list into ONE container that loops internally
+# (the collector-side -dl loop in collector:599-675 still exists as a
+# fallback for someone exec'ing into a container manually — this
+# wrapper is now the normal path). Deliberately scoped to the plain
+# case only: the caller (right before the final `exec docker run` below)
+# only takes this branch when --report-up/--mcp-up/--shutdown are ALL
+# absent — combining real multi-container -dl with a persistent
+# dashboard/MCP container is a separate design question, not tackled
+# here, so that combination still falls through to today's
+# single-container behavior.
+#
+# docker_common_args/COLLECTOR_IMAGE/OUTPUTS_DIR referenced
+# below aren't assigned yet at this point in the file — fine, bash only
+# resolves them when this function actually RUNS (after the call site
+# near the bottom, by which point they're all set).
+_collector_dl_run() {
+    local dl_file="$1"
+    shift
+    # "$@" here is still the FULL original argument list (collector-docker
+    # was called with -dl <file> among other flags) — drop just those two
+    # tokens, keep every other flag to replay per-domain with -d instead.
+    local -a base_args=()
+    local skip_next=no a
+    for a in "$@"; do
+        if [[ "${skip_next}" == "yes" ]]; then
+            skip_next=no
+            continue
+        fi
+        if [[ "${a}" == "-dl" || "${a}" == "--domain-list" ]]; then
+            skip_next=yes
+            continue
+        fi
+        base_args+=("${a}")
+    done
+
+    if [[ ! -s "${dl_file}" ]]; then
+        echo "collector-docker: domain list not found or empty: ${dl_file}" >&2
+        exit 1
+    fi
+
+    local max_parallel
+    max_parallel="$(_read_operation_conf_var collector_domainlist_max_parallel)"
+    [[ "${max_parallel}" =~ ^[0-9]+$ && "${max_parallel}" -ge 1 ]] || max_parallel=1
+
+    local -a dl_queue=()
+    local domain
+    while IFS= read -r domain; do
+        domain="${domain//[[:space:]]/}"
+        [[ -z "${domain}" || "${domain}" =~ ^[[:space:]]*# ]] && continue
+        dl_queue+=("${domain}")
+    done < "${dl_file}"
+
+    local dl_total="${#dl_queue[@]}"
+    if [[ "${dl_total}" -eq 0 ]]; then
+        echo "collector-docker: no domains found in ${dl_file}" >&2
+        exit 1
+    fi
+    local dl_input_total="${dl_total}"
+
+    # Canonical base for this list's companion files (.skipped/.valid/.failed):
+    # strip a trailing .failed/.skipped/.valid or, failing that, the last
+    # extension from the BASENAME only (a dot in a parent directory must not
+    # be eaten) — targets.list, targets.failed, targets.valid and
+    # targets.skipped all map back to the same stem.
+    local _dl_dir _dl_base _dl_stem
+    _dl_dir="$(dirname "${dl_file}")"
+    _dl_base="$(basename "${dl_file}")"
+    case "${_dl_base}" in
+        *.failed)  _dl_stem="${_dl_base%.failed}" ;;
+        *.skipped) _dl_stem="${_dl_base%.skipped}" ;;
+        *.valid)   _dl_stem="${_dl_base%.valid}" ;;
+        *)         _dl_stem="${_dl_base%.*}" ;;
+    esac
+    [[ -n "${_dl_stem}" ]] || _dl_stem="${_dl_base}"
+    local _dl_prefix
+    if [[ "${_dl_dir}" == "." ]]; then
+        _dl_prefix="${_dl_stem}"
+    else
+        _dl_prefix="${_dl_dir}/${_dl_stem}"
+    fi
+    local dl_skipped_file="${_dl_prefix}.skipped"
+    local dl_valid_file="${_dl_prefix}.valid"
+    local dl_failed_file="${_dl_prefix}.failed"
+
+    local -a _dl_existing_lists=()
+    [[ -e "${dl_valid_file}" ]] && _dl_existing_lists+=("${dl_valid_file}")
+    [[ -e "${dl_skipped_file}" ]] && _dl_existing_lists+=("${dl_skipped_file}")
+    if [[ "${#_dl_existing_lists[@]}" -gt 0 ]]; then
+        type banner >/dev/null 2>&1 && banner
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} collector-docker: stale validation file(s) found — remove them before running -dl again:" >&2
+        local _dl_existing
+        for _dl_existing in "${_dl_existing_lists[@]}"; do
+            echo -e "${yellow}  ${_dl_existing}${reset}" >&2
+        done
+        echo -e "${green}  rm -f ${_dl_existing_lists[*]}${reset}" >&2
+        exit 1
+    fi
+
+    # Command shown in the single dashboard (during validation and after):
+    # built before validating so it already points at <stem>.valid — the
+    # input path is replaced after -dl|--domain-list.
+    local -a _dl_rebuilt=()
+    local _dl_replace_next=no _dl_arg
+    for _dl_arg in "$@"; do
+        if [[ "${_dl_replace_next}" == "yes" ]]; then
+            _dl_rebuilt+=("${dl_valid_file}")
+            _dl_replace_next=no
+            continue
+        fi
+        _dl_rebuilt+=("${_dl_arg}")
+        if [[ "${_dl_arg}" == "-dl" || "${_dl_arg}" == "--domain-list" ]]; then
+            _dl_replace_next=yes
+        fi
+    done
+    DL_INVOCATION_CMD="$(printf '%q ' "$0" "${_dl_rebuilt[@]}")"
+    DL_INVOCATION_CMD="${DL_INVOCATION_CMD% }"
+    dl_file="${dl_valid_file}"
+
+    local -a _dl_valid=() _dl_skipped=()
+    _dl_msg() {
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} $*"
+    }
+    _dl_validation_summary() {
+        if [[ "${#_dl_valid[@]}" -gt 0 ]]; then
+            _dl_msg "Valid domains:   ${green}${#_dl_valid[@]}${reset} — ${dl_valid_file}"
+        else
+            _dl_msg "Valid domains:   0"
+        fi
+        if [[ "${#_dl_skipped[@]}" -gt 0 ]]; then
+            _dl_msg "Skipped domains: ${yellow}${#_dl_skipped[@]}${reset} — ${dl_skipped_file}"
+        else
+            _dl_msg "Skipped domains: 0"
+        fi
+    }
+
+    # Two parallel indexed arrays (names[i] <-> domains[i]) track what's
+    # currently running — NOT an associative array: collector-docker runs
+    # on the OPERATOR'S HOST, which `local -A`/`declare -A` cannot assume
+    # (confirmed this session: macOS ships bash 3.2, no associative
+    # arrays at all — the same constraint the --help banner fix already
+    # had to work around). Per-domain validation (format, etc.) isn't
+    # duplicated here either — each container's own `collector -d
+    # <domain>` already runs the exact same validate_domain()
+    # (functions/menu.sh) a single -d invocation always has, so a
+    # malformed entry fails fast inside its own container instead of a
+    # second, divergent check on the host.
+    local -a dl_running_names=() dl_running_domains=()
+    # Parallel to dl_running_names/dl_running_domains (same index) —
+    # counts consecutive polls where `docker inspect` itself failed to
+    # report a status for that container (a daemon hiccup under load,
+    # not a real recon failure — confirmed live: under the heavy
+    # concurrent Docker load a real engagement produces, `docker
+    # inspect` can come back empty for a container that is genuinely
+    # still running). Reset to 0 on every poll that gets a real status
+    # back; only once this hits 3 in a row (~6s at this loop's 2s
+    # sleep) do we give up on that container and count it as a failure,
+    # instead of guessing from a single unreliable read.
+    local -a dl_inspect_fails=()
+    # Append-only list of domains whose container exited non-zero, built up
+    # at the exact same spot dl_fail is incremented below — written to the
+    # .failed retry file and referenced by the cat hint in the final summary.
+    local -a dl_failed_domains=()
+    local dl_ok=0 dl_fail=0 dl_interrupted=no dl_interrupt_count=0
+
+    # Start time, captured once before the polling loop begins: dl_start_epoch
+    # for the duration math at the end, dl_start_fmt for the human-readable
+    # "Started:" line now printed INSIDE _dl_render() itself (below), on every
+    # refresh — _dl_render() does a `clear` each time, so a one-off echo here
+    # would just get wiped out by the first render.
+    local dl_start_epoch dl_start_fmt
+    dl_start_epoch="$(date +%s)"
+    dl_start_fmt="$(date +"%d/%m/%Y %H:%M:%S")"
+
+    _dl_render() {
+        # mode "final" (passed once, after the polling loop exits) swaps the
+        # "Domain list: ... — DD/MM/YYYY HH:MM:SS" line for "Finished:"/"Total duration:" in
+        # the exact same spot — everything else in this function is shared
+        # between every live refresh and that one final render.
+        local mode="${1:-live}"
+        clear
+        echo "${DL_INVOCATION_CMD}"
+        type banner >/dev/null 2>&1 && banner
+        if [[ "${mode}" == "validating" ]]; then
+            _dl_msg "Validating ${yellow}${dl_input_total}${reset} domain(s) (DNS A record)..."
+        else
+            _dl_msg "Validating ${yellow}${dl_input_total}${reset} domain(s) (DNS A record)... ${green}done${reset}"
+            _dl_validation_summary
+        fi
+        echo ""
+        _dl_msg "Started: ${dl_start_fmt}"
+        if [[ "${mode}" == "final" ]]; then
+            _dl_msg "Finished: ${dl_end_fmt}"
+            _dl_msg "Total duration: ${dl_duration_fmt}"
+        else
+            _dl_msg "Domain list: ${yellow}${dl_file}${reset} — $(date +'%d/%m/%Y %H:%M:%S')"
+        fi
+        echo ""
+        _dl_msg "Running (${#dl_running_names[@]}/${max_parallel}):"
+        if [[ "${#dl_running_names[@]}" -eq 0 ]]; then
+            echo "  (none)"
+        else
+            local i
+            for ((i = 0; i < ${#dl_running_domains[@]}; i++)); do
+                echo -e "  ${yellow}- ${dl_running_domains[${i}]}${reset}"
+            done
+        fi
+        echo ""
+        _dl_msg "Queued (${#dl_queue[@]}):"
+        if [[ "${#dl_queue[@]}" -eq 0 ]]; then
+            echo "  (none)"
+        else
+            local shown=0 d
+            for d in "${dl_queue[@]}"; do
+                if [[ "${shown}" -ge 10 ]]; then
+                    echo "  ... and $(( ${#dl_queue[@]} - shown )) more"
+                    break
+                fi
+                echo -e "  ${yellow}- ${d}${reset}"
+                ((shown += 1))
+            done
+        fi
+        echo ""
+        _dl_msg "Completed: ${green}${dl_ok}${reset} succeeded, ${red}${dl_fail}${reset} failed (of ${dl_total} total)"
+        echo ""
+        _dl_msg "Follow a specific target:"
+        _dl_msg "docker logs -f ${yellow}collector-dl-<hyphenated-domain>${reset}              (progress narration)"
+        _dl_msg "tail -f ${yellow}${OUTPUTS_DIR}/<domain>/recon_*/log/recon_*.log${reset}     (full log)"
+    }
+
+    # Single dashboard frame from the start: renders the same layout while
+    # validation runs (mode validating) and after it finishes (live/final).
+    _dl_render validating
+
+    # Pre-flight DNS filter: validate every domain BEFORE launching any
+    # container (A record via dig, else host, else python3 getaddrinfo).
+    # Non-resolving entries are not docker failures — they go to .skipped;
+    # resolving ones go to .valid and are the only ones actually run.
+    _dl_domain_resolves() {
+        local d="$1"
+        if command -v dig >/dev/null 2>&1; then
+            [[ -n "$(dig +short +timeout=2 +tries=1 A "${d}" 2>/dev/null)" ]]
+        elif command -v host >/dev/null 2>&1; then
+            host -W 2 -t A "${d}" 2>/dev/null | grep -qE 'has (IPv4 )?address'
+        elif command -v python3 >/dev/null 2>&1; then
+            python3 -c 'import socket,sys
+try: socket.getaddrinfo(sys.argv[1], None, socket.AF_INET)
+except Exception: sys.exit(1)' "${d}" >/dev/null 2>&1
+        else
+            return 0
+        fi
+    }
+    local _dl_resolve_dir
+    _dl_resolve_dir="$(mktemp -d "${TMPDIR:-/tmp}/collector-dl-validate.XXXXXX")" || {
+        echo "collector-docker: could not create temporary directory for domain validation." >&2
+        exit 1
+    }
+    local _dl_i=0 _dl_d
+    for _dl_d in "${dl_queue[@]}"; do
+        (
+            if _dl_domain_resolves "${_dl_d}"; then
+                printf '%s\n' "${_dl_d}" > "${_dl_resolve_dir}/${_dl_i}.valid"
+            else
+                printf '%s\n' "${_dl_d}" > "${_dl_resolve_dir}/${_dl_i}.skipped"
+            fi
+        ) &
+        _dl_i=$(( _dl_i + 1 ))
+        [[ $(( _dl_i % 16 )) -eq 0 ]] && wait
+    done
+    wait
+    local _dl_j
+    for (( _dl_j = 0; _dl_j < _dl_i; _dl_j++ )); do
+        if [[ -s "${_dl_resolve_dir}/${_dl_j}.valid" ]]; then
+            IFS= read -r domain < "${_dl_resolve_dir}/${_dl_j}.valid"
+            _dl_valid+=("${domain}")
+        elif [[ -s "${_dl_resolve_dir}/${_dl_j}.skipped" ]]; then
+            IFS= read -r domain < "${_dl_resolve_dir}/${_dl_j}.skipped"
+            _dl_skipped+=("${domain}")
+        fi
+    done
+    rm -rf "${_dl_resolve_dir}"
+
+    if [[ "${#_dl_skipped[@]}" -gt 0 ]]; then
+        local _dl_skip_tmp="${dl_skipped_file}.tmp.$$"
+        if ! (printf '%s\n' "${_dl_skipped[@]}" > "${_dl_skip_tmp}" && mv -f "${_dl_skip_tmp}" "${dl_skipped_file}"); then
+            rm -f "${_dl_skip_tmp}" 2>/dev/null
+            echo "collector-docker: could not write skipped-domains list to ${dl_skipped_file}" >&2
+        fi
+    elif [[ -e "${dl_skipped_file}" ]]; then
+        rm -f "${dl_skipped_file}"
+    fi
+    if [[ "${#_dl_valid[@]}" -gt 0 ]]; then
+        local _dl_valid_tmp="${dl_valid_file}.tmp.$$"
+        if ! (printf '%s\n' "${_dl_valid[@]}" > "${_dl_valid_tmp}" && mv -f "${_dl_valid_tmp}" "${dl_valid_file}"); then
+            rm -f "${_dl_valid_tmp}" 2>/dev/null
+            echo "collector-docker: could not write valid-domains list to ${dl_valid_file}" >&2
+        fi
+    else
+        rm -f "${dl_valid_file}"
+        if [[ -e "${dl_failed_file}" ]]; then
+            rm -f "${dl_failed_file}"
+            _dl_msg "Removed stale failed-domains list: ${yellow}${dl_failed_file}${reset}"
+        fi
+    fi
+    if [[ "${#_dl_valid[@]}" -eq 0 ]]; then
+        dl_queue=()
+        dl_total=0
+        _dl_render live
+        echo ""
+        echo -e "collector-docker: no valid domains to run — ${yellow}${#_dl_skipped[@]}${reset} skipped (see ${dl_skipped_file})."
+        return 0
+    fi
+    dl_queue=("${_dl_valid[@]}")
+    dl_total="${#dl_queue[@]}"
+
+    # dl_interrupt_count — incremented on EVERY SIGINT/SIGTERM this
+    # function receives, not just the first. 1st signal: today's existing
+    # behavior — stop launching new domains, let whatever's already
+    # running keep going (via dl_interrupted, checked below); only the
+    # final summary's message (below, in the dl_interrupted=="yes"
+    # branch) gets updated text to say a 2nd Ctrl-C now does more. 2nd (or
+    # later) signal, as long as this function is still alive — i.e.
+    # before that final summary has had a chance to print and
+    # return/exit: force-stop+remove (`docker rm -f`, one step, no
+    # separate `docker stop` — the goal here is "kill it now", not a
+    # graceful stop) ONLY the containers in
+    # dl_running_names/dl_running_domains AT THIS EXACT MOMENT — never a
+    # broad `collector-dl-*` name filter, which would repeat the exact
+    # scope bug --shutdown's own collector-dl-* sweep elsewhere in this
+    # file already has (and which cost the operator 11 real domains
+    # earlier today). Then exit immediately without waiting for anything
+    # else — no final render, no .failed file, no remaining queue/running
+    # bookkeeping: the operator asked to kill it now.
+    _dl_on_interrupt() {
+        ((dl_interrupt_count += 1))
+        dl_interrupted=yes
+        if [[ "${dl_interrupt_count}" -ge 2 ]]; then
+            echo ""
+            echo "collector-docker: 2nd Ctrl-C received — stopping and removing the containers still running now..."
+            local -a _dl_killed_domains=()
+            local _dl_kill_i
+            for ((_dl_kill_i = 0; _dl_kill_i < ${#dl_running_names[@]}; _dl_kill_i++)); do
+                docker rm -f "${dl_running_names[${_dl_kill_i}]}" >/dev/null 2>&1
+                _dl_killed_domains+=("${dl_running_domains[${_dl_kill_i}]}")
+            done
+            echo "Containers stopped and removed:"
+            if [[ "${#_dl_killed_domains[@]}" -eq 0 ]]; then
+                echo "  (none)"
+            else
+                local _dl_kd
+                for _dl_kd in "${_dl_killed_domains[@]}"; do
+                    echo "  - ${_dl_kd}"
+                done
+            fi
+            exit 130
+        fi
+    }
+    trap '_dl_on_interrupt' INT TERM
+
+    _dl_launch() {
+        local domain="$1"
+        local cname="collector-dl-${domain//./-}"
+        # Clear a stale, stopped container with this exact name from a
+        # previous aborted run — same reasoning as the persistent-
+        # container branch above does for COLLECTOR_CONTAINER_NAME.
+        if docker ps -a --format '{{.Names}}' | grep -qx "${cname}"; then
+            docker rm "${cname}" >/dev/null 2>&1
+        fi
+        # No leading "collector" argument here — the image's own
+        # ENTRYPOINT (Dockerfile: ["/opt/collector/collector"]) already
+        # IS that binary; everything after the image name becomes CLI
+        # args to it, same as the default single-target path at the
+        # bottom of this file. A stray leading "collector" token here
+        # was getting parsed as an unrecognized first argument by
+        # menu.sh, sending every container straight to usage()/exit 1
+        # within ~1s instead of actually running recon — confirmed live.
+        # --label collector.scope=domain-list — lets `collector-docker
+        # --shutdown domain-list` (and the label half of `--shutdown all`)
+        # find and remove exactly these containers, instead of the old
+        # name-substring sweep (`--filter "name=collector-dl-"`) that
+        # matched any container from ANY engagement sharing that name
+        # prefix — see COLLECTOR_SCOPE_LABEL_KEY's own comment above for
+        # the incident that motivated this.
+        docker run -d --name "${cname}" --label "${COLLECTOR_SCOPE_LABEL_KEY}=domain-list" "${docker_common_args[@]}" \
+            "${COLLECTOR_IMAGE}" -d "${domain}" "${base_args[@]}" >/dev/null 2>&1
+        dl_running_names+=("${cname}")
+        dl_running_domains+=("${domain}")
+    }
+
+    # _dl_mark_failed_output — renames the output directory a failed
+    # domain's container wrote to (outputs/<domain>/recon_YYYYMMDD/ →
+    # .../recon_YYYYMMDD.failed/) instead of leaving it indistinguishable
+    # from a successful run's, or deleting it outright: a failed run's
+    # partial tmp/log files are exactly what's needed to diagnose WHY it
+    # failed (this rename exists because that's precisely how an earlier
+    # hang — an infinite loop in joining_subdomains() — got root-caused
+    # live, from a "failed" run's own leftover tmp files). Picks the most
+    # recently modified recon_* directory for that domain, since that's
+    # the one the just-failed container was writing to; a domain with no
+    # recon_* dir yet (failed before create_directory_structure ran) is a
+    # silent no-op, and a dir already suffixed .failed (e.g. re-running a
+    # .failed list against a target that fails again) is left alone
+    # rather than double-suffixed.
+    _dl_mark_failed_output(){
+        local domain="$1"
+        local domain_dir="${OUTPUTS_DIR}/${domain}"
+        [[ -d "${domain_dir}" ]] || return 0
+        local latest
+        latest="$(ls -1dt "${domain_dir}"/recon_* 2>/dev/null | head -1)"
+        [[ -n "${latest}" && "${latest}" != *.failed ]] || return 0
+        mv "${latest}" "${latest}.failed" 2>/dev/null
+    }
+
+    while [[ "${dl_interrupted}" == "no" && ( "${#dl_queue[@]}" -gt 0 || "${#dl_running_names[@]}" -gt 0 ) ]]; do
+        while [[ "${dl_interrupted}" == "no" && "${#dl_running_names[@]}" -lt "${max_parallel}" && "${#dl_queue[@]}" -gt 0 ]]; do
+            domain="${dl_queue[0]}"
+            dl_queue=("${dl_queue[@]:1}")
+            _dl_launch "${domain}"
+        done
+
+        _dl_render
+        sleep 2
+
+        local i cname exit_code status fails
+        local -a still_names=() still_domains=() still_inspect_fails=()
+        for ((i = 0; i < ${#dl_running_names[@]}; i++)); do
+            cname="${dl_running_names[${i}]}"
+            # Single source of truth: inspect this exact container by
+            # name directly, instead of a `docker ps -f name=...`
+            # list-scan filter for liveness (which, confirmed live
+            # under heavy concurrent Docker load, can come back empty
+            # even though the container is genuinely still running)
+            # followed by a second, separate `docker inspect` just for
+            # the exit code. One query, used for both liveness and —
+            # once the container is actually in a terminal state — the
+            # exit code below.
+            status="$(docker inspect -f '{{.State.Status}}' "${cname}" 2>/dev/null)"
+
+            if [[ -z "${status}" ]]; then
+                # docker inspect itself returned nothing — a daemon
+                # hiccup under load, or the container genuinely
+                # vanished. Either way, a single empty read isn't
+                # reliable enough to call success or failure here: a
+                # still-running container's ExitCode field reads back
+                # as "0" (its unset default, not a real result), which
+                # is exactly how this used to get miscounted as a false
+                # "success" and then orphaned by a docker rm that
+                # silently failed. Keep tracking it and retry next
+                # poll, up to 3 consecutive misses (~6s at this loop's
+                # 2s sleep) before giving up on it.
+                fails=$(( ${dl_inspect_fails[${i}]:-0} + 1 ))
+                if [[ "${fails}" -lt 3 ]]; then
+                    still_names+=("${cname}")
+                    still_domains+=("${dl_running_domains[${i}]}")
+                    still_inspect_fails+=("${fails}")
+                    continue
+                fi
+                ((dl_fail += 1))
+                dl_failed_domains+=("${dl_running_domains[${i}]}")
+                _dl_mark_failed_output "${dl_running_domains[${i}]}"
+                docker rm "${cname}" >/dev/null 2>&1
+                continue
+            fi
+
+            if [[ "${status}" == "running" ]]; then
+                still_names+=("${cname}")
+                still_domains+=("${dl_running_domains[${i}]}")
+                still_inspect_fails+=(0)
+                continue
+            fi
+
+            # Terminal state (exited/dead/etc.), confirmed by inspect
+            # itself rather than assumed from an empty `docker ps` —
+            # only now is reading ExitCode meaningful.
+            exit_code="$(docker inspect -f '{{.State.ExitCode}}' "${cname}" 2>/dev/null)"
+            if [[ "${exit_code}" == "0" ]]; then
+                ((dl_ok += 1))
+            else
+                ((dl_fail += 1))
+                dl_failed_domains+=("${dl_running_domains[${i}]}")
+                _dl_mark_failed_output "${dl_running_domains[${i}]}"
+            fi
+            docker rm "${cname}" >/dev/null 2>&1
+        done
+        dl_running_names=("${still_names[@]}")
+        dl_running_domains=("${still_domains[@]}")
+        dl_inspect_fails=("${still_inspect_fails[@]}")
+    done
+
+    # Final summary — printed once the queue AND the running-containers
+    # list are both empty (or the run was interrupted): end timestamp and
+    # total duration, computed BEFORE the final _dl_render() call below so
+    # that render can show "Finished:"/"Total duration:" (mode "final") in the
+    # exact spot "Domain list: ..." occupies during polling, instead of a
+    # separate, duplicated block printed after it.
+    local dl_end_epoch dl_end_fmt dl_duration_secs dl_duration_fmt
+    dl_end_epoch="$(date +%s)"
+    dl_end_fmt="$(date +"%d/%m/%Y %H:%M:%S")"
+    dl_duration_secs=$(( dl_end_epoch - dl_start_epoch ))
+    if [[ "${dl_duration_secs}" -ge 3600 ]]; then
+        dl_duration_fmt="$(( dl_duration_secs / 3600 ))h $(( (dl_duration_secs % 3600) / 60 ))m $(( dl_duration_secs % 60 ))s"
+    elif [[ "${dl_duration_secs}" -ge 60 ]]; then
+        dl_duration_fmt="$(( dl_duration_secs / 60 ))m $(( dl_duration_secs % 60 ))s"
+    else
+        dl_duration_fmt="${dl_duration_secs}s"
+    fi
+
+    _dl_render final
+    echo ""
+
+    # .failed now covers only real docker/container failures (the canonical
+    # path was computed above, alongside .skipped/.valid); written before
+    # the interrupted/normal branches so it covers both outcomes, atomically.
+    if [[ "${#dl_failed_domains[@]}" -gt 0 ]]; then
+        local dl_failed_tmp="${dl_failed_file}.tmp.$$"
+        if printf '%s\n' "${dl_failed_domains[@]}" > "${dl_failed_tmp}" && mv -f "${dl_failed_tmp}" "${dl_failed_file}"; then
+            _dl_msg "Failed-domains list saved to: ${yellow}${dl_failed_file}${reset}"
+            _dl_msg "re-run just these: ./collector-docker -dl ${yellow}\"${dl_failed_file}\"${reset} ..."
+        else
+            rm -f "${dl_failed_tmp}" 2>/dev/null
+            echo "collector-docker: could not write failed-domains list to ${dl_failed_file}" >&2
+        fi
+    elif [[ -e "${dl_failed_file}" ]]; then
+        # No failures this run — remove the stale/now-resolved list with an
+        # explicit message (even when the input itself was that *.failed file).
+        rm -f "${dl_failed_file}"
+        _dl_msg "No failures this run — removed failed-domains list: ${yellow}${dl_failed_file}${reset}"
+    fi
+    echo ""
+
+    if [[ "${dl_interrupted}" == "yes" ]]; then
+        _dl_msg "collector-docker: interrupted — targets still running continue in the background."
+        _dl_msg "follow them: docker ps --filter 'name=collector-dl-'"
+        _dl_msg "press Ctrl-C again within the next 5s to stop and remove the containers still running now."
+        # The trap (_dl_on_interrupt, still active at this point) is what
+        # actually does the kill-and-exit if a 2nd signal arrives — this
+        # sleep only exists to keep that window open long enough for a
+        # human to react to the message above. Before this, `trap - INT
+        # TERM` ran unconditionally right after the loop exited, clearing
+        # the handler within a fraction of a second of the 1st Ctrl-C —
+        # so by the time an operator actually pressed it a 2nd time, there
+        # was nothing left to catch it. Confirmed live: the containers
+        # kept running untouched. `sleep` itself returns immediately on
+        # signal receipt, so this adds no delay when no 2nd signal comes.
+        sleep 5
+        trap - INT TERM
+        return 130
+    fi
+
+    trap - INT TERM
+    _dl_msg "Domain list finished: ${green}${dl_ok}${reset} succeeded, ${red}${dl_fail}${reset} failed (of ${dl_total})."
+    if [[ "${#_dl_skipped[@]}" -gt 0 ]]; then
+        _dl_msg "Domains skipped (did not resolve) can be seen using: cat ${yellow}${dl_skipped_file}${reset}"
+    fi
+    if [[ "${#dl_failed_domains[@]}" -gt 0 ]]; then
+        _dl_msg "Domains that failed can be seen using: cat ${yellow}${dl_failed_file}${reset}"
+    fi
+    [[ "${dl_fail}" -gt 0 ]] && return 1
+    return 0
 }
 
 # Container-internal port gunicorn binds to
@@ -485,6 +1001,19 @@ for _required_conf in operation functions; do
 done
 unset _required_conf
 
+# -h|--help|help (and bare, no-args invocation) need zero Docker —
+# banner()/usage() are plain bash with no container dependency, so answer
+# them here, the same way -i|--image's own -h|--help short-circuits
+# collector_docker_image_usage above, instead of letting the image-not-built check below
+# reject a help request with an error that has nothing to do with help.
+case "${1:-}" in
+    ""|-h|--help|help)
+        banner
+        collector_docker_usage
+        exit 0
+        ;;
+esac
+
 # Sanity check: fail fast and clearly if the image isn't built yet, instead
 # of letting `docker run` try (and fail) to pull "collector" from Docker
 # Hub — a confusing "pull access denied" error that has nothing to do with
@@ -494,6 +1023,12 @@ unset _required_conf
 # every argument and reports unknown ones with a clear "invalid parameter"
 # message + usage — no need to duplicate that logic here.
 if ! docker image inspect "${COLLECTOR_IMAGE}" >/dev/null 2>&1; then
+    # Print the banner even on this failure path — a real recon invocation
+    # (e.g. "-d target -r") is a user expecting collector to run, not a
+    # --help request, so it should still see the usual banner before
+    # learning why nothing ran, same as every other collector error.
+    source "${collector_path}/functions/utils.sh"
+    banner
     echo "collector-docker: image '${COLLECTOR_IMAGE}' not found locally." >&2
     echo "  build it first: ./collector-docker --image create   (or '--image build-only')" >&2
     exit 1
@@ -514,72 +1049,149 @@ fi
 #                    mirroring how they already share one container when
 #                    combined with a recon target (collector itself is
 #                    PID 1 either way).
-#   --shutdown        → do NOT spawn a new container; call `docker stop`
-#                    on the running one from the host, unconditionally.
-#                    The in-container stop_web_report/stop_mcp_server path
-#                    is unreachable when the caller is only the host
-#                    wrapper (no other container is running the collector
-#                    binary), so dispatching from here is the only way
-#                    that works. Keyed purely on the container name, so
-#                    it stops it regardless of which --report-up/--mcp-up
-#                    combination started it — this is a WHOLE-container
-#                    stop, taking down web-report AND the MCP server
-#                    together, whichever of the two (or both) happen to
-#                    be running there. There is no narrower "stop just
-#                    one service" mode anymore — collector's own SIGTERM
-#                    trap in `collector` calls stop_web_report AND
-#                    stop_mcp_server before exiting, so this is still a
-#                    graceful shutdown of whatever is running, not the
-#                    kernel's unconditional PID-namespace SIGKILL.
+#   --shutdown <scope> → do NOT spawn a new container; tear down whatever
+#                    matches <scope> instead — one of recon|url|report|mcp|
+#                    domain-list|all (default "all", today's full-teardown
+#                    behavior, when no scope follows --shutdown). See the
+#                    --shutdown block below for the full mechanism: report/
+#                    mcp docker-exec a surgical in-container stop into the
+#                    persistent dashboard/MCP container; recon/url/
+#                    domain-list sweep plain `docker run` containers by a
+#                    collector.scope Docker LABEL (not a name filter —
+#                    see COLLECTOR_SCOPE_LABEL_KEY below for why) that this
+#                    wrapper attaches at launch time, in _dl_launch(), the
+#                    persistent-container docker run, and the final
+#                    single-target docker run further down this file.
 # Long/short forms are both accepted, matching the collector CLI.
 COLLECTOR_CONTAINER_NAME="${COLLECTOR_CONTAINER_NAME:-collector-reconnaissance}"
-want_report_up=no
-want_mcp_up=no
-want_shutdown=no
-has_target_flag=no
-for arg in "$@"; do
-    case "${arg}" in
-        -ru|--report-up) want_report_up=yes ;;
-        -mu|--mcp-up)    want_mcp_up=yes ;;
-        -sd|--shutdown)  want_shutdown=yes ;;
-        -d|--domain|-dl|--domain-list|-u|--url) has_target_flag=yes ;;
-    esac
-done
+# Docker label key this wrapper tags every container it launches with
+# (value: recon|url|domain-list for plain `docker run` containers,
+# report-mcp for the persistent dashboard/MCP container), so --shutdown's
+# recon/url/domain-list/all scopes can find and remove exactly the right
+# set with `docker ps --filter label=...` instead of a name-substring
+# filter. A name filter is exactly the bug class that caused a real
+# incident: `docker ps -a --filter "name=collector-dl-"` (the OLD sweep
+# this replaces) matches ANY container whose name contains that string,
+# from ANY engagement, with no way to scope it down — a label, which only
+# containers THIS wrapper itself attaches, doesn't have that problem.
+COLLECTOR_SCOPE_LABEL_KEY="collector.scope"
 
-# --shutdown — unconditional `docker stop` on the whole container,
-# replacing the old separate --report-down (already a full `docker stop`)
-# and --mcp-down (a surgical `docker exec ... collector --mcp-down` that
-# left the rest of the container running) flags. There's no narrower mode
-# anymore: whatever is running in there (web-report, the MCP server, or
-# both) goes down together, same as a plain `docker stop` would do.
+# --shutdown — still rejects being combined with anything else (target,
+# --report-up/--mcp-up, etc.), same as before this scoping existed, EXCEPT
+# now it optionally takes exactly one positional scope argument right
+# after it: recon|url|report|mcp|domain-list|all. Since --shutdown must
+# otherwise be the ONLY thing on the command line, that constraint alone
+# is enough to know -sd|--shutdown is "$1" and, if present at all, the
+# scope is "$2" — no need for a more general flag parser.
 if [[ "${want_shutdown}" == "yes" ]]; then
-    # Doesn't make sense combined with any other flag, so reject rather
-    # than silently ignore them (matches the same check inside collector,
-    # which this wrapper's own container never gets a chance to run since
-    # we exit here first).
-    if [[ $# -ne 1 ]]; then
-        echo "collector-docker: -sd|--shutdown must be used alone, with no other parameters." >&2
+    # Scope list comes from functions/menu.sh's registry; default is all.
+    _sd_scopes="$(IFS='|'; printf '%s' "${collector_shutdown_scopes[*]}")"
+    if [[ "${1:-}" != "-sd" && "${1:-}" != "--shutdown" ]]; then
+        echo "collector-docker: -sd|--shutdown must be used alone, optionally followed by exactly one scope: ${_sd_scopes}." >&2
         exit 1
     fi
-    # docker ps -a (not plain `docker ps`): a container that already
-    # exited (crashed, or killed by something outside collector-docker
-    # entirely — e.g. the Docker daemon itself restarting) is invisible
-    # to `docker ps`, so --shutdown against it used to report
-    # "no running container" and leave the stopped container (and its
-    # name) sitting there — see the matching note below, same root
-    # cause. `docker rm` on an exited container is a no-op cleanup, not
-    # a stop; only call `docker stop` when it's actually running.
-    if docker ps -a --format '{{.Names}}' | grep -qx "${COLLECTOR_CONTAINER_NAME}"; then
+    case "$#" in
+        1) shutdown_scope="all" ;;
+        2)
+            if collector_option_in "$2" "${collector_shutdown_scopes[@]}"; then
+                shutdown_scope="$2"
+            else
+                echo "collector-docker: invalid --shutdown scope '$2' — must be one of ${_sd_scopes}." >&2
+                exit 1
+            fi
+            ;;
+        *)
+            echo "collector-docker: -sd|--shutdown must be used alone, optionally followed by exactly one scope: ${_sd_scopes}." >&2
+            exit 1
+            ;;
+    esac
+    unset _sd_scopes
+
+    # report/mcp — surgical, single-service: docker-exec the internal-
+    # only -rd|--report-down / -md|--mcp-down flags (reintroduced inside
+    # `collector` purely for this call site — see that script's own
+    # comment on them) into the persistent container, instead of this
+    # wrapper's old whole-container `docker stop`. Leaves the other
+    # service (if also running in there) untouched.
+    _collector_docker_shutdown_exec() {
+        local collector_flag="$1" label="$2"
         if docker ps --format '{{.Names}}' | grep -qx "${COLLECTOR_CONTAINER_NAME}"; then
-            docker stop "${COLLECTOR_CONTAINER_NAME}" >/dev/null && \
-                echo "collector-docker: stopped ${COLLECTOR_CONTAINER_NAME}"
+            docker exec "${COLLECTOR_CONTAINER_NAME}" /opt/collector/collector "${collector_flag}" && \
+                echo "collector-docker: ${label} stopped inside ${COLLECTOR_CONTAINER_NAME}"
         else
-            docker rm "${COLLECTOR_CONTAINER_NAME}" >/dev/null && \
-                echo "collector-docker: removed already-exited ${COLLECTOR_CONTAINER_NAME}"
+            echo "collector-docker: ${COLLECTOR_CONTAINER_NAME} is not running — nothing to stop for '${label}'."
         fi
-    else
-        echo "collector-docker: no container named ${COLLECTOR_CONTAINER_NAME}"
-    fi
+    }
+
+    # recon/url/domain-list (and the label half of "all") — sweep by the
+    # collector.scope label attached at launch (see COLLECTOR_SCOPE_LABEL_KEY
+    # above), NOT by name. "${1}" is the full `--filter` value: either
+    # "label=collector.scope=<value>" for one scope, or bare
+    # "label=collector.scope" (no "=value") for "all", which Docker matches
+    # against any value that key has — exactly what's needed to catch
+    # recon+url+domain-list containers from any engagement in one pass.
+    _collector_docker_shutdown_sweep() {
+        local filter="$1"
+        local found=no cname
+        while IFS= read -r cname; do
+            [[ -z "${cname}" ]] && continue
+            found=yes
+            docker rm -f "${cname}" >/dev/null 2>&1 && \
+                echo "collector-docker: stopped/removed ${cname}"
+        done < <(docker ps -a --filter "${filter}" --format '{{.Names}}')
+        [[ "${found}" == "no" ]] && echo "collector-docker: no containers found matching ${filter}."
+    }
+
+    case "${shutdown_scope}" in
+    report)
+        _collector_docker_shutdown_exec "--report-down" "report"
+        ;;
+    mcp)
+        _collector_docker_shutdown_exec "--mcp-down" "mcp"
+        ;;
+    recon)
+        _collector_docker_shutdown_sweep "label=${COLLECTOR_SCOPE_LABEL_KEY}=recon"
+        ;;
+    url)
+        _collector_docker_shutdown_sweep "label=${COLLECTOR_SCOPE_LABEL_KEY}=url"
+        ;;
+    domain-list)
+        _collector_docker_shutdown_sweep "label=${COLLECTOR_SCOPE_LABEL_KEY}=domain-list"
+        ;;
+    *)
+        # all
+        # The persistent dashboard/MCP container: same unconditional
+        # `docker stop`/`docker rm` this already did before scoping
+        # existed — nothing is left running inside it after this, so
+        # there's no need to ALSO docker-exec the report/mcp down flags
+        # separately (unlike the report/mcp scopes above, which exist
+        # precisely to avoid this whole-container stop).
+        #
+        # docker ps -a (not plain `docker ps`): a container that
+        # already exited (crashed, or killed by something outside
+        # collector-docker entirely — e.g. the Docker daemon itself
+        # restarting) is invisible to `docker ps`, so --shutdown
+        # against it used to report "no running container" and leave
+        # the stopped container (and its name) sitting there. `docker
+        # rm` on an exited container is a no-op cleanup, not a stop;
+        # only call `docker stop` when it's actually running.
+        if docker ps -a --format '{{.Names}}' | grep -qx "${COLLECTOR_CONTAINER_NAME}"; then
+            if docker ps --format '{{.Names}}' | grep -qx "${COLLECTOR_CONTAINER_NAME}"; then
+                docker stop "${COLLECTOR_CONTAINER_NAME}" >/dev/null && \
+                    echo "collector-docker: stopped ${COLLECTOR_CONTAINER_NAME}"
+            else
+                docker rm "${COLLECTOR_CONTAINER_NAME}" >/dev/null && \
+                    echo "collector-docker: removed already-exited ${COLLECTOR_CONTAINER_NAME}"
+            fi
+        else
+            echo "collector-docker: no container named ${COLLECTOR_CONTAINER_NAME}"
+        fi
+        # One sweep, bare label key (no "=value"): matches recon, url,
+        # AND domain-list containers together, from any engagement.
+        _collector_docker_shutdown_sweep "label=${COLLECTOR_SCOPE_LABEL_KEY}"
+        ;;
+    esac
+
     exit 0
 fi
 
@@ -720,12 +1332,12 @@ fi
 # without requiring a Docker image rebuild. The image only needs to provide
 # the compiled binaries (Go tools, Python packages, system utilities).
 script_mount_args=()
-if [[ -d "${DEFAULT_ROOT}/functions" ]]; then
+if [[ -d "${collector_path}/functions" ]]; then
     script_mount_args+=(
-        -v "${DEFAULT_ROOT}/collector:/opt/collector/collector:ro"
-        -v "${DEFAULT_ROOT}/functions:/opt/collector/functions:ro"
-        -v "${DEFAULT_ROOT}/scans:/opt/collector/scans:ro"
-        -v "${DEFAULT_ROOT}/sources:/opt/collector/sources:ro"
+        -v "${collector_path}/collector:/opt/collector/collector:ro"
+        -v "${collector_path}/functions:/opt/collector/functions:ro"
+        -v "${collector_path}/scans:/opt/collector/scans:ro"
+        -v "${collector_path}/sources:/opt/collector/sources:ro"
     )
     # One directory-level mount for all of support/ (runtime/ schema+prompts+
     # wordlists, templates/alerts-notify/ provider configs, etc.) instead of
@@ -735,14 +1347,36 @@ if [[ -d "${DEFAULT_ROOT}/functions" ]]; then
     # write-new+rename after the container started keeps serving the old
     # inode for that container's lifetime; a directory mount just resolves
     # the path fresh each time, so this doesn't apply to it).
-    [[ -d "${DEFAULT_ROOT}/support" ]] && \
-        script_mount_args+=(-v "${DEFAULT_ROOT}/support:/opt/collector/support:ro")
+    [[ -d "${collector_path}/support" ]] && \
+        script_mount_args+=(-v "${collector_path}/support:/opt/collector/support:ro")
 fi
 
 tz_args=()
 [[ -n "${TZ}" ]] && tz_args=(-e "TZ=${TZ}")
 
+docker_resolv_args=()
+if [[ -n "${COLLECTOR_DNS_SERVERS//[[:space:]]/}" ]]; then
+    _resolv_conf="${DATABASE_DIR}/.collector-docker-resolv.conf"
+    _base_resolv="$(docker run --rm --platform "${COLLECTOR_PLATFORM}" --entrypoint cat "${COLLECTOR_IMAGE}" /etc/resolv.conf 2>/dev/null)"
+    mkdir -p "$(dirname "${_resolv_conf}")" 2>/dev/null
+    _resolv_tmp="${_resolv_conf}.tmp.$$"
+    {
+        [[ -n "${_base_resolv}" ]] && printf '%s\n' "${_base_resolv}"
+        for _dns in ${COLLECTOR_DNS_SERVERS//,/ }; do
+            [[ "${_dns}" =~ ^[0-9A-Fa-f:.]+$ ]] || continue
+            if ! printf '%s\n' "${_base_resolv}" | grep -qE "^nameserver[[:space:]]+${_dns}([[:space:]]|$)"; then
+                printf 'nameserver %s\n' "${_dns}"
+            fi
+        done
+    } > "${_resolv_tmp}" && mv -f "${_resolv_tmp}" "${_resolv_conf}"
+    if [[ -s "${_resolv_conf}" ]]; then
+        docker_resolv_args=(-v "${_resolv_conf}:/etc/resolv.conf:ro")
+    fi
+    unset _resolv_conf _base_resolv _resolv_tmp _dns
+fi
+
 docker_common_args=(
+    --platform "${COLLECTOR_PLATFORM}"
     -e "TERM=${TERM:-dumb}"
     "${tz_args[@]}"
     -v "${OUTPUTS_DIR}:/opt/collector/outputs"
@@ -764,6 +1398,7 @@ docker_common_args=(
     # OUTPUTS_DIR/WORDLISTS_DIR above for readability.
     -v "${MCP_RUN_DIR}:/opt/collector/support/mcp/run"
     "${alert_mount_args[@]}"
+    "${docker_resolv_args[@]}"
 )
 
 # A persistent container (either service) means it must survive past
@@ -808,7 +1443,16 @@ if [[ "${want_persistent_container}" == "yes" ]]; then
     [[ "${want_report_up}" == "yes" ]] && required_patterns+=('web-report dashboard is up|access the dashboard at')
     [[ "${want_mcp_up}" == "yes" ]] && required_patterns+=('collector MCP server is up')
 
-    container_id="$(docker run -d "${name_args[@]}" "${docker_common_args[@]}" "${port_args[@]}" "${COLLECTOR_IMAGE}" "$@")" || exit 1
+    # --label collector.scope=report-mcp — a single value, not two, since
+    # this is literally the SAME physical container regardless of whether
+    # --report-up, --mcp-up, or both were requested (see
+    # want_persistent_container's own comment above). Lets
+    # `collector-docker --shutdown report`/`--shutdown mcp` docker-exec
+    # into it by name (COLLECTOR_CONTAINER_NAME, unaffected by this
+    # label), while `--shutdown all`'s label sweep still catches it too
+    # if it were ever left unnamed — it never is in practice, but the
+    # label costs nothing extra to attach.
+    container_id="$(docker run -d "${name_args[@]}" --label "${COLLECTOR_SCOPE_LABEL_KEY}=report-mcp" "${docker_common_args[@]}" "${port_args[@]}" "${COLLECTOR_IMAGE}" "$@")" || exit 1
     docker logs -f "${container_id}" 2>&1 &
     follower_pid=$!
     services_up=no
@@ -860,4 +1504,27 @@ if [[ "${want_persistent_container}" == "yes" ]]; then
     exit 1
 fi
 
-exec docker run --rm "${name_args[@]}" "${docker_common_args[@]}" "${COLLECTOR_IMAGE}" "$@"
+# -dl|--domain-list, NOT combined with --report-up/--mcp-up/--shutdown
+# (that combination keeps the single-container behavior further below —
+# see _collector_dl_run()'s own comment for why). want_persistent_container
+# above is already "no" by construction whenever we get here with a -dl
+# flag present, since --report-up/--mcp-up are what set it "yes".
+if [[ -n "${dl_file}" ]]; then
+    DL_INVOCATION_CMD="$(printf '%q ' "$0" "$@")"
+    DL_INVOCATION_CMD="${DL_INVOCATION_CMD% }"
+    _collector_dl_run "${dl_file}" "$@"
+    exit $?
+fi
+
+# Single-target fallback — plain -d|--domain ("recon" scope) or
+# -u|--url ("url" scope); -dl already exited above, and --report-up/
+# --mcp-up already exited via want_persistent_container above, so at most
+# one of -d/-u can still be present here. Neither present (e.g. a bare
+# invocation that somehow reached this far) gets no label at all — there's
+# nothing meaningful for --shutdown recon/url to find in that case anyway.
+scope_label_args=()
+if [[ -n "${target_scope}" ]]; then
+    scope_label_args=(--label "${COLLECTOR_SCOPE_LABEL_KEY}=${target_scope}")
+fi
+
+exec docker run --rm "${name_args[@]}" "${scope_label_args[@]}" "${docker_common_args[@]}" "${COLLECTOR_IMAGE}" "$@"
