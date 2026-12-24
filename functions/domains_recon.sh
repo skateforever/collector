@@ -165,6 +165,33 @@ domains_recon(){
     # Execute all functions
     message "${domain}" start
 
+    # Only DNS monitoring modules (-dh / -fs): standalone (cron) mode —
+    # no --recon and no webapp_* phase. Order as planned: snapshot first
+    # (its universe feeds the history), then the history records today's
+    # outcome. Both write to their own outputs/<domain>/{fdns,history}_*
+    # dirs and to the monitor tables in collector-results.
+    if [[ ( "${dnshistory_check}" == "yes" || "${fdnssnapshot_check}" == "yes" ) && \
+          "${recon_check}" != "yes" && "${webapp_discovery_check}" != "yes" && \
+          "${webapp_crawler_check}" != "yes" && "${webapp_scan_check}" != "yes" && \
+          "${webapp_enum_check}" != "yes" ]]; then
+        local _monitor_rc=0
+        if [[ "${fdnssnapshot_check}" == "yes" ]]; then
+            fdns_snapshot_run || _monitor_rc=1
+        fi
+        if [[ "${dnshistory_check}" == "yes" ]]; then
+            dns_history_run || _monitor_rc=1
+        fi
+        if [[ "${_monitor_rc}" -ne 0 ]]; then
+            message "${domain}" failed
+            exit 1
+        fi
+        run_summary_dns_monitor
+        start_web_report
+        start_mcp_server
+        message "${domain}" finished
+        exit 0
+    fi
+
     # Only web app discovery
     if [[ "${webapp_discovery_check}" == "yes" ]] && [[ -s "${report_dir}/domains_alive.txt" ]] && \
         [[ "${recon_check}" != "yes" ]]; then
@@ -568,6 +595,15 @@ domains_recon(){
             nuclei_cve_enrich
             #acunetix_scan "${domain}" "${report_dir}/webapp_consolidated.txt"
         fi
+        # -dh/-fs combined with --recon: run after every recon stage that
+        # produces names (organizing_subdomains/infra/sweeps above) and
+        # before the run is closed out, so the module's own transactions
+        # land ahead of db_usage()'s CSV ingest. Snapshot first, history
+        # second — same order as the standalone branch.
+        if [[ "${recon_check}" == "yes" && "${webapp_enum_check}" != "yes" ]]; then
+            [[ "${fdnssnapshot_check}" == "yes" ]] && fdns_snapshot_run
+            [[ "${dnshistory_check}" == "yes" ]] && dns_history_run
+        fi
         # start_web_report before message() — see the ordering note in
         # the "Only web app discovery" branch above, same reasoning.
         [[ "${recon_check}" == "yes" && "${webapp_enum_check}" != "yes" ]] && \
@@ -619,6 +655,10 @@ domains_recon(){
         fi
         git_rebuild
     fi
+    # -dh/-fs combined with --recon + -we (the recon branch above does not
+    # close the run in this path, so the modules run here instead):
+    [[ "${fdnssnapshot_check}" == "yes" ]] && fdns_snapshot_run
+    [[ "${dnshistory_check}" == "yes" ]] && dns_history_run
     diff_artifacts
     build_llm_prompt
     build_llm_json
