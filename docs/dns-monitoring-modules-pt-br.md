@@ -93,7 +93,7 @@ Em ordem, união (dedupe, tudo escopado ao domínio):
 1. Garantir `targets` (upsert), abrir o banco, registrar `monitor_runs` (start).
 2. Criar `outputs/<domínio>/history_YYYYMMDD/{log,tmp,report}` e apontar `tmp_dir`/`report_dir` para ele.
 3. Montar a lista de candidatos (§3.2) em `${tmp_dir}/hosts.tmp`.
-4. Resolver, com `dig_safe` (timeout 2 s, 1 tentativa): por host `A`, `AAAA`, `CNAME`; na zona (apex) `NS`, `MX`, `TXT`, `CAA`, `SOA`. Reaproveitar o padrão de paralelismo do `organizing_subdomains` (lotes de 16 em background) e o `massdns_resolvers_file` para o A em massa, se configurado.
+4. Resolver, com `dig_safe` (timeout 2 s, 1 tentativa), em lotes de 16 hosts em background (mesmo padrão do `organizing_subdomains`, centralizado em `dns_resolve_tsv`/`dns_apex_records_tsv` em `functions/utils.sh`): por host `A`, `AAAA`, `CNAME`; na zona (apex) `NS`, `MX`, `TXT`, `CAA`, `SOA`. O `massdns_resolvers_file` não é usado por esta entrega — a resolução é sempre por `dig_safe`.
 5. Normalizar nome (minúsculo, sem ponto final) e filtrar pelo domínio (`^<domínio>$` ou `\.<domínio>$`).
 6. Upsert nos dois níveis (`dns_history_hosts`, `dns_history_records`) dentro de transação: insert com first/last = run atual; conflito só avança `last_seen_run_id`/`last_seen_at` (e `value` novo = linha nova em `dns_history_records`, o valor antigo simplesmente deixa de ser tocado — o "sumiu" é derivado).
 7. Escrever `report/dns_history_YYYYMMDD.txt` (TSV `fqdn<TAB>rrtype<TAB>value`), `report/dns_history_changes.txt` (novos / mudados / não-respondem hoje vs. último run do módulo) e `monitor_runs` (finish + counters).
@@ -154,7 +154,7 @@ Sem isso o snapshot é uma cópia do problema de qualidade do FDNS (parking/wild
 
 1. Autodetecção de wildcard (§4.3).
 2. Montar o universo (§4.2) em `${tmp_dir}/universe.tmp`, dedupe + `sort -u`, tudo escopado ao domínio.
-3. Resolver: massdns para `A` em massa (se `massdns_resolvers_file` configurado) + `dig_safe` por host para `A`/`AAAA`/`CNAME`; na zona, `NS`/`MX`/`TXT`/`CAA`/`SOA`.
+3. Resolver: `dns_resolve_tsv` (`dig_safe` por host para `A`/`AAAA`/`CNAME`, lotes de 16) + `dns_apex_records_tsv` na zona (`NS`/`MX`/`TXT`/`CAA`/`SOA`) — os mesmos helpers do módulo 1; `massdns_resolvers_file` não é usado por esta entrega.
 4. Marcar wildcard (§4.3) e escrever `report/fdns_snapshot.tsv`, `report/fdns_snapshot_all.tsv`, `report/fdns_snapshot_diff.txt` (novos/desaparecidos vs. snapshot anterior — `diff_file` ou comparação direta no banco).
 5. Transação: `DELETE FROM fdns_snapshots WHERE snapshot_run_id = ...` + `INSERT` de tudo; `monitor_runs` finish + counters (`universe`, `resolved`, `wildcard_rows`).
 6. `message "${domain}" finished`.

@@ -131,7 +131,7 @@
 <li>Ensure <code>targets</code> (upsert), open the database, register <code>monitor_runs</code> (start).</li>
 <li>Create <code>outputs/&lt;domain&gt;/history_YYYYMMDD/{log,tmp,report}</code> and point <code>tmp_dir</code>/<code>report_dir</code> at it.</li>
 <li>Build the candidate list (§3.2) into <code>${tmp_dir}/hosts.tmp</code>.</li>
-<li>Resolve, with <code>dig_safe</code> (2 s timeout, 1 try): per host <code>A</code>, <code>AAAA</code>, <code>CNAME</code>; for the zone (apex) <code>NS</code>, <code>MX</code>, <code>TXT</code>, <code>CAA</code>, <code>SOA</code>. Reuse the parallelism pattern of <code>organizing_subdomains</code> (batches of 16 in the background) and <code>massdns_resolvers_file</code> for bulk <code>A</code>, if configured.</li>
+<li>Resolve, with <code>dig_safe</code> (2 s timeout, 1 try), 16 hosts in the background at a time (same pattern as <code>organizing_subdomains</code>, centralized in <code>dns_resolve_tsv</code>/<code>dns_apex_records_tsv</code> in <code>functions/utils.sh</code>): per host <code>A</code>, <code>AAAA</code>, <code>CNAME</code>; for the zone (apex) <code>NS</code>, <code>MX</code>, <code>TXT</code>, <code>CAA</code>, <code>SOA</code>. <code>massdns_resolvers_file</code> is not used in this delivery — resolution is always through <code>dig_safe</code>.</li>
 <li>Normalize the name (lowercase, no trailing dot) and filter by domain (<code>^&lt;domain&gt;$</code> or <code>\.&lt;domain&gt;$</code>).</li>
 <li>Upsert at both levels (<code>dns_history_hosts</code>, <code>dns_history_records</code>) inside a transaction: insert with first/last = current run; on conflict only advance <code>last_seen_run_id</code>/<code>last_seen_at</code> (a new <code>value</code> is a new row in <code>dns_history_records</code>, the old value simply stops being touched — "gone" is derived).</li>
 <li>Write <code>report/dns_history_YYYYMMDD.txt</code> (TSV <code>fqdn&lt;TAB&gt;rrtype&lt;TAB&gt;value</code>), <code>report/dns_history_changes.txt</code> (new / changed / not answering today vs. the module's previous run) and <code>monitor_runs</code> (finish + counters).</li>
@@ -197,7 +197,7 @@ CREATE INDEX IF NOT EXISTS idx_dns_history_records_domain ON dns_history_records
 <ol>
 <li>Wildcard autodetection (§4.3).</li>
 <li>Build the universe (§4.2) into <code>${tmp_dir}/universe.tmp</code>, dedupe + <code>sort -u</code>, all scoped to the domain.</li>
-<li>Resolve: massdns for bulk <code>A</code> (if <code>massdns_resolvers_file</code> is configured) + <code>dig_safe</code> per host for <code>A</code>/<code>AAAA</code>/<code>CNAME</code>; for the zone, <code>NS</code>/<code>MX</code>/<code>TXT</code>/<code>CAA</code>/<code>SOA</code>.</li>
+<li>Resolve: <code>dns_resolve_tsv</code> (<code>dig_safe</code> per host for <code>A</code>/<code>AAAA</code>/<code>CNAME</code>, batches of 16) + <code>dns_apex_records_tsv</code> for the zone (<code>NS</code>/<code>MX</code>/<code>TXT</code>/<code>CAA</code>/<code>SOA</code>) — the same helpers as module 1; <code>massdns_resolvers_file</code> is not used in this delivery.</li>
 <li>Mark wildcard (§4.3) and write <code>report/fdns_snapshot.tsv</code>, <code>report/fdns_snapshot_all.tsv</code>, <code>report/fdns_snapshot_diff.txt</code> (new/gone vs. previous snapshot — <code>diff_file</code> or a direct query on the database).</li>
 <li>Transaction: <code>DELETE FROM fdns_snapshots WHERE snapshot_run_id = ...</code> + <code>INSERT</code> everything; <code>monitor_runs</code> finish + counters (<code>universe</code>, <code>resolved</code>, <code>wildcard_rows</code>).</li>
 <li><code>message "${domain}" finished</code>.</li>
@@ -242,7 +242,7 @@ CREATE INDEX IF NOT EXISTS idx_fdns_snapshots_domain ON fdns_snapshots(domain, f
 
 <h3>Phase 3 — cron and documentation</h3>
 
-<p>Files: <code>README.md</code> (flag table rows + crontab example), <code>docs/collector_how_works_{pt-br,en-us}.md</code> (tree, artifacts, command reference), <code>docs/SEQUENCE-DIAGRAM-{pt-br,en-us}.md</code> (module flow), <code>docs/index.html</code> if the new doc enters the index; PT/EN pair always mirrored, HTML regenerated with <code>docs/tools/md_to_html.py</code>.</p>
+<p>Files: <code>README.md</code> (flag table + <code>-dd</code> + link to this doc), <code>docs/collector_how_works_{pt-br,en-us}.md</code> (tree, sourced-module list, database paragraph, §5.9 tables B and C), <code>docs/index.html</code>; PT/EN pair always mirrored, HTML regenerated with <code>docs/tools/md_to_html.py</code>. The module flow is documented here (§3/§4) and in the manual §5.9 — <code>SEQUENCE-DIAGRAM</code> was not extended (it stays as the shared data-contract reference, §10).</p>
 
 <p>Acceptance: generated HTML IN SYNC with the md (byte-for-byte converter replay), flags present in <code>menu.sh</code>, <code>usage.sh</code>, README and manual.</p>
 

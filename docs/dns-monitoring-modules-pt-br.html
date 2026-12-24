@@ -131,7 +131,7 @@
 <li>Garantir <code>targets</code> (upsert), abrir o banco, registrar <code>monitor_runs</code> (start).</li>
 <li>Criar <code>outputs/&lt;domínio&gt;/history_YYYYMMDD/{log,tmp,report}</code> e apontar <code>tmp_dir</code>/<code>report_dir</code> para ele.</li>
 <li>Montar a lista de candidatos (§3.2) em <code>${tmp_dir}/hosts.tmp</code>.</li>
-<li>Resolver, com <code>dig_safe</code> (timeout 2 s, 1 tentativa): por host <code>A</code>, <code>AAAA</code>, <code>CNAME</code>; na zona (apex) <code>NS</code>, <code>MX</code>, <code>TXT</code>, <code>CAA</code>, <code>SOA</code>. Reaproveitar o padrão de paralelismo do <code>organizing_subdomains</code> (lotes de 16 em background) e o <code>massdns_resolvers_file</code> para o A em massa, se configurado.</li>
+<li>Resolver, com <code>dig_safe</code> (timeout 2 s, 1 tentativa), em lotes de 16 hosts em background (mesmo padrão do <code>organizing_subdomains</code>, centralizado em <code>dns_resolve_tsv</code>/<code>dns_apex_records_tsv</code> em <code>functions/utils.sh</code>): por host <code>A</code>, <code>AAAA</code>, <code>CNAME</code>; na zona (apex) <code>NS</code>, <code>MX</code>, <code>TXT</code>, <code>CAA</code>, <code>SOA</code>. O <code>massdns_resolvers_file</code> não é usado por esta entrega — a resolução é sempre por <code>dig_safe</code>.</li>
 <li>Normalizar nome (minúsculo, sem ponto final) e filtrar pelo domínio (<code>^&lt;domínio&gt;$</code> ou <code>\.&lt;domínio&gt;$</code>).</li>
 <li>Upsert nos dois níveis (<code>dns_history_hosts</code>, <code>dns_history_records</code>) dentro de transação: insert com first/last = run atual; conflito só avança <code>last_seen_run_id</code>/<code>last_seen_at</code> (e <code>value</code> novo = linha nova em <code>dns_history_records</code>, o valor antigo simplesmente deixa de ser tocado — o "sumiu" é derivado).</li>
 <li>Escrever <code>report/dns_history_YYYYMMDD.txt</code> (TSV <code>fqdn&lt;TAB&gt;rrtype&lt;TAB&gt;value</code>), <code>report/dns_history_changes.txt</code> (novos / mudados / não-respondem hoje vs. último run do módulo) e <code>monitor_runs</code> (finish + counters).</li>
@@ -197,7 +197,7 @@ CREATE INDEX IF NOT EXISTS idx_dns_history_records_domain ON dns_history_records
 <ol>
 <li>Autodetecção de wildcard (§4.3).</li>
 <li>Montar o universo (§4.2) em <code>${tmp_dir}/universe.tmp</code>, dedupe + <code>sort -u</code>, tudo escopado ao domínio.</li>
-<li>Resolver: massdns para <code>A</code> em massa (se <code>massdns_resolvers_file</code> configurado) + <code>dig_safe</code> por host para <code>A</code>/<code>AAAA</code>/<code>CNAME</code>; na zona, <code>NS</code>/<code>MX</code>/<code>TXT</code>/<code>CAA</code>/<code>SOA</code>.</li>
+<li>Resolver: <code>dns_resolve_tsv</code> (<code>dig_safe</code> por host para <code>A</code>/<code>AAAA</code>/<code>CNAME</code>, lotes de 16) + <code>dns_apex_records_tsv</code> na zona (<code>NS</code>/<code>MX</code>/<code>TXT</code>/<code>CAA</code>/<code>SOA</code>) — os mesmos helpers do módulo 1; <code>massdns_resolvers_file</code> não é usado por esta entrega.</li>
 <li>Marcar wildcard (§4.3) e escrever <code>report/fdns_snapshot.tsv</code>, <code>report/fdns_snapshot_all.tsv</code>, <code>report/fdns_snapshot_diff.txt</code> (novos/desaparecidos vs. snapshot anterior — <code>diff_file</code> ou comparação direta no banco).</li>
 <li>Transação: <code>DELETE FROM fdns_snapshots WHERE snapshot_run_id = ...</code> + <code>INSERT</code> de tudo; <code>monitor_runs</code> finish + counters (<code>universe</code>, <code>resolved</code>, <code>wildcard_rows</code>).</li>
 <li><code>message "${domain}" finished</code>.</li>
@@ -242,7 +242,7 @@ CREATE INDEX IF NOT EXISTS idx_fdns_snapshots_domain ON fdns_snapshots(domain, f
 
 <h3>Fase 3 — cron e documentação</h3>
 
-<p>Arquivos: <code>README.md</code> (linhas da tabela de flags + exemplo de crontab), <code>docs/collector_how_works_{pt-br,en-us}.md</code> (árvore, artefatos, §referência de comandos), <code>docs/SEQUENCE-DIAGRAM-{pt-br,en-us}.md</code> (fluxo dos módulos), <code>docs/index.html</code> se o doc novo entrar no índice; par PT/EN sempre espelhado, HTML regerado com <code>docs/tools/md_to_html.py</code>.</p>
+<p>Arquivos: <code>README.md</code> (tabela de flags + <code>-dd</code> + link para este doc), <code>docs/collector_how_works_{pt-br,en-us}.md</code> (árvore, lista de módulos carregados, parágrafo do banco, §5.9 tabelas B e C), <code>docs/index.html</code>; par PT/EN sempre espelhado, HTML regerado com <code>docs/tools/md_to_html.py</code>. O fluxo dos módulos fica documentado aqui (§3/§4) e no manual §5.9 — <code>SEQUENCE-DIAGRAM</code> não foi estendido (segue como referência do contrato de dados compartilhado, §10).</p>
 
 <p>Aceite: doc gerada IN SYNC com o md (replay do conversor byte a byte), flags presentes em <code>menu.sh</code>, <code>usage.sh</code>, README e manual.</p>
 
