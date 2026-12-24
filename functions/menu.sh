@@ -268,7 +268,9 @@ menu(){
                 ;;
             -ru|--report-up)
                 # Requests the web-report dashboard. Alone (no target flag),
-                # opens it read-only against the existing outputs/ directory
+                # opens the dashboard against the existing outputs/ directory
+                # (read paths open SQLite mode=ro; the only write is the explicit
+                # domain delete)
                 # without triggering recon — handled early in collector
                 # (right after menu) so target/lock/validation blocks are
                 # skipped entirely, exec-replacing this shell with gunicorn.

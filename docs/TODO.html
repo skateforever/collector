@@ -35,10 +35,13 @@ direto, cada uma precisa de uma decisão ou de um gatilho concreto primeiro.</p>
 <p><strong>Servidor REST / <code>POST /trigger</code> no dashboard.</strong> Expor um único endpoint<br>
 que dispara <code>collector</code> via subprocess a partir de <code>support/web-report/app.py</code><br>
 seria a forma mais simples de dar ao dashboard uma "API própria" — mas isso<br>
-introduz execução remota de comando numa aplicação hoje estritamente<br>
-read-only (<code>mode=ro</code> no SQLite, <code>app.py</code> nunca escreve nem executa nada). É<br>
-mudança de postura de segurança que merece decisão explícita antes de<br>
-qualquer esforço de implementação fazer sentido.</p>
+introduz execução remota de comando numa aplicação cujos caminhos de leitura<br>
+são read-only (<code>mode=ro</code> no SQLite, <code>app.py</code> nunca executa nada) — a única<br>
+escrita que o <code>app.py</code> faz hoje é o delete explícito de domínio<br>
+(<code>POST /targets/delete</code>, equivalente a <code>-dd|--delete-domains</code>), uma ação<br>
+pontual do operador, não uma superfície de disparo arbitrário. É mudança de<br>
+postura de segurança que merece decisão explícita antes de qualquer esforço<br>
+de implementação fazer sentido.</p>
 
 <p><strong>Orquestração host-side (<code>collector-docker</code>) baseada em eventos + estado<br>
 persistido, em vez de polling + arrays bash.</strong> Ver detalhamento abaixo —<br>

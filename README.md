@@ -14,6 +14,7 @@ This README covers day-to-day usage. Everything else — the full usage manual, 
 | [`docs/TODO.md`](docs/TODO.md) | Roadmap and improvement backlog, with implementation notes per item |
 | [`docs/CONTRIBUTING-en-us.md`](docs/CONTRIBUTING-en-us.md) / [`pt-br`](docs/CONTRIBUTING-pt-br.md) | Collaboration playbook: the extension-point contract as review checklist, done-criteria, and session handoff practices |
 | [`docs/CONTRIBUTING-en-us.html`](docs/CONTRIBUTING-en-us.html) / [`pt-br`](docs/CONTRIBUTING-pt-br.html) | Browser version of the playbook above, nice to view in a plain browser |
+| [`docs/securitytrails-rapid7-en-us.md`](docs/securitytrails-rapid7-en-us.md) / [`pt-br`](docs/securitytrails-rapid7-pt-br.md) | SecurityTrails, Rapid7 FDNS and collector compared: what each one is, storage cost to build an equivalent, and which one to use for pentesting |
 
 ## Quick start
 
@@ -163,6 +164,7 @@ The hook calls `collector-docker --image build-only` internally.
 | `-we \| --webapp-enum` | Directory and file brute-force with gobuster + dirsearch, robots.txt extraction, aquatone screenshots. |
 | `-ww \| --webapp-wordlists <file[,file]>` | Extra wordlists for `-we`. |
 | `-l \| --limit-urls <n>` | Limit enumeration to the top N URLs (used with `-d`). |
+| `-p \| --proxy <ip:port>` | Routes every curl/httpx/gobuster/ffuf/git-dumper request of the run through the given proxy, to avoid/bypass WAF blocking (or to inspect collector's own traffic in Burp/mitmproxy). |
 
 > **Wordlist paths are resolved inside the container.** `-ww` and `-s|--subdomain-brute` both pass paths straight through to a bash `[[ -s ... ]]` test that runs *inside* the container, so a host path like `~/my.txt` or `/home/leandro/lists/big.txt` won't work by itself. Stage the file under `${WORDLISTS_DIR}` on the host (default: `<root>/wordlists`, mounted at `/opt/collector/wordlists`) and pass the container path — e.g. `--webapp-wordlists /opt/collector/wordlists/big.txt`. Alternatively, override `WORDLISTS_DIR=<dir-that-contains-your-file>` when invoking `collector-docker` so the wrapper mounts that dir instead.
 
@@ -171,6 +173,7 @@ The hook calls `collector-docker --image build-only` internally.
 | Flag | Description |
 |------|-------------|
 | `-wc \| --webapp-crawler` | Crawls JS files with katana and mines URL parameters with waybackurls. |
+| `-wxc \| --webapp-xss-confirm` | **Opt-in, active exploitation**: confirms with dalfox/sqlmap the reflected-XSS/SQLi candidates `webapp_reflection_scan` already flagged. Only fires with `-wc`. |
 
 ### Webapp scan
 
@@ -188,7 +191,7 @@ The hook calls `collector-docker --image build-only` internally.
 
 | Flag | Description |
 |------|-------------|
-| `-ed \| --exclude-domain <d1,d2>` | Comma-separated subdomains to exclude from results. Used with `-d`. |
+| `-ed \| --exclude-domains <d1,d2>` | Comma-separated subdomains to exclude from results. Used with `-d`. |
 | `-el \| --exclude-domain-list <file>` | File of subdomains to exclude. Used with `-d` or `-dl`. |
 | `-dd \| --delete-domains <d1,d2>` | Deletes one or more domains from `collector-results` (`targets`, `recon_runs`, `findings`, `assets`, `search_index`) and removes `outputs/<domain>/` completely. Comma-separated domains; may be repeated. Must be used alone. |
 
@@ -198,8 +201,9 @@ The web-report dashboard **never starts unless you explicitly ask for it** with 
 
 | Flag | Description |
 |------|-------------|
-| `-ru \| --report-up` | Requests the dashboard. **Alone** (no target flag): opens it read-only against the existing `outputs/` directory and exits when stopped — skips recon entirely; requires `collector-results` (in `support/database/`) from a previous run, and fails with a clear message if that file doesn't exist yet. **Combined** with a target flag and `--recon` (e.g. `-d target.com --recon --report-up`): runs the recon first, then brings the dashboard up and keeps the container running afterward. Either way, Ctrl-C or `--shutdown` (from another shell) stops it. |
+| `-ru \| --report-up` | Requests the dashboard. **Alone** (no target flag): opens the dashboard against the existing `outputs/` directory (queries use SQLite `mode=ro`; the only write path is the explicit domain-delete action) and exits when stopped — skips recon entirely; requires `collector-results` (in `support/database/`) from a previous run, and fails with a clear message if that file doesn't exist yet. **Combined** with a target flag and `--recon` (e.g. `-d target.com --recon --report-up`): runs the recon first, then brings the dashboard up and keeps the container running afterward. Either way, Ctrl-C or `--shutdown` (from another shell) stops it. |
 | `-mu \| --mcp-up` | Requests the [MCP server](support/mcp/MCP.md) (`collector-mcp.py`) as a long-lived `streamable-http` service, managed the same way as the dashboard above. **Alone** (no target flag): starts it and keeps the process alive until stopped. **Combined** with a target flag and `--recon`: runs the recon first, then starts the server (after `--report-up`'s own dashboard, if both are passed) and keeps the container running afterward. Requires `collector_mcp_transport="streamable-http"` in `conf.d/operation.conf` — fails with a clear message otherwise (the default `stdio` transport has no network port for a background/foreground service to bind). Ports follow the same container-vs-host split as the dashboard: `collector_mcp_container_port` (default `8010`) is the port `collector-mcp.py` binds to *inside* the container; `collector_mcp_host_address`/`collector_mcp_host_port` are what gets published and printed in the "MCP server is up" message — `collector_mcp_host_port` defaults to `collector_mcp_container_port`, so changing one alone keeps both in sync. |
+| `-w \| --watch` | Native continuous-monitoring daemon, used **only** with `-ru\|--report-up` alone (no target flag): periodically re-runs recon for every target already in the `targets` table, every `watch_interval_hours` (default 24 in `conf.d/operation.conf`), reusing each target's own last recon flags. |
 | `-sd \| --shutdown [scope]` | Stop what's up, scoped by an optional argument: `recon\|url\|report\|mcp\|domain-list\|all` (default `all` when omitted — today's full teardown, unchanged). **Must be used alone**: passing any other flag alongside it is rejected with a usage error (checked both by `collector-docker` and by `collector` itself). `all`/no scope stops **everything** in the persistent container (dashboard and/or MCP, however started) — sends SIGTERM to each running service, waits 5 s, then SIGKILLs if needed; no-op for a service that wasn't running; via `collector-docker` it's the equivalent of `docker stop collector-reconnaissance`. `report`/`mcp` stop just that one service inside the persistent container (via `docker exec ... collector --report-down`/`--mcp-down`, internal-only flags not listed in `--help`), leaving the other running. `recon`/`url`/`domain-list` remove only the matching `-d`/`-u`/`-dl` containers, found by a `collector.scope` Docker label `collector-docker` attaches at launch — containers launched before this label existed aren't matched by these three scopes (or the label half of `all`), only by the persistent container's fixed name (`report`/`mcp`/`all`). |
 
 Via `collector-docker`, `--report-up`/`--mcp-up` also change how the container itself runs: it's started detached (`docker run -d`, not attached) and **without** `--rm` (so it persists until stopped), with whichever port(s) were requested published (`web_report_host_address:web_report_host_port` and/or `collector_mcp_host_address:collector_mcp_host_port`). Both flags share the same persistent container (named `collector-reconnaissance`, like a plain `--report-up`) when passed together — one container, both ports. Without either flag, nothing changes from a plain recon: attached, `--rm`, no port published. Recon progress isn't streamed to your terminal in the detached case since the container runs detached — follow it with `docker logs -f collector-reconnaissance` or the run's own log file under `outputs/`.
@@ -306,7 +310,7 @@ Both use `collector-docker` — each run fires an ephemeral container. Results p
 
 ## APIs and tools used
 
-**Subdomain sources:** alienvault, builtwith, certspotter, commoncrawl, crt.sh, dnsdumpster, hackertarget, rapiddns, securitytrails, shodan, virustotal, webarchive, whoisxmlapi
+**Subdomain sources (partial list — the full inventory is the 67 modules under `sources/`):** alienvault, builtwith, certspotter, commoncrawl, crt.sh, dnsdumpster, hackertarget, rapiddns, securitytrails, shodan, virustotal, webarchive, whoisxmlapi
 
 **Recon tools:** amass, dnssearch, gobuster, subfinder, tlsx, waybackurls
 
@@ -339,7 +343,7 @@ Both use `collector-docker` — each run fires an ephemeral container. Results p
 - JWT algorithm-confusion forging: when a found RS256/ES256 JWT's signing host exposes its own JWKS, `jwt_analyze` converts it to a PEM and forges a working HS256 token — a real forgery proof, not just a "JWKS exposed" note (`webapp_jwt_forged_tokens.txt`)
 - Single LLM prompt bundle per run: `llm-prompt.txt` — all artifacts included, ready to paste into any LLM for follow-up analysis
 - SQLite ingestion: each run upserted into `collector-results` (idempotent, WAL, FK-protected), plus an FTS5 `search_index` table backing the dashboard's cross-target `/search`
-- Flask + HTMX read-only web UI at `http://0.0.0.0:8001` by default, on-demand via `-ru|--report-up` (never automatic — see [Dashboard control](#dashboard-control))
+- Flask + HTMX web UI at `http://0.0.0.0:8001` by default, on-demand via `-ru|--report-up` (never automatic — see [Dashboard control](#dashboard-control)) — queries open SQLite with `mode=ro`; the only write path is the explicit domain-delete action (`-dd|--delete-domains` / dashboard delete)
 - Cloudflare quick-tunnel (opt-in via `cloudflare_tunnel="yes"` in `conf.d/operation.conf`) for remote dashboard access, only meaningful when `--report-up` is combined with a recon
 - Per-target flock so concurrent runs for the same domain abort instead of corrupting state
 - [`exploits/`](exploits/): standalone, manual, active-confirmation scripts for specific known vulnerability classes (e.g. the AEM `/libs/opensocial|shindig/proxy` SSRF) — deliberately **not** wired into the pipeline or reachable from any flag; run by hand, by an operator already authorized to test the target, after collector's own recon flagged the finding. See [`exploits/README.md`](exploits/README.md) for the rationale.

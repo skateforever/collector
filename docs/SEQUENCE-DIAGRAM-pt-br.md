@@ -54,10 +54,13 @@ enumeração de aplicações web, extração de JS/parâmetros, varredura de
 vulnerabilidades (nmap/nuclei/shodan), e OSINT de e-mails. A saída de cada
 execução é gravada em `outputs/<domínio>/recon_<data>/` e inserida (upsert)
 em um banco SQLite compartilhado (`support/database/collector-results`).
-Dois serviços somente-leitura podem ser erguidos sobre esse estado: um
-dashboard Flask+HTMX e um servidor MCP — nenhum dos dois jamais dispara um
-scan ou grava no banco; `db_usage()`, dentro do fluxo de recon, é o único
-escritor.
+Dois serviços podem ser erguidos sobre esse estado: um dashboard Flask+HTMX
+e um servidor MCP — nenhum dos dois dispara um scan. O servidor MCP é
+somente-leitura; o dashboard abre o SQLite com `mode=ro` em todo caminho de
+leitura, e sua única escrita é o delete explícito de domínio
+(`POST /targets/delete`, ou `-dd|--delete-domains` na CLI), que remove as
+linhas daquele domínio de todas as tabelas. `db_usage()`, dentro do fluxo de
+recon, é o único escritor durante uma execução.
 
 ## 2. Pontos de integração (nível de sistema)
 
@@ -266,7 +269,11 @@ esconderia esses hosts do takeover inteiramente se ele rodasse depois.
 
 Depois que uma execução grava no banco e em `outputs/`, os dois serviços
 respondem consultas de forma independente — nenhum dos dois chama de volta
-para o fluxo de recon.
+para o fluxo de recon. O dashboard também apaga um domínio por confirmação
+explícita do operador (`POST /targets/delete`, mesmo efeito de
+`-dd|--delete-domains`; ver §5 no manual de uso) — esse é seu único caminho
+de escrita, faz commit da exclusão no banco antes de remover
+`outputs/<domain>/`, e nenhum caminho de leitura escreve.
 
 ```mermaid
 sequenceDiagram
@@ -332,19 +339,27 @@ Dois pontos de entrada mais estreitos reaproveitam a mesma maquinaria por
 alvo:
 
 - **`-dl <arquivo>` (lista de domínios)**: por padrão, **não** roda dentro de
-  um container só — `collector-docker` intercepta `-dl` no host e sobe um
-  `docker run -d --name collector-dl-<domínio>` independente por alvo,
-  limitado por `collector_domainlist_max_parallel` (`conf.d/operation.conf`,
-  default `1` — preserva o comportamento serial até o operador decidir
-  aumentar). Cada container adquire/libera seu próprio `flock` normalmente
+  um container só — `collector-docker` intercepta `-dl` no host, valida o
+  registro DNS A de cada alvo (`<stem>.valid` para domínios que resolvem,
+  `<stem>.skipped` para os que não resolvem — só `.valid` roda — e recusa
+  iniciar se qualquer um dos dois arquivos já existir) e sobe um
+  `docker run -d --name collector-dl-<domínio>` independente por alvo
+  válido, limitado por `collector_domainlist_max_parallel`
+  (`conf.d/operation.conf`, default `10`) e marcado com o label
+  `collector.scope=domain-list` (o que `--shutdown domain-list` varre). Cada
+  container adquire/libera seu próprio `flock` normalmente
   (`collector_acquire_lock()` já é por-domínio, então containers de verdade
   em paralelo não colidem entre si) e é removido pelo próprio
-  `collector-docker` assim que termina — `--shutdown` também limpa qualquer
-  `collector-dl-*` deixado por um Ctrl-C no meio do caminho. O terminal
-  mostra uma tela que se atualiza a cada ~2s com quem está em execução/na
-  fila/concluído, em vez do log cru de N containers. O loop antigo dentro do
-  próprio `collector` (`collector:599-675`, a sequência das Fases 1–5 uma
-  vez por linha numa subshell) continua existindo só como fallback — ainda
+  `collector-docker` assim que termina. O terminal mostra uma tela que se
+  atualiza a cada ~2s com quem está em execução/na fila/concluído, em vez do
+  log cru de N containers. Só falhas reais de container são salvas em
+  `<stem>.failed` e têm o diretório `recon_YYYYMMDD/` mais recente renomeado
+  para `recon_YYYYMMDD.failed/`. Ctrl-C tem dois estágios: o primeiro para
+  de lançar novos alvos e deixa os em execução terminarem em background; um
+  segundo dentro de 5 s força a remoção só dos containers daquela invocação.
+  O loop antigo dentro do próprio `collector` (`collector:638-688`, a
+  sequência das Fases 1–5 uma vez por linha numa subshell) continua existindo
+  só como fallback — ainda
   é o caminho usado quando `-dl` é combinado com `--report-up`/`--mcp-up`
   (nesse caso o container único persistente de sempre assume, não o
   esquema por-domínio) ou quando alguém executa `collector -dl ...`
@@ -366,28 +381,29 @@ sequenceDiagram
     participant Ctr as containers collector-dl-&lt;domínio&gt;
 
     Op->>Host: collector-docker -dl &lt;arquivo&gt; --recon
-    Host->>Host: lê &lt;arquivo&gt; → monta a fila de domínios válidos<br/>(linhas em branco / # de comentário são ignoradas)
+    Host->>Host: lê &lt;arquivo&gt; (linhas em branco / # comentário ignoradas)<br/>validação DNS A → &lt;stem&gt;.valid / &lt;stem&gt;.skipped<br/>(recusa iniciar se qualquer um dos dois já existir)
+    Host->>Host: monta a fila a partir de &lt;stem&gt;.valid (só alvos que resolvem)
     loop enquanto a fila não estiver vazia ou algum container ainda estiver rodando
-        Host->>Ctr: docker run -d --name collector-dl-&lt;domínio&gt; (sem --rm)<br/>collector -d &lt;domínio&gt; &lt;flags replicadas&gt;<br/>até collector_domainlist_max_parallel concorrentes (default 1)
+        Host->>Ctr: docker run -d --name collector-dl-&lt;domínio&gt;<br/>--label collector.scope=domain-list (sem --rm)<br/>collector -d &lt;domínio&gt; &lt;flags replicadas&gt;<br/>até collector_domainlist_max_parallel concorrentes (default 10)
         Ctr->>Ctr: collector -d &lt;domínio&gt; (PID 1) — pipeline normal de recon,<br/>adquire/libera seu PRÓPRIO flock via collector_acquire_lock()<br/>em outputs/&lt;domínio&gt;/.collector.lock
         Host->>Host: redesenha a tela de status (~2s): rodando / na fila / concluído
         Host->>Ctr: docker ps -f name=^&lt;cname&gt;$ -f status=running<br/>(sondagem — docker run -d desanexa na hora, não há PID no host para observar)
         alt ainda rodando
             Ctr-->>Host: continua sendo acompanhado, sonda de novo no próximo quadro
         else saiu
-            Host->>Ctr: docker inspect -f '{{.State.ExitCode}}' &lt;cname&gt;
-            Host->>Host: soma no total de sucesso/falha
+            Host->>Ctr: docker inspect -f '{{.State.Status}}' / '{{.State.ExitCode}}' &lt;cname&gt;
+            Host->>Host: soma sucesso/falha; falha → &lt;stem&gt;.failed<br/>renomeia recon_YYYYMMDD/ → recon_YYYYMMDD.failed/
             Host->>Ctr: docker rm &lt;cname&gt;
         end
     end
     Host->>Op: tally final: N sucesso, M falha
 
     alt Ctrl-C no meio da execução
-        Op->>Host: SIGINT
-        Host->>Host: para de lançar novos;<br/>containers já em execução continuam rodando sem serem tocados,<br/>nada sobra para recolhê-los quando terminarem
+        Op->>Host: 1º SIGINT — para de lançar novos alvos,<br/>containers já em execução terminam em background
+        Op->>Host: 2º SIGINT em até 5 s — remove à força só os<br/>containers desta invocação (sem gerar .failed)
     else limpeza depois
-        Op->>Host: collector-docker --shutdown
-        Host->>Ctr: docker rm -f collector-dl-* (rodando ou já encerrado)
+        Op->>Host: collector-docker --shutdown domain-list
+        Host->>Ctr: docker rm -f pelo label collector.scope=domain-list<br/>(--shutdown sem escopo varre todos os escopos)
     end
 ```
 
@@ -648,7 +664,7 @@ qualquer divergência:
 
 ### 10.6 O contrato de whitelist de artefatos (dashboard + MCP)
 
-Os dois consumidores somente-leitura filtram todo arquivo que podem servir
+Os dois consumidores filtram todo arquivo que podem servir
 através de um mapa explícito — nunca um navegador de arquivos genérico — e
 **duplicam esse mapa de propósito** (a própria justificativa de
 `support/mcp/MCP.md`: o servidor MCP precisa funcionar de forma standalone,

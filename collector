@@ -458,7 +458,8 @@ _collector_watch_loop_start(){
 
 # --shutdown / --report-up (alone) short-circuit every step below
 # (target validation, lock acquisition, directory creation, recon). The
-# web-report Flask app is strictly read-only over the existing outputs/,
+# web-report Flask app only has read paths over the existing outputs/ (its
+# only write is the explicit domain delete),
 # so there's nothing to validate here beyond what start_web_report_foreground
 # already checks (DB present, web-report dir present). exec inside that
 # function replaces this shell with gunicorn — Ctrl-C then reaches

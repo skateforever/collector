@@ -379,7 +379,7 @@ TZ="${TZ:-$(readlink /etc/localtime 2>/dev/null | sed -n 's#.*/zoneinfo/##p')}"
 # containers per domain, one `docker run -d --name collector-dl-<domain>`
 # each, throttled by collector_domainlist_max_parallel, instead of
 # forwarding the whole list into ONE container that loops internally
-# (the collector-side -dl loop in collector:599-675 still exists as a
+# (the collector-side -dl loop in collector:638-688 still exists as a
 # fallback for someone exec'ing into a container manually — this
 # wrapper is now the normal path). Deliberately scoped to the plain
 # case only: the caller (right before the final `exec docker run` below)

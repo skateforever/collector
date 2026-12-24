@@ -39,7 +39,7 @@
 <li>web vulnerability scanning with <code>nuclei</code>;</li>
 <li>per-artifact diff between runs (only deltas are pushed to the notification channel);</li>
 <li>packaging of all artifacts into a single <code>llm-prompt.txt</code> ready for LLM follow-up analysis;</li>
-<li>idempotent ingestion into SQLite and a read-only Flask + HTMX dashboard for later queries.</li>
+<li>idempotent ingestion into SQLite and a Flask + HTMX dashboard for later queries (read paths open SQLite with <code>mode=ro</code>; the only write is the explicit domain delete, via <code>-dd|--delete-domains</code> or the dashboard's delete action).</li>
 </ul>
 
 
@@ -62,7 +62,9 @@
 │   ├── SEQUENCE-DIAGRAM-en-us.md       architecture, sequence diagrams &amp; integration guide (Mermaid)
 │   ├── SEQUENCE-DIAGRAM-pt-br.md       Portuguese mirror
 │   ├── sequence-diagram-en-us.html     browser version of the guide above (inline SVG)
-│   └── sequence-diagram-pt-br.html     Portuguese mirror
+│   ├── sequence-diagram-pt-br.html     Portuguese mirror
+│   ├── securitytrails-rapid7-en-us.md  SecurityTrails, Rapid7 FDNS and collector: what each one is and which to use for pentesting
+│   └── securitytrails-rapid7-pt-br.md  Portuguese mirror of the document above
 │
 ├── collector                           main Bash script (container entrypoint)
 ├── collector-docker                    host wrapper: injects -v always, -p only with --report-up,
@@ -112,6 +114,9 @@
 │   ├── nuclei.sh                       web vulnerability scan
 │   ├── acunetix.sh                     optional Acunetix integration (placeholder, not wired in)
 │   ├── takeover.sh                     subjack + subzy + custom fingerprints, called for every --recon
+│   ├── graphql_introspection.sh        graphql_introspection_scan (POST introspection query exposed → webapp_graphql_introspection.txt)
+│   ├── mcp_exposure_scan.sh            mcp_exposure_scan (POST /mcp JSON-RPC probe for exposed MCP servers → mcp_exposure_findings.txt)
+│   ├── s3_bucket_scan.sh               s3_bucket_scan (bucket enumeration + public-access check → s3_buckets_found.txt)
 │   └── js_scans.sh                     beautify_js_files + deobfuscate_js_files + scan_js_api + scan_js_secrets + scan_js_params
 │
 ├── sources/                            ~60 OSINT modules — one file per source/technique
@@ -127,7 +132,8 @@
 ├── support/
 │   ├── runtime/                        assets read at execution time
 │   │   ├── wordlists/                  vhost-probe-names.txt, user-agents.txt,
-│   │   │                               takeover-fingerprints.txt
+│   │   │                               takeover-fingerprints.txt, 403-bypass-headers.txt,
+│   │   │                               jwt-common-secrets.txt
 │   │   ├── patterns/                   regexes for secrets and sensitive parameter names
 │   │   ├── prompts/                    header for llm-prompt.txt
 │   │   ├── schema/                     SQL schema for collector-results
@@ -139,7 +145,12 @@
 │   │                                   js_api_extractor.py (reconstructs API calls into
 │   │                                   OpenAPI 3.0 YAML + Postman Collection v2.1) +
 │   │                                   jwt_forge_confusion.py (JWK→PEM conversion + HS256
-│   │                                   token forge for jwt_analyze()'s algorithm-confusion branch)
+│   │                                   token forge for jwt_analyze()'s algorithm-confusion branch) +
+│   │                                   gen_backup_names.py (emits backup-filename candidates for
+│   │                                   webapp_enum's wordlist) + whois_bulk_asn.py (bulk IP→ASN
+│   │                                   lookup via whois.cymru.com, called by infra_data()) +
+│   │                                   import_secret_rules.py (manual curation: converts
+│   │                                   gitleaks' public ruleset into secrets-imported.txt)
 │   ├── docker/                         Docker configuration and volume strategy
 │   │   ├── docker.env.template         template for environment variables (Docker Compose)
 │   │   └── VOLUME_STRATEGY.md          detailed documentation on volumes (code replication)
@@ -149,7 +160,8 @@
 │   │   └── requirements.txt            mcp SDK (&lt;2, FastMCP)
 │   ├── database/                       volume (DATABASE_DIR) — collector-results (SQLite),
 │   │                                   shared by web-report AND collector-mcp.py
-│   ├── web-report/                     read-only dashboard (Flask + HTMX + gunicorn)
+│   ├── web-report/                     dashboard (Flask + HTMX + gunicorn) — read-only queries
+│   │                                   (mode=ro) + the explicit domain-delete action
 │   │   ├── app.py                      routes, reads collector-results
 │   │   ├── requirements.txt            flask, gunicorn
 │   │   └── templates/                  index, target, runs, findings, diff, artifact, raw
@@ -182,7 +194,7 @@
 
 <ol>
 <li><strong>Bootstrap.</strong> <code>collector</code> loads <code>functions/utils.sh</code> (banner, helpers, global-variable reset) and then <code>source</code>s <code>conf.d/operation.conf</code> and <code>conf.d/functions.conf</code> (required) followed by <code>conf.d/apis-recon.conf</code> and <code>conf.d/apis-emails.conf</code> — falling back to their <code>.example</code> templates if the real, gitignored files don't exist — to inherit timeouts, threads, short/long port lists and API keys.</li>
-<li><strong>Module loading.</strong> Every essential file under <code>functions/</code> (<code>menu.sh</code>, <code>usage.sh</code>, <code>check_*</code>, <code>domains_*</code>, <code>url_recon.sh</code>, <code>webapp_*</code>, <code>emails_recon.sh</code>, <code>github_recon.sh</code>, <code>git.sh</code>, <code>diff.sh</code>, <code>files.sh</code>, <code>infra.sh</code>, plus the web-report/dashboard modules <code>cloudflare_tunnel.sh</code>, <code>web_report.sh</code>, <code>mcp_server.sh</code>, <code>db_usage.sh</code>, <code>llm_prompt.sh</code>) and <code>scans/</code> (<code>acunetix.sh</code>, <code>nmap.sh</code>, <code>nuclei.sh</code>, <code>shodan.sh</code>, <code>js_scans.sh</code>) is sourced in sequence — into the main shell, once, up front, which is exactly why <code>github_recon.sh</code> has to be a <code>functions/</code> file and not part of <code>sources/github.sh</code>: its functions are called <em>after</em> <code>subdomains_recon()</code>'s per-source <code>( source ... ) &amp;</code> subshells have already exited, and a function defined inside one of those subshells doesn't survive it.</li>
+<li><strong>Module loading.</strong> Every essential file under <code>functions/</code> (<code>menu.sh</code>, <code>usage.sh</code>, <code>check_*</code>, <code>domains_*</code>, <code>url_recon.sh</code>, <code>webapp_*</code>, <code>emails_recon.sh</code>, <code>github_recon.sh</code>, <code>git.sh</code>, <code>diff.sh</code>, <code>files.sh</code>, <code>infra.sh</code>, plus the web-report/dashboard modules <code>cloudflare_tunnel.sh</code>, <code>web_report.sh</code>, <code>mcp_server.sh</code>, <code>db_usage.sh</code>, <code>llm_prompt.sh</code>, <code>llm_json.sh</code>) and <code>scans/</code> (<code>acunetix.sh</code>, <code>nmap.sh</code>, <code>nuclei.sh</code>, <code>shodan.sh</code>, <code>takeover.sh</code>, <code>js_scans.sh</code>, <code>graphql_introspection.sh</code>, <code>s3_bucket_scan.sh</code>, <code>mcp_exposure_scan.sh</code>) is sourced in sequence — into the main shell, once, up front, which is exactly why <code>github_recon.sh</code> has to be a <code>functions/</code> file and not part of <code>sources/github.sh</code>: its functions are called <em>after</em> <code>subdomains_recon()</code>'s per-source <code>( source ... ) &amp;</code> subshells have already exited, and a function defined inside one of those subshells doesn't survive it.</li>
 <li><strong>Validation.</strong> <code>check_container</code> confirms execution is happening inside Docker (the script aborts otherwise); <code>check_binaries</code> validates the presence of the required tools in PATH.</li>
 <li><strong>CLI parsing.</strong> <code>menu "$@"</code> processes the flags (<code>-d</code>, <code>-dl</code>, <code>-u</code>, <code>-r</code>, <code>-wd</code>, <code>-we</code>, <code>-ws</code>, <code>-wc</code>, <code>-vc</code>, <code>-dr</code>, etc.). <code>validate_domain</code> applies a strict regex to each target. With no arguments, <code>usage</code> is shown.</li>
 <li><strong>Coherence.</strong> <code>check_execution</code> validates invalid flag combinations, <code>check_parameter_conflicts</code> rejects mutually exclusive ones, <code>check_directory_permission</code> ensures <code>/opt/collector/outputs</code> is writable.</li>
@@ -314,6 +326,8 @@
 
 <p><strong>Important note:</strong> <code>collector-docker</code> mounts scripts (<code>collector</code>, <code>functions/</code>, <code>scans/</code>, <code>sources/</code>, <code>support/runtime/</code>) as read-only volumes from the host. This means code changes are instantly available without rebuilding the Docker image. The image only needs rebuilding when binaries or system packages change.</p>
 
+<p>The image builds and runs natively for the host's architecture: <code>collector_platform</code> in <code>conf.d/operation.conf</code> (default <code>auto</code>, resolved from the host to <code>linux/arm64</code> or <code>linux/amd64</code>; override per invocation with the <code>COLLECTOR_PLATFORM</code> environment variable) is passed to <code>docker build</code>/<code>docker run</code>, and the Dockerfiles pick the Go/aquatone/cloudflared binaries by <code>TARGETARCH</code>.</p>
+
 <h3>5.1. Pre-flight validation (dry run)</h3>
 
 <p>Before kicking off a long-running pipeline, use <code>-dr</code> (or <code>--dry-run</code>) to validate that config, locks, and directory permissions are in order:</p>
@@ -429,6 +443,8 @@
 <p><strong>Warning:</strong> above <strong>10 parallel containers</strong> (<code>collector_domainlist_max_parallel</code> &gt; 10) it's common to see slowness and freezing. Each container runs heavy tools on its own (nmap, nuclei, <code>subdomains_recon()</code>'s ~60 OSINT sources already parallelized internally, etc.), and all of them compete for the same CPU, network, and Docker-daemon resources on the host running <code>collector-docker</code>. Raise this value incrementally and watch the machine's load before going past that threshold.</p>
 </blockquote>
 
+<p>Before launching anything, <code>-dl</code> validates every target's DNS (A record): non-resolving domains are not run and are saved to <code>&lt;stem&gt;.skipped</code>, while resolving ones go to <code>&lt;stem&gt;.valid</code> and are the only ones started. If <code>&lt;stem&gt;.valid</code> or <code>&lt;stem&gt;.skipped</code> already exist, <code>-dl</code> refuses to start and prints the <code>rm -f</code> command — remove them before validating that list again. Only real container failures end up in <code>&lt;stem&gt;.failed</code> (a sibling ready for direct retry via <code>collector-docker -dl &lt;stem&gt;.failed ...</code>), and a failed target's newest <code>recon_YYYYMMDD/</code> directory is renamed <code>recon_YYYYMMDD.failed/</code> so it can't be mistaken for a good run.</p>
+
 <p>While the list runs, the frame (refreshed every ~2s) prints the invoking command and collector's own banner at the top, followed by <code>Started: &lt;timestamp&gt;</code> and the "Running"/"Queued"/"Completed" lists; once it finishes, the same frame swaps the live status line for <code>Finished: &lt;timestamp&gt;</code> and <code>Total duration: &lt;Xh Ym Zs&gt;</code>. Any domain that fails (a non-zero exit code, or a container status that couldn't be confirmed after 3 consecutive <code>docker inspect</code> attempts — a Docker daemon under heavy load can return an empty read for a container that's still genuinely running) lands in the final summary <strong>and</strong> gets written to <code>&lt;list-file-without-extension&gt;.failed</code>, a sibling of the original list ready for a direct retry: <code>collector-docker -dl &lt;list-file-without-extension&gt;.failed ...</code>. Ctrl-C has two stages: the first signals "stop launching new targets" and lets whatever's already running finish on its own in the background, with a 5-second window to press it again; a second Ctrl-C within that window force-<code>docker rm -f</code>s only the containers from that specific invocation right away, without waiting for anything (and without writing a <code>.failed</code> file for that interruption).</p>
 
 <p>Single URL (no subdomain recon, no nmap/Shodan, no vhost discovery):</p>
@@ -466,7 +482,7 @@ collector-docker --shutdown           # stop from another shell
 collector-docker -d example.com --recon --report-up
 collector-docker --shutdown           # stop when done</code></pre>
 
-<p><code>--report-up</code> alone requires a <code>collector-results</code> inside <code>support/database/</code> (it aborts with a clear message otherwise, before even starting a container); combined with a recon, that recon is what creates the DB, so no such preflight applies. Either way it refuses to start when another instance is already running (via container-name collision + pidfile), and the dashboard itself is a strict read-only path — the Flask app opens the SQLite database with <code>mode=ro</code>. The wrapper names the container <code>collector-reconnaissance</code> (override via <code>COLLECTOR_CONTAINER_NAME=&lt;name&gt;</code> in the environment), which is what <code>--shutdown</code> targets on the host regardless of which of the two forms above started it (and regardless of whether the MCP server is also running there — see 5.7 below).</p>
+<p><code>--report-up</code> alone requires a <code>collector-results</code> inside <code>support/database/</code> (it aborts with a clear message otherwise, before even starting a container); combined with a recon, that recon is what creates the DB, so no such preflight applies. Either way it refuses to start when another instance is already running (via container-name collision + pidfile), and the dashboard's read paths are read-only — the Flask app opens the SQLite database with <code>mode=ro</code> (its only write path is the explicit domain delete documented at the end of this section). The wrapper names the container <code>collector-reconnaissance</code> (override via <code>COLLECTOR_CONTAINER_NAME=&lt;name&gt;</code> in the environment), which is what <code>--shutdown</code> targets on the host regardless of which of the two forms above started it (and regardless of whether the MCP server is also running there — see 5.7 below).</p>
 
 <p><code>--shutdown</code> must be used alone, <strong>optionally followed by a scope</strong>: <code>recon|url|report|mcp|domain-list|all</code> (no scope = <code>all</code>, today's behavior — tears everything down). Passing any other flag alongside it (a target flag, <code>--report-up</code>, anything) is rejected with a usage error instead of silently ignored. This is checked twice: by <code>collector-docker</code> on the host (before it even touches Docker) and by <code>collector</code> itself inside the container (so the rule holds even if you call <code>collector</code> directly, bypassing the wrapper). The <code>report</code>/<code>mcp</code> scopes are what this section and §5.7 below detail — stop just the dashboard or just the MCP server without tearing down the other.</p>
 
@@ -477,6 +493,8 @@ collector-docker --shutdown           # stop when done</code></pre>
 <p>Every setting that affects dashboard exposure lives in <code>conf.d/operation.conf</code> — <code>collector-docker</code> reads it rather than hardcoding its own values; a hardcoded <code>127.0.0.1</code>/<code>8000</code> only kicks in as a last resort if that file can't be found or read at all (a much rarer case than the normal operating default below). The port is split in two independent settings: <code>web_report_container_port</code> (default <code>8000</code>) is what gunicorn binds to <em>inside</em> the container, and <code>web_report_host_port</code> (default <code>8001</code>) is what gets published on the host side of <code>-p</code> — <code>collector-docker</code> reads both from the same file to build the <code>-p</code> mapping, and <code>web_report_host_port</code> falls back to <code>web_report_container_port</code> if left unset, so changing just one keeps the other in sync. The published address, <code>web_report_host_address</code>, <strong>defaults to <code>0.0.0.0</code></strong> (published on every interface) — this is the one setting that controls whether another machine can reach the dashboard; set it to <code>127.0.0.1</code> to restrict it to the machine running collector instead, or to that machine's LAN/public IP to publish on one interface specifically — the printed URL always uses this same value, so it stays reachable from where you're opening it automatically. <code>web_report_container_address</code> in the same file is a different, container-internal setting (gunicorn's own bind address inside the container's network namespace) and does not need to change for this. <code>WEB_REPORT_HOST_ADDRESS</code>/<code>WEB_REPORT_HOST_PORT</code> environment variables exist only to override these for a single <code>collector-docker</code> invocation, taking priority over <code>conf.d/operation.conf</code> when set. <code>docker-compose.yaml</code> can't execute shell logic to read <code>conf.d/operation.conf</code>, so its <code>ports:</code> line carries its own <code>127.0.0.1</code>/<code>8000</code> fallback baked directly into the YAML (<code>${WEB_REPORT_HOST_ADDRESS:-127.0.0.1}:${WEB_REPORT_CONTAINER_PORT:-8000}</code>) — kept in sync with <code>operation.conf</code> by hand via <code>.env</code>, not read from it.</p>
 
 <p>Note that <code>--report-up</code> names a single fixed container (<code>COLLECTOR_CONTAINER_NAME</code>, default <code>collector-reconnaissance</code>) and publishes a single fixed port — it's meant to run once, not multiple times in parallel. Running several recons at once against different domains is fine without <code>--report-up</code> (per-target lock + anonymous containers + a WAL-mode results DB make that safe); bring up one shared dashboard afterward to see all of them together.</p>
+
+<p>The dashboard is not strictly read-only: its <code>Targets — latest run</code> table lets you select one or more domains and delete them after confirmation (<code>POST /targets/delete</code>), and the CLI equivalent is <code>-dd|--delete-domains d1,d2</code> (comma-separated, may be repeated; <code>-dd</code> must be used alone — <code>collector</code> rejects any other flag alongside it). Either path removes the domain's rows from every table (<code>findings</code>, <code>search_index</code>, <code>assets</code>, <code>recon_runs</code>, <code>targets</code>) and deletes <code>outputs/&lt;domain&gt;/</code> completely; the DB transaction commits before any filesystem removal, so a failed DB write leaves the outputs untouched. That is the only write the Flask app ever performs — every read path still opens SQLite with <code>mode=ro</code>.</p>
 
 <h3>5.7. The MCP server — on-demand only, via <code>--mcp-up</code></h3>
 

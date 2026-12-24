@@ -200,7 +200,7 @@ svg .band{opacity:0.5;}
   <div class="part-divider" id="parta">Parte A — Usando o collector</div>
 
   <h2 id="s1"><span class="num">01</span>O que é</h2>
-  <p><code>collector</code> é um orquestrador em Bash, executado <strong>exclusivamente dentro do Docker</strong>, que automatiza recon para pentest/bug bounty: descoberta de subdomínios em mais de 60 fontes OSINT, mapeamento de DNS/infra, descoberta e enumeração de aplicações web, extração de JS/parâmetros, varredura de vulnerabilidades (nmap/nuclei/shodan), e OSINT de e-mail. A saída de cada execução é gravada em <code>outputs/&lt;domain&gt;/recon_&lt;date&gt;/</code> e inserida (upsert) em um banco SQLite compartilhado (<code>support/database/collector-results</code>). Dois serviços somente-leitura podem ser erguidos sobre esse estado depois — um dashboard e um servidor MCP — nenhum dos dois jamais dispara um scan ou grava no banco; <code>db_usage()</code>, dentro do fluxo de recon, é o <em>único</em> escritor.</p>
+  <p><code>collector</code> é um orquestrador em Bash, executado <strong>exclusivamente dentro do Docker</strong>, que automatiza recon para pentest/bug bounty: descoberta de subdomínios em mais de 60 fontes OSINT, mapeamento de DNS/infra, descoberta e enumeração de aplicações web, extração de JS/parâmetros, varredura de vulnerabilidades (nmap/nuclei/shodan), e OSINT de e-mail. A saída de cada execução é gravada em <code>outputs/&lt;domain&gt;/recon_&lt;date&gt;/</code> e inserida (upsert) em um banco SQLite compartilhado (<code>support/database/collector-results</code>). Dois serviços podem ser erguidos sobre esse estado depois — um dashboard e um servidor MCP — nenhum dos dois dispara um scan. O servidor MCP é somente-leitura; o dashboard abre o SQLite com <code>mode=ro</code> em todo caminho de leitura, e sua única escrita é o delete explícito de domínio (<code>POST /targets/delete</code>, ou <code>-dd|--delete-domains</code> na CLI), que remove as linhas daquele domínio de todas as tabelas. <code>db_usage()</code>, dentro do fluxo de recon, é o <em>único</em> escritor durante uma execução.</p>
 
   <h2 id="s2"><span class="num">02</span>Pontos de integração (nível de sistema)</h2>
   <p>Do comando do operador até os artefatos em disco e uma linha no SQLite. Este é o <em>único</em> caminho que grava qualquer coisa.</p>
@@ -583,7 +583,7 @@ svg .band{opacity:0.5;}
       <text class="lbl" x="470" y="232" text-anchor="middle">exit 1 — algum serviço falhou ao parar um processo vivo</text>
       <path class="ctrl" d="M760,152 C760,190 470,190 470,206" marker-end="url(#a5c)"/>
     </svg>
-    <p class="cap">Figura 5 — <code>--shutdown</code> substitui as antigas flags separadas <code>--report-down</code>/<code>--mcp-down</code>. O loop de espera-e-sonda e a exclusão explícita de pid dentro de <code>cleanup_global()</code> existem por causa de um bug reproduzido: dentro do Docker, collector é o PID 1 do container, então os processos de dashboard/MCP que ele acabou de iniciar são reparentados para ele no instante em que a subshell que os lançou termina — um <code>pkill -P $$</code> cego aqui mataria um serviço segundos depois de confirmá-lo vivo. Independentemente do shutdown, depois que uma execução grava no banco e em <code>outputs/</code>, o dashboard e o servidor MCP respondem consultas por conta própria (Figura 2) — nenhum chama de volta para o fluxo de recon.</p>
+    <p class="cap">Figura 5 — <code>--shutdown</code> substitui as antigas flags separadas <code>--report-down</code>/<code>--mcp-down</code>. O loop de espera-e-sonda e a exclusão explícita de pid dentro de <code>cleanup_global()</code> existem por causa de um bug reproduzido: dentro do Docker, collector é o PID 1 do container, então os processos de dashboard/MCP que ele acabou de iniciar são reparentados para ele no instante em que a subshell que os lançou termina — um <code>pkill -P $$</code> cego aqui mataria um serviço segundos depois de confirmá-lo vivo. Independentemente do shutdown, depois que uma execução grava no banco e em <code>outputs/</code>, o dashboard e o servidor MCP respondem consultas por conta própria (Figura 2) — nenhum chama de volta para o fluxo de recon. O dashboard também apaga um domínio por confirmação explícita do operador (<code>POST /targets/delete</code>, mesmo efeito de <code>-dd|--delete-domains</code>) — seu único caminho de escrita; faz commit da exclusão no banco antes de remover <code>outputs/&lt;domain&gt;/</code>, e nenhum caminho de leitura escreve.</p>
   </div>
 
   <h2 id="s7"><span class="num">07</span>Modos domain-list &amp; URL-only</h2>
@@ -591,8 +591,8 @@ svg .band{opacity:0.5;}
     <tr><th>Flag</th><th>O que pula</th><th>O que ainda executa</th></tr>
     <tr>
       <td><code>-dl &lt;file&gt;</code></td>
-      <td>Rodar tudo dentro de um container só — por padrão, <code>collector-docker</code> intercepta <code>-dl</code> no host e sobe um <code>docker run -d --name collector-dl-&lt;domínio&gt;</code> independente por alvo</td>
-      <td>Teto de paralelismo via <code>collector_domainlist_max_parallel</code> (default 1); cada container adquire/libera seu próprio <code>flock</code> normalmente e é removido ao terminar (<code>--shutdown</code> também limpa os que sobrarem de um Ctrl-C); o loop antigo (Fases 1–5 por linha, numa subshell, dentro de um container só) permanece como fallback quando combinado com <code>--report-up</code>/<code>--mcp-up</code></td>
+      <td>Rodar tudo dentro de um container só — por padrão, <code>collector-docker</code> intercepta <code>-dl</code> no host, valida o registro DNS A de cada alvo (<code>&lt;stem&gt;.valid</code> roda, <code>&lt;stem&gt;.skipped</code> não; recusa iniciar se qualquer um dos dois arquivos já existir) e sobe um <code>docker run -d --name collector-dl-&lt;domínio&gt; --label collector.scope=domain-list</code> independente por alvo válido</td>
+      <td>Teto de paralelismo via <code>collector_domainlist_max_parallel</code> (default <code>10</code>); cada container adquire/libera seu próprio <code>flock</code> normalmente e é removido ao terminar; só falhas reais de container vão para <code>&lt;stem&gt;.failed</code> e renomeiam <code>recon_YYYYMMDD/</code> para <code>recon_YYYYMMDD.failed/</code>; Ctrl-C tem dois estágios (o primeiro para de lançar, o segundo em até 5 s remove à força só os containers daquela invocação); <code>--shutdown domain-list</code> varre pelo label <code>collector.scope</code>; o loop antigo (Fases 1–5 por linha, numa subshell, dentro de um container só) permanece como fallback quando combinado com <code>--report-up</code>/<code>--mcp-up</code></td>
     </tr>
     <tr>
       <td><code>-u &lt;url&gt;</code></td>
@@ -602,7 +602,7 @@ svg .band{opacity:0.5;}
   </table>
 
   <div class="panel wide">
-    <svg viewBox="0 0 900 440" role="img" aria-label="Loop de orquestração do domain-list: o collector-docker monta uma fila a partir da lista de domínios no host, lança containers collector-dl-domínio até o limite de collector_domainlist_max_parallel sem --rm, sonda cada um com docker ps e docker inspect em vez de um PID no host já que docker run -d desanexa na hora, soma e remove cada um ao sair, e repete até a fila esvaziar e nada ficar rodando, imprimindo um total final de sucesso/falha; uma nota separada mostra que o Ctrl-C deixa os containers já em execução intocados até um --shutdown posterior limpar qualquer collector-dl-* deixado para trás.">
+    <svg viewBox="0 0 900 440" role="img" aria-label="Loop de orquestração do domain-list: o collector-docker lê a lista de domínios e valida o registro DNS A de cada alvo (.valid roda, .skipped não, recusa se qualquer um dos dois já existir), monta a fila a partir de .valid no host, lança containers collector-dl-domínio marcados com o label collector.scope=domain-list até o limite de collector_domainlist_max_parallel (default 10) sem --rm, sonda cada um com docker ps e docker inspect em vez de um PID no host já que docker run -d desanexa na hora, e ao sair soma sucesso/falha (falhas vão para .failed e renomeiam o diretório de execução para .failed) e remove o container, repetindo até a fila esvaziar e nada ficar rodando; uma nota separada mostra o Ctrl-C em dois estágios (o primeiro deixa os containers em execução terminarem em background, um segundo em até 5 s remove à força só os containers desta invocação) e que --shutdown domain-list limpa o que sobrou pelo label.">
       <defs>
         <marker id="adlc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
         <marker id="adls" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--spawn)"/></marker>
@@ -614,7 +614,7 @@ svg .band{opacity:0.5;}
 
       <rect class="box data" x="20" y="112" width="220" height="52" rx="8"/>
       <text class="boxtitle" x="130" y="134" text-anchor="middle" font-size="11">lê &lt;arquivo&gt; → monta a fila</text>
-      <text class="boxsub" x="130" y="150" text-anchor="middle">ignora linhas em branco / #</text>
+      <text class="boxsub" x="130" y="150" text-anchor="middle">DNS A → .valid / .skipped; ignora branco/#</text>
       <line class="ctrl" x1="130" y1="76" x2="130" y2="112" marker-end="url(#adlc)"/>
 
       <rect class="zone" x="300" y="16" width="330" height="276" rx="10"/>
@@ -623,7 +623,7 @@ svg .band{opacity:0.5;}
       <rect class="box hi" x="320" y="52" width="290" height="66" rx="8"/>
       <text class="boxtitle" x="465" y="74" text-anchor="middle" font-size="11.5">docker run -d collector-dl-&lt;domínio&gt;</text>
       <text class="boxsub" x="465" y="90" text-anchor="middle" font-size="10">até collector_domainlist_max_parallel</text>
-      <text class="boxsub" x="465" y="104" text-anchor="middle" font-size="10">concorrentes (default 1) · sem --rm</text>
+      <text class="boxsub" x="465" y="104" text-anchor="middle" font-size="10">concorrentes (default 10) · sem --rm · label domain-list</text>
 
       <rect class="box" x="320" y="130" width="290" height="66" rx="8"/>
       <text class="boxtitle" x="465" y="152" text-anchor="middle">docker ps -f status=running</text>
@@ -632,7 +632,7 @@ svg .band{opacity:0.5;}
 
       <rect class="box data" x="320" y="208" width="290" height="66" rx="8"/>
       <text class="boxtitle" x="465" y="230" text-anchor="middle" font-size="11">saiu → docker inspect ExitCode</text>
-      <text class="boxsub" x="465" y="246" text-anchor="middle" font-size="10">soma sucesso/falha, depois docker rm</text>
+      <text class="boxsub" x="465" y="246" text-anchor="middle" font-size="10">soma; falha → &lt;stem&gt;.failed, depois docker rm</text>
       <text class="boxsub" x="465" y="260" text-anchor="middle" font-size="10">só enquanto este loop está vivo</text>
 
       <g class="ctrl">
@@ -656,19 +656,19 @@ svg .band{opacity:0.5;}
       <text class="zone-ttl" x="20" y="344" font-size="10">em separado — execuções interrompidas &amp; limpeza</text>
 
       <rect class="box" x="20" y="350" width="400" height="66" rx="8"/>
-      <text class="boxtitle" x="220" y="372" text-anchor="middle">Ctrl-C no meio da execução</text>
-      <text class="boxsub" x="220" y="388" text-anchor="middle" font-size="10">containers já em execução continuam, intocados</text>
-      <text class="boxsub" x="220" y="402" text-anchor="middle" font-size="10">nada sobra para recolhê-los quando terminarem</text>
+      <text class="boxtitle" x="220" y="372" text-anchor="middle">Ctrl-C no meio (dois estágios)</text>
+      <text class="boxsub" x="220" y="388" text-anchor="middle" font-size="10">1º: para de lançar; os em execução terminam em background</text>
+      <text class="boxsub" x="220" y="402" text-anchor="middle" font-size="10">2º em até 5 s: remove à força só os desta invocação</text>
 
       <rect class="box hi" x="440" y="350" width="420" height="66" rx="8"/>
       <text class="boxtitle" x="650" y="372" text-anchor="middle">collector-docker --shutdown</text>
-      <text class="boxsub" x="650" y="388" text-anchor="middle">limpa qualquer collector-dl-* deixado para trás</text>
-      <text class="boxsub" x="650" y="402" text-anchor="middle" font-size="10">rodando ou já encerrado, igual ao container persistente</text>
+      <text class="boxsub" x="650" y="388" text-anchor="middle">limpa pelo label collector.scope=domain-list</text>
+      <text class="boxsub" x="650" y="402" text-anchor="middle" font-size="10">sem escopo varre todos os escopos, como no container persistente</text>
 
       <line class="ctrl" x1="420" y1="383" x2="440" y2="383" marker-end="url(#adlc)"/>
       <text class="lbl" x="430" y="375" text-anchor="middle" font-size="9">depois</text>
     </svg>
-    <p class="cap">Figura 6 — Loop de orquestração do domain-list. Cada container <code>collector-dl-&lt;domínio&gt;</code> é um processo <code>collector -d &lt;domínio&gt;</code> completo e independente (seu próprio PID 1), adquirindo exatamente o mesmo <code>flock</code> por-domínio que qualquer execução <code>-d</code> adquiriria; o <code>collector-docker</code> nunca transmite o log de um container, apenas sonda <code>docker ps</code>/<code>docker inspect</code> porque <code>docker run -d</code> desanexa na hora e não sobra nenhum PID no host para observar. A limpeza (<code>docker rm</code>) só acontece enquanto este próprio loop está vivo — o <code>--shutdown</code> é quem limpa o que um Ctrl-C deixou para trás.</p>
+    <p class="cap">Figura 6 — Loop de orquestração do domain-list. Antes de lançar qualquer coisa, o <code>-dl</code> valida o registro DNS A de cada alvo: domínios que resolvem vão para <code>&lt;stem&gt;.valid</code> (os únicos iniciados) e os que não resolvem para <code>&lt;stem&gt;.skipped</code>; se qualquer um dos dois arquivos já existir, o <code>-dl</code> se recusa a iniciar e imprime o comando <code>rm -f</code>. Cada container <code>collector-dl-&lt;domínio&gt;</code> é um processo <code>collector -d &lt;domínio&gt;</code> completo e independente (seu próprio PID 1), adquirindo exatamente o mesmo <code>flock</code> por-domínio que qualquer execução <code>-d</code> adquiriria; o <code>collector-docker</code> nunca transmite o log de um container, apenas sonda <code>docker ps</code>/<code>docker inspect</code> porque <code>docker run -d</code> desanexa na hora e não sobra nenhum PID no host para observar. Só falhas reais de container são salvas em <code>&lt;stem&gt;.failed</code> e renomeiam o diretório <code>recon_YYYYMMDD/</code> mais recente do alvo para <code>recon_YYYYMMDD.failed/</code>. O Ctrl-C tem dois estágios: o primeiro para de lançar novos alvos e deixa os containers em execução terminarem em background; um segundo em até 5 s remove à força só os containers daquela invocação (sem gerar <code>.failed</code> para essa interrupção). <code>--shutdown domain-list</code> varre pelo label <code>collector.scope=domain-list</code> que o <code>collector-docker</code> anexa ao lançar.</p>
   </div>
 
   <h2 id="s8"><span class="num">08</span>Layout de saída</h2>
@@ -862,7 +862,7 @@ svg .band{opacity:0.5;}
   </div>
 
   <h3>10.6 O contrato de whitelist de artefatos (dashboard + MCP)</h3>
-  <p>Os dois consumidores somente-leitura filtram todo arquivo através de um mapa explícito — nunca um navegador de arquivos genérico — e <strong>duplicam isso de propósito</strong> (o servidor MCP precisa funcionar standalone, sem app Flask/contexto de requisição):</p>
+  <p>Os dois consumidores filtram todo arquivo através de um mapa explícito — nunca um navegador de arquivos genérico — e <strong>duplicam isso de propósito</strong> (o servidor MCP precisa funcionar standalone, sem app Flask/contexto de requisição):</p>
   <div class="code"><pre># support/web-report/app.py            ARTIFACT_KINDS["&lt;slug&gt;"]
 # support/mcp/collector-mcp.py          ARTIFACT_KINDS["&lt;slug&gt;"]  (mirror, kept in sync by hand)
 {
