@@ -188,13 +188,22 @@ The hook calls `collector-docker --image build-only` internally.
 |------|-------------|
 | `-s \| --subdomain-brute <file[,file]>` | Additional wordlists for DNS brute-force via gobuster + dnssearch. |
 
+### DNS monitoring (per-domain, cron-friendly)
+
+| Flag | Description |
+|------|-------------|
+| `-dh \| --dns-history` | Per-domain DNS history module (`functions/dns_history.sh`): resolves every name already known for the domain and keeps host + record history (first/last seen per run, new/gone) in `collector-results` (`monitor_runs`, `dns_history_hosts`, `dns_history_records`), with artifacts under `outputs/<domain>/history_YYYYMMDD/report/` (`dns_history_YYYYMMDD.txt`, `dns_history_changes.txt`). Only with `-d`; standalone (cron: `collector-docker -d example.com -dh`) or combined with `-r`. |
+| `-fs \| --fdns-snapshot` | Per-domain FDNS snapshot module (`functions/fdns_snapshot.sh`): builds the name universe (history + last recon lists + crt.sh + `dns_wordlists` + NSEC walk/zone transfer), probes the zone wildcard with random labels, resolves everything into `fdns_snapshots` and writes `outputs/<domain>/fdns_YYYYMMDD/report/fdns_snapshot.tsv`, `fdns_snapshot_all.tsv` and `fdns_snapshot_diff.txt` (new/gone vs previous snapshot). Only with `-d`; standalone or combined with `-r`. |
+
+See [`docs/dns-monitoring-modules-pt-br.md`](docs/dns-monitoring-modules-pt-br.md) (EN: [`en-us`](docs/dns-monitoring-modules-en-us.md)) for the data model, cron recipe and worked example.
+
 ### Scope filtering
 
 | Flag | Description |
 |------|-------------|
 | `-ed \| --exclude-domains <d1,d2>` | Comma-separated subdomains to exclude from results. Used with `-d`. |
 | `-el \| --exclude-domain-list <file>` | File of subdomains to exclude. Used with `-d` or `-dl`. |
-| `-dd \| --delete-domains <d1,d2>` | Deletes one or more domains from `collector-results` (`targets`, `recon_runs`, `findings`, `assets`, `search_index`) and removes `outputs/<domain>/` completely. Comma-separated domains; may be repeated. Must be used alone. |
+| `-dd \| --delete-domains <d1,d2>` | Deletes one or more domains from `collector-results` (`targets`, `recon_runs`, `findings`, `assets`, `search_index`, `monitor_runs`, `dns_history_hosts`, `dns_history_records`, `fdns_snapshots`) and removes `outputs/<domain>/` completely. Comma-separated domains; may be repeated. Must be used alone. |
 
 ### Dashboard control
 

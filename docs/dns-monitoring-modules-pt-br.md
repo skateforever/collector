@@ -5,7 +5,7 @@ Plano para dois módulos novos do `collector`, pensados para rodar via cron cont
 - **`-dh | --dns-history`** — o "SecurityTrails por domínio": histórico de hosts e registros DNS do alvo ao longo das execuções (first/last seen, mudança de valor, host que sumiu).
 - **`-fs | --fdns-snapshot`** — o "Rapid7 FDNS por domínio": retrato datado de todos os FQDNs conhecidos daquele domínio (nome → RR), com detecção de wildcard e diff contra o retrato anterior.
 
-Escopo desta entrega: **o plano**. Implementação em PRs seguintes, fase por fase (§5). Consumo dos resultados dentro do collector (dashboard, MCP, llm-prompt, virar fonte do recon) fica para a Fase 4, outro PR — decisão explícita do solicitante.
+Escopo: Fases 0–3 **implementadas** (`-dh`/`-fs` em `functions/dns_history.sh` e `functions/fdns_snapshot.sh`, tabelas do banco, flags, cron e docs). Fase 4 (consumo dos resultados dentro do collector — dashboard, MCP, llm-prompt, virar fonte do recon) continua em aberto, para o PR seguinte — decisão explícita do solicitante.
 
 ## 1. Contexto e escopo
 
@@ -199,7 +199,7 @@ Aceite: snapshot com universo vindo de histórico + CT + wordlist; wildcard dete
 
 ### Fase 3 — cron e documentação
 
-Arquivos: `README.md` (linhas da tabela de flags + exemplo de crontab), `docs/collector_how_works_{pt-br,en-us}.md` (árvore, artefatos, §referência de comandos), `docs/SEQUENCE-DIAGRAM-{pt-br,en-us}.md` (fluxo dos módulos), `docs/index.html` se o doc novo entrar no índice; par PT/EN sempre espelhado, HTML regerado com `docs/tools/md_to_html.py`.
+Arquivos: `README.md` (tabela de flags + `-dd` + link para este doc), `docs/collector_how_works_{pt-br,en-us}.md` (árvore, lista de módulos carregados, parágrafo do banco, §5.9 tabelas B e C), `docs/index.html`; par PT/EN sempre espelhado, HTML regerado com `docs/tools/md_to_html.py`. O fluxo dos módulos fica documentado aqui (§3/§4) e no manual §5.9 — `SEQUENCE-DIAGRAM` não foi estendido (segue como referência do contrato de dados compartilhado, §10).
 
 Aceite: doc gerada IN SYNC com o md (replay do conversor byte a byte), flags presentes em `menu.sh`, `usage.sh`, README e manual.
 

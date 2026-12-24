@@ -5,7 +5,7 @@ Plan for two new `collector` modules, built to run from cron against **one domai
 - **`-dh | --dns-history`** — the "SecurityTrails per domain": host and DNS record history for the target across runs (first/last seen, value changes, hosts that disappeared).
 - **`-fs | --fdns-snapshot`** — the "Rapid7 FDNS per domain": a dated snapshot of every FQDN known for that domain (name → RR), with wildcard detection and a diff against the previous snapshot.
 
-Scope of this delivery: **the plan**. Implementation lands in follow-up PRs, phase by phase (§5). Consuming the results inside collector (dashboard, MCP, llm-prompt, feeding them back as a recon source) is Phase 4, a separate PR — an explicit decision by the requester.
+Scope: Phases 0–3 **implemented** (`-dh`/`-fs` in `functions/dns_history.sh` and `functions/fdns_snapshot.sh`, database tables, flags, cron and docs). Phase 4 (consuming the results inside collector — dashboard, MCP, llm-prompt, feeding them back as a recon source) remains open, for the next PR — an explicit decision by the requester.
 
 ## 1. Context and scope
 
@@ -199,7 +199,7 @@ Acceptance: snapshot with a universe coming from history + CT + wordlist; wildca
 
 ### Phase 3 — cron and documentation
 
-Files: `README.md` (flag table rows + crontab example), `docs/collector_how_works_{pt-br,en-us}.md` (tree, artifacts, command reference), `docs/SEQUENCE-DIAGRAM-{pt-br,en-us}.md` (module flow), `docs/index.html` if the new doc enters the index; PT/EN pair always mirrored, HTML regenerated with `docs/tools/md_to_html.py`.
+Files: `README.md` (flag table + `-dd` + link to this doc), `docs/collector_how_works_{pt-br,en-us}.md` (tree, sourced-module list, database paragraph, §5.9 tables B and C), `docs/index.html`; PT/EN pair always mirrored, HTML regenerated with `docs/tools/md_to_html.py`. The module flow is documented here (§3/§4) and in the manual §5.9 — `SEQUENCE-DIAGRAM` was not extended (it stays as the shared data-contract reference, §10).
 
 Acceptance: generated HTML IN SYNC with the md (byte-for-byte converter replay), flags present in `menu.sh`, `usage.sh`, README and manual.
 
