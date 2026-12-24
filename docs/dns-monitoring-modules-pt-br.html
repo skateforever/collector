@@ -30,7 +30,7 @@
 </ul>
 
 
-<p>Escopo: Fases 0–3 <strong>implementadas</strong> (<code>-dh</code>/<code>-fs</code> em <code>functions/dns_history.sh</code> e <code>functions/fdns_snapshot.sh</code>, tabelas do banco, flags, cron e docs). Fase 4 (consumo dos resultados dentro do collector — dashboard, MCP, llm-prompt, virar fonte do recon) continua em aberto, para o PR seguinte — decisão explícita do solicitante.</p>
+<p>Escopo: Fases 0–4 <strong>implementadas</strong> (<code>-dh</code>/<code>-fs</code> em <code>functions/dns_history.sh</code> e <code>functions/fdns_snapshot.sh</code>, tabelas do banco, flags, cron, docs, página do dashboard, tools MCP, sumário no llm-prompt e seed do recon pelo histórico).</p>
 
 <h2>1. Contexto e escopo</h2>
 
@@ -246,9 +246,17 @@ CREATE INDEX IF NOT EXISTS idx_fdns_snapshots_domain ON fdns_snapshots(domain, f
 
 <p>Aceite: doc gerada IN SYNC com o md (replay do conversor byte a byte), flags presentes em <code>menu.sh</code>, <code>usage.sh</code>, README e manual.</p>
 
-<h3>Fase 4 — dentro do collector (fora deste PR)</h3>
+<h3>Fase 4 — dentro do collector</h3>
 
-<p>Consumo dos resultados: rotas no <code>support/web-report/app.py</code> e tools no <code>support/mcp/collector-mcp.py</code> (histórico por host, "inativos", "novos desde data X", snapshot de uma data), <code>ARTIFACT_KINDS</code> em ambos (duplicado por design, sem import compartilhado), <code>llm_prompt.sh</code> e alimentar o recon com o histórico (ex.: hosts históricos como candidatos a fonte). Fica explicitamente para depois.</p>
+<p>Implementado:</p>
+
+<ul>
+<li><strong>Dashboard</strong> (<code>support/web-report/app.py</code> + <code>templates/monitor.html</code>): página <code>/targets/&lt;domain&gt;/monitor</code> com os runs de módulo (status/contadores/links de artefato), histórico de hosts com filtro <code>all|active|gone</code> + busca e paginação, histórico de registros do host selecionado e os snapshots FDNS (por data, com/sem wildcard, filtro por fqdn). Link "DNS monitor (-dh/-fs)" na página do target. Artefatos dos módulos servidos por <code>/targets/&lt;domain&gt;/monitor/&lt;run_id&gt;/&lt;kind&gt;</code> via <code>MONITOR_ARTIFACT_KINDS</code> (whitelist própria; <code>run_id</code> validado por regex e o <code>kind</code> tem que casar com o módulo do run).</li>
+<li><strong>MCP</strong> (<code>support/mcp/collector-mcp.py</code> + <code>support/mcp/MCP.md</code>): <code>list_monitor_runs</code>, <code>get_dns_history</code> (status all/active/gone, <code>since</code> run_id ou <code>YYYYMMDD</code>, <code>q</code>, e registros quando <code>host</code> é passado), <code>list_fdns_snapshots</code>, <code>get_fdns_snapshot</code> (último por default, <code>include_wildcard</code>), <code>list_monitor_artifact_kinds</code>, <code>get_monitor_artifact</code>. <code>MONITOR_ARTIFACT_KINDS</code> espelhado (duplicação por design, sem import compartilhado). As consultas aos módulos toleram banco antigo sem as tabelas (leem como vazio).</li>
+<li><strong>LLM / busca</strong>: rodando combinado com <code>-r</code>, os módulos também copiam <code>dns_history_changes.txt</code> / <code>fdns_snapshot_diff.txt</code> para o <code>report_dir</code> do run; os dois entraram na lista de artefatos do <code>llm_prompt.sh</code> (aparecem no <code>llm-prompt.txt</code> e no índice) e no <code>search_index</code> FTS5 (via <code>ingest_search_index</code>, que indexa todo <code>*.txt</code> do <code>report_dir</code>).</li>
+<li><strong>Recon alimentado pelo histórico</strong>: <code>dns_history_seed_recon()</code> (em <code>functions/dns_history.sh</code>, chamada no branch <code>-r</code> logo após <code>joining_subdomains()</code>) mescla os hosts de <code>dns_history_hosts</code> + <code>fdns_snapshots</code> (wildcard=0) do domínio em <code>domains_found.txt</code> — os candidatos históricos passam pelas etapas normais de resolução/classificação. No-op quando o banco/tabelas ainda não existem.</li>
+</ul>
+
 
 <h2>6. Execução via cron</h2>
 

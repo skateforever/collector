@@ -432,6 +432,8 @@ Flask + HTMX dashboard at `http://0.0.0.0:8001` by default — **on-demand only*
 collector-docker -d example.com --recon --webapp-discovery --webapp-short-detection --report-up
 ```
 
+Each target page also carries a **DNS monitor** section (`/targets/<domain>/monitor`) with the `-dh`/`-fs` module runs, host/record history (active vs gone) and FDNS snapshots.
+
 The Dashboard `Targets — latest run` table lets you select one or more domains and delete them after confirmation; deletion removes every DB row for the domain and its complete `outputs/<domain>/` directory (the same action as `-dd|--delete-domains` on the CLI).
 
 Reopening the dashboard from an earlier scan (no new recon):

@@ -5,7 +5,7 @@ Plano para dois módulos novos do `collector`, pensados para rodar via cron cont
 - **`-dh | --dns-history`** — o "SecurityTrails por domínio": histórico de hosts e registros DNS do alvo ao longo das execuções (first/last seen, mudança de valor, host que sumiu).
 - **`-fs | --fdns-snapshot`** — o "Rapid7 FDNS por domínio": retrato datado de todos os FQDNs conhecidos daquele domínio (nome → RR), com detecção de wildcard e diff contra o retrato anterior.
 
-Escopo: Fases 0–3 **implementadas** (`-dh`/`-fs` em `functions/dns_history.sh` e `functions/fdns_snapshot.sh`, tabelas do banco, flags, cron e docs). Fase 4 (consumo dos resultados dentro do collector — dashboard, MCP, llm-prompt, virar fonte do recon) continua em aberto, para o PR seguinte — decisão explícita do solicitante.
+Escopo: Fases 0–4 **implementadas** (`-dh`/`-fs` em `functions/dns_history.sh` e `functions/fdns_snapshot.sh`, tabelas do banco, flags, cron, docs, página do dashboard, tools MCP, sumário no llm-prompt e seed do recon pelo histórico).
 
 ## 1. Contexto e escopo
 
@@ -203,9 +203,14 @@ Arquivos: `README.md` (tabela de flags + `-dd` + link para este doc), `docs/coll
 
 Aceite: doc gerada IN SYNC com o md (replay do conversor byte a byte), flags presentes em `menu.sh`, `usage.sh`, README e manual.
 
-### Fase 4 — dentro do collector (fora deste PR)
+### Fase 4 — dentro do collector
 
-Consumo dos resultados: rotas no `support/web-report/app.py` e tools no `support/mcp/collector-mcp.py` (histórico por host, "inativos", "novos desde data X", snapshot de uma data), `ARTIFACT_KINDS` em ambos (duplicado por design, sem import compartilhado), `llm_prompt.sh` e alimentar o recon com o histórico (ex.: hosts históricos como candidatos a fonte). Fica explicitamente para depois.
+Implementado:
+
+- **Dashboard** (`support/web-report/app.py` + `templates/monitor.html`): página `/targets/<domain>/monitor` com os runs de módulo (status/contadores/links de artefato), histórico de hosts com filtro `all|active|gone` + busca e paginação, histórico de registros do host selecionado e os snapshots FDNS (por data, com/sem wildcard, filtro por fqdn). Link "DNS monitor (-dh/-fs)" na página do target. Artefatos dos módulos servidos por `/targets/<domain>/monitor/<run_id>/<kind>` via `MONITOR_ARTIFACT_KINDS` (whitelist própria; `run_id` validado por regex e o `kind` tem que casar com o módulo do run).
+- **MCP** (`support/mcp/collector-mcp.py` + `support/mcp/MCP.md`): `list_monitor_runs`, `get_dns_history` (status all/active/gone, `since` run_id ou `YYYYMMDD`, `q`, e registros quando `host` é passado), `list_fdns_snapshots`, `get_fdns_snapshot` (último por default, `include_wildcard`), `list_monitor_artifact_kinds`, `get_monitor_artifact`. `MONITOR_ARTIFACT_KINDS` espelhado (duplicação por design, sem import compartilhado). As consultas aos módulos toleram banco antigo sem as tabelas (leem como vazio).
+- **LLM / busca**: rodando combinado com `-r`, os módulos também copiam `dns_history_changes.txt` / `fdns_snapshot_diff.txt` para o `report_dir` do run; os dois entraram na lista de artefatos do `llm_prompt.sh` (aparecem no `llm-prompt.txt` e no índice) e no `search_index` FTS5 (via `ingest_search_index`, que indexa todo `*.txt` do `report_dir`).
+- **Recon alimentado pelo histórico**: `dns_history_seed_recon()` (em `functions/dns_history.sh`, chamada no branch `-r` logo após `joining_subdomains()`) mescla os hosts de `dns_history_hosts` + `fdns_snapshots` (wildcard=0) do domínio em `domains_found.txt` — os candidatos históricos passam pelas etapas normais de resolução/classificação. No-op quando o banco/tabelas ainda não existem.
 
 ## 6. Execução via cron
 
