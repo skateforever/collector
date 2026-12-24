@@ -61,7 +61,7 @@ for file in check_binaries.sh usage.sh message.sh menu.sh check_structure.sh \
     check_execution.sh domains_sources.sh files.sh diff.sh infra.sh webapp_crawler.sh \
     webapp_discovery.sh webapp_enum.sh git.sh emails_recon.sh github_recon.sh \
     cloudflare_tunnel.sh web_report.sh mcp_server.sh db_usage.sh llm_prompt.sh llm_json.sh \
-    domains_recon.sh url_recon.sh; do
+    domains_recon.sh url_recon.sh dns_history.sh fdns_snapshot.sh; do
     function="${collector_path}/functions/${file}"
     if [ -s "${function}" ]; then
         source "${function}"

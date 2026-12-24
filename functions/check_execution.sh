@@ -118,6 +118,16 @@ check_parameter_conflicts(){
         usage
     fi
 
+    # -dh|--dns-history and -fs|--fdns-snapshot are per-domain modules: the
+    # URL pipeline (-u) and the domain-list orchestrator (-dl, not wired to
+    # them in this delivery — one domain per invocation, see
+    # docs/dns-monitoring-modules-pt-br.md) are rejected.
+    if [[ ( "${dnshistory_check}" == "yes" || "${fdnssnapshot_check}" == "yes" ) && \
+          ( "${url_check}" == "yes" || "${domainlist_check}" == "yes" ) ]]; then
+        echo -e "You can only use -dh|--dns-history and -fs|--fdns-snapshot with -d|--domain!\n"
+        usage
+    fi
+
     if [[ "${vhost_check_check}" == "yes" && "${webapp_discovery_check}" != "yes" ]]; then
         echo -e "The -vc|--vhost-check option requires -wd|--webapp-discovery to work.\n"
         usage

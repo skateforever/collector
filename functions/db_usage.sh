@@ -46,6 +46,26 @@ db_exec(){
     sqlite3 -cmd ".timeout 5000" "$@"
 }
 
+# db_ensure — make sure ${collector_db} exists with the current schema.
+# db_exec() applies the schema only from inside db_usage() (end of a
+# recon run); the DNS monitoring modules (-dh/-fs) write straight into the
+# same database and can run without any recon at all (first cron cycle),
+# so they need the file/tables to exist before they write. Re-applying the
+# schema is safe: every statement in it is CREATE ... IF NOT EXISTS. Prints
+# nothing on success; returns non-zero (with the reason) on failure.
+db_ensure(){
+    local db="${collector_db}" schema="${collector_db_schema}"
+    if ! command -v sqlite3 >/dev/null 2>&1; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} db_ensure: sqlite3 binary not found."
+        return 1
+    fi
+    if [[ ! -s "${schema}" ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} db_ensure: schema file missing → ${schema}"
+        return 1
+    fi
+    db_exec "${db}" < "${schema}" > /dev/null 2>> "${log_execution_file:-/dev/null}"
+}
+
 # _findings_insert — one row into the findings table (schema: see
 # support/runtime/schema/collector-results.sql). first_seen_run_id is
 # carried forward from the earliest existing row sharing the same
@@ -434,6 +454,10 @@ DELETE FROM findings WHERE domain = '${d_safe}';
 DELETE FROM search_index WHERE domain = '${d_safe}';
 DELETE FROM assets WHERE domain = '${d_safe}';
 DELETE FROM recon_runs WHERE domain = '${d_safe}';
+DELETE FROM monitor_runs WHERE domain = '${d_safe}';
+DELETE FROM dns_history_hosts WHERE domain = '${d_safe}';
+DELETE FROM dns_history_records WHERE domain = '${d_safe}';
+DELETE FROM fdns_snapshots WHERE domain = '${d_safe}';
 DELETE FROM targets WHERE domain = '${d_safe}';
 COMMIT;
 SQL

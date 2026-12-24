@@ -14,7 +14,7 @@
 # collector-docker sources this file and reads these arrays directly; flat
 # indexed arrays only (host may be bash 3.2: no associative arrays/mapfile).
 collector_options=()
-collector_options+=(-d --domain -dd --delete-domains -dl --domain-list -dr --dry-run -ed --exclude-domains -el --exclude-domain-list -h --help)
+collector_options+=(-d --domain -dd --delete-domains -dh --dns-history -dl --domain-list -dr --dry-run -ed --exclude-domains -el --exclude-domain-list -fs --fdns-snapshot -h --help)
 collector_options+=(-l --limit-urls -md --mcp-down -mu --mcp-up -p --proxy -r --recon -rd --report-down -ru --report-up)
 collector_options+=(-s --subdomain-brute -sd --shutdown -u --url -vc --vhost-check -vp --vhost-probe -vpw --vhost-probe-wordlist)
 collector_options+=(-w --watch -wc --webapp-crawler -wcp --webapp-common-ports -wd --webapp-discovery -we --webapp-enum)
@@ -166,6 +166,13 @@ menu(){
                 delete_domains_tokens=$((delete_domains_tokens + 2))
                 shift 2
                 ;;
+            -dh|--dns-history)
+                # Per-domain DNS history module (functions/dns_history.sh).
+                # Standalone (cron) or combined with --recon; only with
+                # -d|--domain (conflict rules in functions/check_execution.sh).
+                dnshistory_check="yes"
+                shift
+                ;;
             -dl|--domain-list)
                 check_argument "$1" "$2"
                 if [ -s "$2" ]; then
@@ -198,6 +205,13 @@ menu(){
                 ;;
             -h|--help)
                 usage
+                ;;
+            -fs|--fdns-snapshot)
+                # Per-domain FDNS snapshot module (functions/fdns_snapshot.sh).
+                # Standalone (cron) or combined with --recon; only with
+                # -d|--domain (conflict rules in functions/check_execution.sh).
+                fdnssnapshot_check="yes"
+                shift
                 ;;
             -l|--limit-urls)
                 check_argument "$1" "$2"
