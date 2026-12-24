@@ -363,6 +363,9 @@ domains_recon(){
         # (one clone per repo, not two), so only one needs to run here.
         github_secrets_scan
         joining_subdomains
+        # hosts already recorded by the -dh/-fs monitoring modules become
+        # recon candidates too (no-op when there is no monitor history yet)
+        dns_history_seed_recon
         diff_domains
         if [[ -s "${report_dir}/domains_diff.txt" ]]; then
             organizing_subdomains "${report_dir}/domains_diff.txt"

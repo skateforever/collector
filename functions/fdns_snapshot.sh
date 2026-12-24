@@ -255,6 +255,13 @@ fdns_snapshot_run(){
         fi
     } > "${diff_file}" 2>> "${fsn_log}"
 
+    # Combined with --recon: also drop the diff in the recon run's
+    # report_dir so llm-prompt / FTS search see it (see the matching note
+    # in functions/dns_history.sh).
+    if [[ "${recon_check}" == "yes" && -n "${report_dir}" && "${report_dir}" != "${fsn_report}" && -d "${report_dir}" ]]; then
+        cp -f "${diff_file}" "${report_dir}/fdns_snapshot_diff.txt"
+    fi
+
     echo -e "\t\t      * universe: ${n_universe} | names resolved (clean): ${n_resolved} | wildcard rows: ${n_wildcard}"
     echo -e "\t\t      * report: ${fsn_report}/fdns_snapshot.tsv"
     echo -e "\t\t      * diff: ${diff_file}"

@@ -119,6 +119,8 @@ build_llm_prompt(){
         "github_secrets_findings.txt"
         "github_derived_wordlist.txt"
         "s3_buckets_found.txt"
+        "dns_history_changes.txt"
+        "fdns_snapshot_diff.txt"
         # The 5 entries below are produced by scanners this session's
         # concurrent agents are implementing in parallel with item 0.4
         # (items 1.9/1.11/1.12/1.13, 1.10, 2.7, 2.8) — added speculatively

@@ -330,6 +330,57 @@ RAW_FILES: dict[str, dict] = {
     "nuclei_diff":              {"path": ("scan", "nuclei", "nuclei_scan_diff.txt"), "label": "Nuclei diff"},
 }
 
+# Same whitelist as app.py's MONITOR_ARTIFACT_KINDS (kept as a separate copy
+# on purpose — this server has no shared import with app.py, see its module
+# docstring). Module artifacts live under outputs/<domain>/<module_run_id>/
+# report/; "{date}" is the YYYYMMDD part of the run_id.
+MONITOR_ARTIFACT_KINDS: dict[str, dict] = {
+    "dns_history":         {"file": "dns_history_{date}.txt", "label": "DNS history snapshot (TSV)",      "module": "history"},
+    "dns_history_changes": {"file": "dns_history_changes.txt", "label": "DNS history changes (new/gone)", "module": "history"},
+    "fdns_snapshot":       {"file": "fdns_snapshot.tsv",       "label": "FDNS snapshot (wildcard excluded)", "module": "fdns"},
+    "fdns_snapshot_all":   {"file": "fdns_snapshot_all.tsv",   "label": "FDNS snapshot (all rows + flag)", "module": "fdns"},
+    "fdns_snapshot_diff":  {"file": "fdns_snapshot_diff.txt",  "label": "FDNS snapshot diff (new/gone)",   "module": "fdns"},
+}
+
+MONITOR_RUN_RE = re.compile(r"^(history|fdns)_(\d{8})$")
+
+
+def monitor_query(sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+    """Tolerate a DB created before the monitor tables existed: reads as
+    empty instead of raising 'no such table'."""
+    try:
+        return query(sql, params)
+    except sqlite3.OperationalError:
+        return []
+
+
+def monitor_query_one(sql: str, params: tuple = ()) -> Optional[sqlite3.Row]:
+    try:
+        return query_one(sql, params)
+    except sqlite3.OperationalError:
+        return None
+
+
+def _resolve_target_domain(domain: str) -> str:
+    row = query_one("SELECT domain FROM targets WHERE domain = ? COLLATE NOCASE", (domain,))
+    if row is None:
+        raise ValueError(f"unknown domain {domain!r} — call list_targets() for the valid set")
+    return row["domain"]
+
+
+def _like_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _latest_monitor_run(domain: str, module: str) -> Optional[sqlite3.Row]:
+    return monitor_query_one(
+        """SELECT * FROM monitor_runs
+           WHERE domain = ? COLLATE NOCASE AND module = ? AND status = 'finished'
+           ORDER BY run_id DESC LIMIT 1""",
+        (domain, module),
+    )
+
+
 _NUCLEI_RE = re.compile(
     r"^\[(?P<template>[^\]]+)\]\s+\[(?P<proto>[^\]]+)\]\s+\[(?P<severity>[^\]]+)\]\s+(?P<rest>.+)$"
 )
@@ -770,6 +821,273 @@ def get_raw_file(
         "kind": kind, "label": spec["label"], "domain": run["domain"], "run_id": run["run_id"],
         "content": "\n".join(lines), "missing": False,
         "truncated": truncated, "total_lines": total_lines,
+    }
+
+
+# ---------------------------------------------------------------------------
+# DNS monitoring module tools (-dh / -fs) — read-only views over
+# monitor_runs, dns_history_hosts/records and fdns_snapshots written by
+# functions/dns_history.sh and functions/fdns_snapshot.sh.
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool()
+def list_monitor_runs(domain: str) -> dict:
+    """List the DNS monitoring module runs recorded in monitor_runs for a
+    domain — module 'dns-history' (from -dh) and 'fdns-snapshot' (from -fs),
+    newest first — plus the latest finished run per module and the host
+    counters of the latest history run (total / active / gone)."""
+    canonical = _resolve_target_domain(domain)
+    runs = monitor_query(
+        "SELECT * FROM monitor_runs WHERE domain = ? COLLATE NOCASE ORDER BY run_date DESC, run_id DESC",
+        (canonical,),
+    )
+    latest_history = _latest_monitor_run(canonical, "dns-history")
+    latest_fdns = _latest_monitor_run(canonical, "fdns-snapshot")
+    counts = {"total": 0, "active": 0, "gone": 0}
+    if latest_history is not None:
+        rid = latest_history["run_id"]
+        row = monitor_query_one(
+            """SELECT COUNT(*) AS total,
+                      COALESCE(SUM(CASE WHEN last_seen_run_id = ? THEN 1 ELSE 0 END), 0) AS active,
+                      COALESCE(SUM(CASE WHEN last_seen_run_id <> ? THEN 1 ELSE 0 END), 0) AS gone
+               FROM dns_history_hosts WHERE domain = ? COLLATE NOCASE""",
+            (rid, rid, canonical),
+        )
+        if row is not None:
+            counts = {"total": row["total"], "active": row["active"], "gone": row["gone"]}
+    return {
+        "domain": canonical,
+        "runs": [row_to_dict(r) for r in runs],
+        "latest_history_run_id": latest_history["run_id"] if latest_history is not None else None,
+        "latest_fdns_run_id": latest_fdns["run_id"] if latest_fdns is not None else None,
+        "history_counts": counts,
+    }
+
+
+@mcp.tool()
+def get_dns_history(
+    domain: str,
+    host: Optional[str] = None,
+    status: str = "all",
+    since: Optional[str] = None,
+    q: Optional[str] = None,
+    page: int = 1,
+    per_page: int = 200,
+) -> dict:
+    """Host + record history for a domain (the -dh module's tables).
+
+    - `status`: "all" | "active" (seen in the latest finished history run) |
+      "gone" (last seen in an earlier run).
+    - `since`: only hosts whose first_seen_run_id is >= this run — accepts a
+      history run_id ("history_20261224") or a bare date ("20261224").
+    - `q`: case-insensitive substring filter on the FQDN.
+    - `host`: when given, also returns that host's record history
+      (dns_history_records rows: rrtype, value, first/last seen).
+    Returns {domain, latest_run_id, counts, hosts, total, page, pages,
+    per_page, host, records}."""
+    canonical = _resolve_target_domain(domain)
+    latest = _latest_monitor_run(canonical, "dns-history")
+    if latest is None:
+        return {"domain": canonical, "latest_run_id": None, "counts": {"total": 0, "active": 0, "gone": 0},
+                "hosts": [], "total": 0, "page": 1, "pages": 0, "per_page": per_page, "host": host, "records": []}
+    latest_rid = latest["run_id"]
+    if status not in ("all", "active", "gone"):
+        raise ValueError("status must be one of: all, active, gone")
+
+    cnt = monitor_query_one(
+        """SELECT COUNT(*) AS total,
+                  COALESCE(SUM(CASE WHEN last_seen_run_id = ? THEN 1 ELSE 0 END), 0) AS active,
+                  COALESCE(SUM(CASE WHEN last_seen_run_id <> ? THEN 1 ELSE 0 END), 0) AS gone
+           FROM dns_history_hosts WHERE domain = ? COLLATE NOCASE""",
+        (latest_rid, latest_rid, canonical),
+    )
+    counts = {"total": cnt["total"], "active": cnt["active"], "gone": cnt["gone"]} if cnt is not None else {"total": 0, "active": 0, "gone": 0}
+
+    where = ["domain = ? COLLATE NOCASE"]
+    params: list = [canonical]
+    if status == "active":
+        where.append("last_seen_run_id = ?")
+        params.append(latest_rid)
+    elif status == "gone":
+        where.append("last_seen_run_id <> ?")
+        params.append(latest_rid)
+    if since:
+        since_rid = f"history_{since}" if re.fullmatch(r"\d{8}", since) else since
+        if not MONITOR_RUN_RE.match(since_rid) or not since_rid.startswith("history_"):
+            raise ValueError("since must be a history run_id (history_YYYYMMDD) or YYYYMMDD")
+        where.append("first_seen_run_id >= ?")
+        params.append(since_rid)
+    if q:
+        where.append("fqdn LIKE ? ESCAPE '\\'")
+        params.append(f"%{_like_escape(q)}%")
+    where_sql = " AND ".join(where)
+    total_row = monitor_query_one(f"SELECT COUNT(*) AS c FROM dns_history_hosts WHERE {where_sql}", tuple(params))
+    total = total_row["c"] if total_row is not None else 0
+    per_page = max(min(per_page, 1000), 1)
+    pages = (total + per_page - 1) // per_page if total else 0
+    page = max(page, 1)
+    rows = monitor_query(
+        f"""SELECT fqdn, first_seen_run_id, last_seen_run_id, first_seen_at, last_seen_at, source
+            FROM dns_history_hosts WHERE {where_sql}
+            ORDER BY fqdn LIMIT ? OFFSET ?""",
+        tuple(params) + (per_page, (page - 1) * per_page),
+    )
+    records: list[dict] = []
+    if host:
+        records = [row_to_dict(r) for r in monitor_query(
+            """SELECT rrtype, value, first_seen_run_id, last_seen_run_id
+               FROM dns_history_records
+               WHERE domain = ? COLLATE NOCASE AND fqdn = ? COLLATE NOCASE
+               ORDER BY rrtype, value""",
+            (canonical, host),
+        )]
+    return {
+        "domain": canonical, "latest_run_id": latest_rid, "counts": counts,
+        "hosts": [row_to_dict(r) for r in rows], "total": total,
+        "page": page, "pages": pages, "per_page": per_page,
+        "host": host, "records": records,
+    }
+
+
+@mcp.tool()
+def list_fdns_snapshots(domain: str) -> dict:
+    """List the FDNS snapshots (-fs module) recorded for a domain, newest
+    first, with per-snapshot row/fqdn/wildcard counts. Returns
+    {domain, snapshots, latest_snapshot_run_id}."""
+    canonical = _resolve_target_domain(domain)
+    runs = monitor_query(
+        "SELECT * FROM monitor_runs WHERE domain = ? COLLATE NOCASE AND module = 'fdns-snapshot' ORDER BY run_id DESC",
+        (canonical,),
+    )
+    snapshots = []
+    for r in runs:
+        stats = monitor_query_one(
+            """SELECT COUNT(*) AS rows, COUNT(DISTINCT fqdn) AS fqdns,
+                      COALESCE(SUM(wildcard), 0) AS wildcard_rows
+               FROM fdns_snapshots WHERE domain = ? COLLATE NOCASE AND snapshot_run_id = ?""",
+            (canonical, r["run_id"]),
+        )
+        snapshots.append({
+            "snapshot_run_id": r["run_id"],
+            "run_date": r["run_date"],
+            "status": r["status"],
+            "finished_at": r["finished_at"],
+            "counters": r["counters"],
+            "rows": stats["rows"] if stats is not None else 0,
+            "fqdns": stats["fqdns"] if stats is not None else 0,
+            "wildcard_rows": stats["wildcard_rows"] if stats is not None else 0,
+        })
+    latest = _latest_monitor_run(canonical, "fdns-snapshot")
+    return {
+        "domain": canonical,
+        "snapshots": snapshots,
+        "latest_snapshot_run_id": latest["run_id"] if latest is not None else None,
+    }
+
+
+@mcp.tool()
+def get_fdns_snapshot(
+    domain: str,
+    snapshot_run_id: Optional[str] = None,
+    include_wildcard: bool = False,
+    q: Optional[str] = None,
+    page: int = 1,
+    per_page: int = 200,
+) -> dict:
+    """Fetch the rows of one FDNS snapshot (name -> rrtype/value, as recorded
+    by the -fs module). Omit `snapshot_run_id` for the latest finished
+    snapshot. Wildcard rows are excluded unless `include_wildcard=True`;
+    `q` filters by FQDN substring. Returns {domain, snapshot_run_id, rows,
+    total, wildcard_total, page, pages, per_page, include_wildcard}."""
+    canonical = _resolve_target_domain(domain)
+    if snapshot_run_id is None:
+        latest = _latest_monitor_run(canonical, "fdns-snapshot")
+        if latest is None:
+            return {"domain": canonical, "snapshot_run_id": None, "rows": [], "total": 0,
+                    "wildcard_total": 0, "page": 1, "pages": 0, "per_page": per_page,
+                    "include_wildcard": include_wildcard}
+        snapshot_run_id = latest["run_id"]
+    elif not MONITOR_RUN_RE.match(snapshot_run_id) or not snapshot_run_id.startswith("fdns_"):
+        raise ValueError("snapshot_run_id must look like fdns_YYYYMMDD")
+
+    where = ["domain = ? COLLATE NOCASE", "snapshot_run_id = ?"]
+    params: list = [canonical, snapshot_run_id]
+    if q:
+        where.append("fqdn LIKE ? ESCAPE '\\'")
+        params.append(f"%{_like_escape(q)}%")
+    where_sql = " AND ".join(where)
+    cnt = monitor_query_one(
+        f"""SELECT COUNT(*) AS c, COALESCE(SUM(wildcard), 0) AS w
+            FROM fdns_snapshots WHERE {where_sql}""",
+        tuple(params),
+    )
+    wildcard_total = cnt["w"] if cnt is not None else 0
+    if not include_wildcard:
+        where_sql += " AND wildcard = 0"
+    cnt2 = monitor_query_one(f"SELECT COUNT(*) AS c FROM fdns_snapshots WHERE {where_sql}", tuple(params))
+    total = cnt2["c"] if cnt2 is not None else 0
+    per_page = max(min(per_page, 1000), 1)
+    pages = (total + per_page - 1) // per_page if total else 0
+    page = max(page, 1)
+    rows = monitor_query(
+        f"""SELECT fqdn, rrtype, value, wildcard FROM fdns_snapshots
+            WHERE {where_sql} ORDER BY fqdn, rrtype, value LIMIT ? OFFSET ?""",
+        tuple(params) + (per_page, (page - 1) * per_page),
+    )
+    return {
+        "domain": canonical, "snapshot_run_id": snapshot_run_id,
+        "rows": [row_to_dict(r) for r in rows], "total": total,
+        "wildcard_total": wildcard_total, "page": page, "pages": pages,
+        "per_page": per_page, "include_wildcard": include_wildcard,
+    }
+
+
+@mcp.tool()
+def list_monitor_artifact_kinds() -> list[dict]:
+    """List every module-artifact kind get_monitor_artifact() can fetch
+    (-dh history snapshot/changes, -fs snapshot/all/diff)."""
+    return [
+        {"kind": k, "label": v["label"], "file": v["file"], "module": v["module"]}
+        for k, v in MONITOR_ARTIFACT_KINDS.items()
+    ]
+
+
+@mcp.tool()
+def get_monitor_artifact(
+    domain: str,
+    run_id: str,
+    kind: str,
+    q: Optional[str] = None,
+    page: int = 1,
+    per_page: int = 200,
+) -> dict:
+    """Fetch the lines of one module artifact for a module run, e.g.
+    kind="dns_history_changes" for a history_YYYYMMDD run or
+    kind="fdns_snapshot" for an fdns_YYYYMMDD run (see
+    list_monitor_artifact_kinds()). `q` is a case-insensitive substring
+    filter. Returns {kind, label, domain, run_id, items, total,
+    unfiltered_total, page, pages, per_page, file_exists}."""
+    spec = MONITOR_ARTIFACT_KINDS.get(kind)
+    if spec is None:
+        raise ValueError(f"unknown monitor artifact kind {kind!r} — call list_monitor_artifact_kinds() for the valid set")
+    m = MONITOR_RUN_RE.match(run_id)
+    if not m or m.group(1) != spec["module"]:
+        raise ValueError(f"run_id {run_id!r} does not match kind {kind!r} (expected {spec['module']}_YYYYMMDD)")
+    canonical = _resolve_target_domain(domain)
+    date = m.group(2)
+    container_report_dir = f"{CONTAINER_OUTPUT_DIR}/{canonical}/{run_id}/report"
+    path = safe_report_path(container_report_dir, spec["file"].format(date=date))
+    items = read_lines(path)
+
+    filtered = filter_substring(items, q.strip()) if q else items
+    per_page = max(min(per_page, 1000), 1)
+    page_items, total, pages = paginate(filtered, max(page, 1), per_page)
+    return {
+        "kind": kind, "label": spec["label"], "domain": canonical, "run_id": run_id,
+        "items": page_items, "total": total, "unfiltered_total": len(items),
+        "page": max(page, 1), "pages": pages, "per_page": per_page,
+        "file_exists": path.is_file(),
     }
 
 

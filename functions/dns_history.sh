@@ -156,8 +156,40 @@ dns_history_run(){
         fi
     } > "${changes_file}" 2>> "${dhn_log}"
 
+    # Combined with --recon: also drop the changes file in the recon run's
+    # report_dir so llm-prompt / FTS search / diff_artifacts see it (the
+    # module's own report dir is history_YYYYMMDD/report, outside the
+    # recon run). Skip when report_dir IS our own dir (standalone mode).
+    if [[ "${recon_check}" == "yes" && -n "${report_dir}" && "${report_dir}" != "${dhn_report}" && -d "${report_dir}" ]]; then
+        cp -f "${changes_file}" "${report_dir}/dns_history_changes.txt"
+    fi
+
     echo -e "\t\t      * hosts today: ${n_hosts} | records today: ${n_records}"
     echo -e "\t\t      * report: ${dhn_report}/dns_history_${date_recon}.txt"
     echo -e "\t\t      * changes: ${changes_file}"
     return ${rc}
+}
+
+# dns_history_seed_recon — feeds a recon run with the hosts already
+# recorded by the monitoring modules for ${domain} (dns_history_hosts +
+# non-wildcard fdns_snapshots), appended to ${report_dir}/domains_found.txt
+# so they go through the normal resolution/classification stages. No-op
+# when the DB or the monitor tables don't exist yet (fresh install, or a
+# DB created before the -dh/-fs tables landed). Called from the -r branch
+# of domains_recon() right after joining_subdomains().
+dns_history_seed_recon(){
+    local db="${collector_db}" domain_safe seeded count
+    [[ -s "${db}" && -d "${report_dir}" ]] || return 0
+    domain_safe="$(sql_escape "${domain}")"
+    seeded="$(mktemp "${tmp_dir:-/tmp}/dns_history_seed.XXXXXX" 2>/dev/null)" || return 0
+    db_exec "${db}" "SELECT fqdn FROM dns_history_hosts WHERE domain='${domain_safe}';" 2>/dev/null >> "${seeded}"
+    db_exec "${db}" "SELECT DISTINCT fqdn FROM fdns_snapshots WHERE domain='${domain_safe}' AND wildcard=0;" 2>/dev/null >> "${seeded}"
+    grep -Ei "(\.${domain}$|^${domain}$)" "${seeded}" 2>/dev/null | sort -u > "${seeded}.u"
+    if [[ -s "${seeded}.u" ]]; then
+        count="$(grep -c . "${seeded}.u")"
+        cat "${seeded}.u" >> "${report_dir}/domains_found.txt"
+        sort -u -o "${report_dir}/domains_found.txt" "${report_dir}/domains_found.txt"
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} DNS history: ${count} host(s) from the monitor history merged into domains_found.txt"
+    fi
+    rm -f "${seeded}" "${seeded}.u"
 }

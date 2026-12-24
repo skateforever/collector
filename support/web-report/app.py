@@ -304,6 +304,54 @@ ARTIFACT_KINDS: dict[str, dict] = {
 }
 
 
+# ---------------------------------------------------------------------------
+# DNS monitoring modules (-dh / -fs)
+#
+# Read-only views over monitor_runs, dns_history_hosts, dns_history_records
+# and fdns_snapshots — written by functions/dns_history.sh and
+# functions/fdns_snapshot.sh (see docs/dns-monitoring-modules-pt-br.md).
+# monitor_* query helpers swallow "no such table": a DB created before those
+# tables existed simply reads as empty until the next module run (db_ensure)
+# migrates it.
+# ---------------------------------------------------------------------------
+
+MONITOR_RUN_RE = re.compile(r"^(history|fdns)_(\d{8})$")
+
+# Module artifacts live under outputs/<domain>/<module_run_id>/report/ — a
+# module run has no recon_runs row, so this is a second whitelist (same
+# "explicit decision, not a file browser" rule as ARTIFACT_KINDS).
+# "{date}" is the YYYYMMDD part of the run_id.
+MONITOR_ARTIFACT_KINDS: dict[str, dict] = {
+    "dns_history":         {"file": "dns_history_{date}.txt", "label": "DNS history snapshot (TSV)",          "hint": "raw",  "module": "history"},
+    "dns_history_changes": {"file": "dns_history_changes.txt", "label": "DNS history changes (new/gone)",     "hint": "raw",  "module": "history"},
+    "fdns_snapshot":       {"file": "fdns_snapshot.tsv",       "label": "FDNS snapshot (wildcard excluded)",   "hint": "raw",  "module": "fdns"},
+    "fdns_snapshot_all":   {"file": "fdns_snapshot_all.tsv",   "label": "FDNS snapshot (all rows + flag)",     "hint": "raw",  "module": "fdns"},
+    "fdns_snapshot_diff":  {"file": "fdns_snapshot_diff.txt",  "label": "FDNS snapshot diff (new/gone)",       "hint": "raw",  "module": "fdns"},
+}
+
+
+def monitor_query(sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+    try:
+        return query(sql, params)
+    except sqlite3.OperationalError:
+        return []
+
+
+def monitor_query_one(sql: str, params: tuple = ()) -> sqlite3.Row | None:
+    try:
+        return query_one(sql, params)
+    except sqlite3.OperationalError:
+        return None
+
+
+def _like_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _monitor_report_dir(domain: str, run_id: str) -> str:
+    return str(OUTPUT_DIR / domain / run_id / "report")
+
+
 def _read_lines(path: Path, *, skip_comments: bool = False) -> list[str]:
     """Read a text file as a list of stripped lines. Missing file → []."""
     if not path.is_file():
@@ -715,6 +763,207 @@ def target_detail(domain: str):
         latest=latest,
         runs=runs,
         chart=chart,
+    )
+
+
+@app.route("/targets/<domain>/monitor")
+def monitor(domain: str):
+    """Per-target DNS monitoring page: module runs, host/record history
+    (-dh) and FDNS snapshots (-fs). Everything comes from the monitor_*
+    tables; the module report files are reachable through monitor_artifact()
+    below (whitelisted, like ARTIFACT_KINDS)."""
+    target = query_one("SELECT * FROM targets WHERE domain = ? COLLATE NOCASE", (domain,))
+    if target is None:
+        abort(404)
+    domain = target["domain"]
+
+    module_runs = monitor_query(
+        "SELECT * FROM monitor_runs WHERE domain = ? COLLATE NOCASE ORDER BY run_date DESC, run_id DESC",
+        (domain,),
+    )
+    latest_history = monitor_query_one(
+        """SELECT * FROM monitor_runs
+           WHERE domain = ? COLLATE NOCASE AND module = 'dns-history' AND status = 'finished'
+           ORDER BY run_id DESC LIMIT 1""",
+        (domain,),
+    )
+    latest_fdns = monitor_query_one(
+        """SELECT * FROM monitor_runs
+           WHERE domain = ? COLLATE NOCASE AND module = 'fdns-snapshot' AND status = 'finished'
+           ORDER BY run_id DESC LIMIT 1""",
+        (domain,),
+    )
+
+    status = request.args.get("status", "all").strip()
+    q = request.args.get("q", "").strip()
+    host_sel = request.args.get("host", "").strip()
+    page = max(int(request.args.get("page", "1") or 1), 1)
+    per_page = 100
+
+    history_counts = {"total": 0, "active": 0, "gone": 0}
+    host_rows: list[sqlite3.Row] = []
+    hosts_total = 0
+    hosts_pages = 1
+    records: list[sqlite3.Row] = []
+    if latest_history is not None:
+        latest_rid = latest_history["run_id"]
+        row = monitor_query_one(
+            """SELECT COUNT(*) AS total,
+                      COALESCE(SUM(CASE WHEN last_seen_run_id = ? THEN 1 ELSE 0 END), 0) AS active,
+                      COALESCE(SUM(CASE WHEN last_seen_run_id <> ? THEN 1 ELSE 0 END), 0) AS gone
+               FROM dns_history_hosts WHERE domain = ? COLLATE NOCASE""",
+            (latest_rid, latest_rid, domain),
+        )
+        if row is not None:
+            history_counts = {"total": row["total"], "active": row["active"], "gone": row["gone"]}
+
+        where = ["domain = ? COLLATE NOCASE"]
+        params: list = [domain]
+        if status == "active":
+            where.append("last_seen_run_id = ?")
+            params.append(latest_rid)
+        elif status == "gone":
+            where.append("last_seen_run_id <> ?")
+            params.append(latest_rid)
+        if q:
+            where.append("fqdn LIKE ? ESCAPE '\\'")
+            params.append(f"%{_like_escape(q)}%")
+        where_sql = " AND ".join(where)
+        cnt = monitor_query_one(f"SELECT COUNT(*) AS c FROM dns_history_hosts WHERE {where_sql}", tuple(params))
+        hosts_total = cnt["c"] if cnt is not None else 0
+        hosts_pages = max((hosts_total + per_page - 1) // per_page, 1)
+        host_rows = monitor_query(
+            f"""SELECT fqdn, first_seen_run_id, last_seen_run_id, first_seen_at, last_seen_at, source
+                FROM dns_history_hosts WHERE {where_sql}
+                ORDER BY fqdn LIMIT ? OFFSET ?""",
+            tuple(params) + (per_page, (page - 1) * per_page),
+        )
+        if host_sel:
+            records = monitor_query(
+                """SELECT rrtype, value, first_seen_run_id, last_seen_run_id
+                   FROM dns_history_records
+                   WHERE domain = ? COLLATE NOCASE AND fqdn = ? COLLATE NOCASE
+                   ORDER BY rrtype, value""",
+                (domain, host_sel),
+            )
+
+    snapshot_runs = [r for r in module_runs if r["module"] == "fdns-snapshot"]
+    snapshot_sel = request.args.get("snapshot", "").strip()
+    snapshot_q = request.args.get("sq", "").strip()
+    include_wildcard = request.args.get("wildcard", "") == "1"
+    snapshot_rows: list[sqlite3.Row] = []
+    snapshot_total = 0
+    snapshot_pages = 1
+    snapshot_counts = {"total": 0, "wildcard": 0}
+    if snapshot_sel and MONITOR_RUN_RE.match(snapshot_sel) and snapshot_sel.startswith("fdns_"):
+        snap_per_page = 200
+        snap_page = max(int(request.args.get("spage", "1") or 1), 1)
+        where = ["domain = ? COLLATE NOCASE", "snapshot_run_id = ?"]
+        params = [domain, snapshot_sel]
+        if snapshot_q:
+            where.append("fqdn LIKE ? ESCAPE '\\'")
+            params.append(f"%{_like_escape(snapshot_q)}%")
+        where_sql = " AND ".join(where)
+        cnt = monitor_query_one(
+            f"""SELECT COUNT(*) AS c,
+                       COALESCE(SUM(CASE WHEN wildcard = 1 THEN 1 ELSE 0 END), 0) AS w
+                FROM fdns_snapshots WHERE {where_sql}""",
+            tuple(params),
+        )
+        if cnt is not None:
+            snapshot_counts = {"total": cnt["c"], "wildcard": cnt["w"]}
+        if not include_wildcard:
+            where_sql += " AND wildcard = 0"
+        cnt2 = monitor_query_one(f"SELECT COUNT(*) AS c FROM fdns_snapshots WHERE {where_sql}", tuple(params))
+        snapshot_total = cnt2["c"] if cnt2 is not None else 0
+        snapshot_pages = max((snapshot_total + snap_per_page - 1) // snap_per_page, 1)
+        snapshot_rows = monitor_query(
+            f"""SELECT fqdn, rrtype, value, wildcard FROM fdns_snapshots
+                WHERE {where_sql} ORDER BY fqdn, rrtype, value LIMIT ? OFFSET ?""",
+            tuple(params) + (snap_per_page, (snap_page - 1) * snap_per_page),
+        )
+        request_snap_page = snap_page
+    else:
+        request_snap_page = 1
+
+    return render_template(
+        "monitor.html",
+        target=target,
+        module_runs=module_runs,
+        latest_history=latest_history,
+        latest_fdns=latest_fdns,
+        history_counts=history_counts,
+        hosts=host_rows,
+        hosts_total=hosts_total,
+        hosts_pages=hosts_pages,
+        page=page,
+        per_page=per_page,
+        status=status,
+        q=q,
+        host_sel=host_sel,
+        records=records,
+        snapshot_runs=snapshot_runs,
+        snapshot_sel=snapshot_sel,
+        snapshot_q=snapshot_q,
+        include_wildcard=include_wildcard,
+        snapshot_rows=snapshot_rows,
+        snapshot_total=snapshot_total,
+        snapshot_pages=snapshot_pages,
+        snapshot_page=request_snap_page,
+        snapshot_counts=snapshot_counts,
+        monitor_kinds=MONITOR_ARTIFACT_KINDS,
+    )
+
+
+@app.route("/targets/<domain>/monitor/<run_id>/<kind>")
+def monitor_artifact(domain: str, run_id: str, kind: str):
+    """Paginated view of one whitelisted module artifact (e.g. the -dh
+    changes file, the -fs snapshot TSV). run_id is the module run id
+    (history_YYYYMMDD / fdns_YYYYMMDD) — no recon_runs row involved."""
+    spec = MONITOR_ARTIFACT_KINDS.get(kind)
+    if spec is None:
+        abort(404)
+    m = MONITOR_RUN_RE.match(run_id)
+    if not m or m.group(1) != spec["module"]:
+        abort(404)
+    target = query_one("SELECT * FROM targets WHERE domain = ? COLLATE NOCASE", (domain,))
+    if target is None:
+        abort(404)
+    domain = target["domain"]
+    date = m.group(2)
+    run = {
+        "domain": domain,
+        "run_id": run_id,
+        "run_date": f"{date[:4]}-{date[4:6]}-{date[6:]}",
+        "mode": spec["module"],
+        "report_dir": _monitor_report_dir(domain, run_id),
+    }
+    path = safe_report_path(run["report_dir"], spec["file"].format(date=date))
+    items = _read_lines(path)
+
+    q = request.args.get("q", "").strip()
+    filtered = filter_substring(items, q) if q else items
+    page = max(int(request.args.get("page", "1") or 1), 1)
+    per_page = int(request.args.get("per_page", "100") or 100)
+    per_page = max(min(per_page, 500), 25)
+    page_items, total, pages = paginate(filtered, page, per_page)
+
+    template = "_artifact_table.html" if request.headers.get("HX-Request") else "artifact.html"
+    return render_template(
+        template,
+        domain=domain,
+        run=run,
+        kind=kind,
+        spec=spec,
+        items=page_items,
+        total=total,
+        unfiltered_total=len(items),
+        page=page,
+        pages=pages,
+        per_page=per_page,
+        q=q,
+        file_exists=path.is_file(),
+        file_path=str(path),
     )
 
 
