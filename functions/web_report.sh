@@ -3,7 +3,8 @@
 #                                                           #
 # web-report dashboard lifecycle.                           #
 #                                                           #
-# The dashboard (Flask+HTMX under gunicorn) is read-only    #
+# The dashboard (Flask+HTMX under gunicorn) has read        #
+# paths only (mode=ro) + the explicit domain delete         #
 # and can be launched two ways:                              #
 #                                                           #
 #   * background — spawned at the tail of a recon run so    #

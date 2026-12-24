@@ -26,6 +26,26 @@ sql_escape(){
     printf '%s' "${1//\'/\'\'}"
 }
 
+# db_exec — every sqlite3 call in this file goes through this instead of
+# calling the binary directly. Sets a busy timeout (sqlite3 CLI's
+# ".timeout" meta-command, not the "PRAGMA busy_timeout=N;" SQL
+# statement — verified that PRAGMA form echoes the set value as its own
+# result row, corrupting a SELECT's captured output, while ".timeout"
+# via -cmd is silent) so a write from this process waits for another
+# writer's transaction to finish instead of failing immediately with
+# "database is locked". Only matters once two collector processes can
+# genuinely write to collector-results at the same instant — true as of
+# the -dl item (docs/TODO.md: real per-domain Docker containers instead
+# of one serial loop) — but harmless before that too: WAL mode
+# (support/runtime/schema/collector-results.sql) already lets reads run
+# alongside a writer, so a lone process seldom waits at all. Confirmed
+# live: without this, a concurrent write failed instantly
+# (SQLITE_BUSY); with it, the same write waited for the first
+# transaction to commit, then succeeded.
+db_exec(){
+    sqlite3 -cmd ".timeout 5000" "$@"
+}
+
 # _findings_insert — one row into the findings table (schema: see
 # support/runtime/schema/collector-results.sql). first_seen_run_id is
 # carried forward from the earliest existing row sharing the same
@@ -49,13 +69,13 @@ _findings_insert(){
     local first_seen="${f_run_id}"
     if [[ -n "${f_template}" && -n "${f_url}" ]]; then
         local existing
-        existing="$(sqlite3 "${db}" "SELECT first_seen_run_id FROM findings WHERE domain='${domain_safe}' AND template='${template_safe}' AND url='${url_safe}' ORDER BY ingested_at ASC LIMIT 1;" 2>>"${log_execution_file}")"
+        existing="$(db_exec "${db}" "SELECT first_seen_run_id FROM findings WHERE domain='${domain_safe}' AND template='${template_safe}' AND url='${url_safe}' ORDER BY ingested_at ASC LIMIT 1;" 2>>"${log_execution_file}")"
         [[ -n "${existing}" ]] && first_seen="${existing}"
     fi
     local first_seen_safe
     first_seen_safe="$(sql_escape "${first_seen}")"
 
-    sqlite3 "${db}" "INSERT INTO findings (domain, run_id, source, template, severity, url, raw, first_seen_run_id) VALUES ('${domain_safe}', '${run_id_safe}', '${source_safe}', '${template_safe}', '${severity_safe}', '${url_safe}', '${raw_safe}', '${first_seen_safe}');" 2>>"${log_execution_file}"
+    db_exec "${db}" "INSERT INTO findings (domain, run_id, source, template, severity, url, raw, first_seen_run_id) VALUES ('${domain_safe}', '${run_id_safe}', '${source_safe}', '${template_safe}', '${severity_safe}', '${url_safe}', '${raw_safe}', '${first_seen_safe}');" 2>>"${log_execution_file}"
 }
 
 # _ingest_nuclei_line / _ingest_takeover_line / _ingest_saas_misconfig_line /
@@ -210,7 +230,7 @@ ingest_findings(){
     for source in "${nuclei_sources[@]}"; do
         nuclei_file="${report_dir}/scan/nuclei/${source}"
         [[ -s "${nuclei_file}" ]] || continue
-        sqlite3 "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
+        db_exec "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
         while IFS= read -r line; do
             [[ -z "${line}" ]] && continue
             _ingest_nuclei_line "${db}" "${f_domain}" "${f_run_id}" "${source}" "${line}"
@@ -219,7 +239,7 @@ ingest_findings(){
 
     source="domains_takeover.txt"
     if [[ -s "${report_dir}/${source}" ]]; then
-        sqlite3 "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
+        db_exec "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
         while IFS= read -r line; do
             [[ -z "${line}" ]] && continue
             _ingest_takeover_line "${db}" "${f_domain}" "${f_run_id}" "${source}" "${line}"
@@ -228,7 +248,7 @@ ingest_findings(){
 
     source="webapp_saas_misconfig.txt"
     if [[ -s "${report_dir}/${source}" ]]; then
-        sqlite3 "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
+        db_exec "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
         while IFS= read -r line; do
             [[ -z "${line}" ]] && continue
             _ingest_saas_misconfig_line "${db}" "${f_domain}" "${f_run_id}" "${source}" "${line}"
@@ -237,7 +257,7 @@ ingest_findings(){
 
     source="webapp_graphql_introspection.txt"
     if [[ -s "${report_dir}/${source}" ]]; then
-        sqlite3 "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
+        db_exec "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
         while IFS= read -r line; do
             [[ -z "${line}" ]] && continue
             _ingest_graphql_introspection_line "${db}" "${f_domain}" "${f_run_id}" "${source}" "${line}"
@@ -246,7 +266,7 @@ ingest_findings(){
 
     source="mcp_exposure_findings.txt"
     if [[ -s "${report_dir}/${source}" ]]; then
-        sqlite3 "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
+        db_exec "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
         while IFS= read -r line; do
             [[ -z "${line}" ]] && continue
             _ingest_mcp_exposure_line "${db}" "${f_domain}" "${f_run_id}" "${source}" "${line}"
@@ -255,7 +275,7 @@ ingest_findings(){
 
     source="s3_buckets_found.txt"
     if [[ -s "${report_dir}/${source}" ]]; then
-        sqlite3 "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
+        db_exec "${db}" "DELETE FROM findings WHERE domain='$(sql_escape "${f_domain}")' AND run_id='$(sql_escape "${f_run_id}")' AND source='$(sql_escape "${source}")';" 2>>"${log_execution_file}"
         while IFS= read -r line; do
             [[ -z "${line}" ]] && continue
             _ingest_s3_bucket_scan_line "${db}" "${f_domain}" "${f_run_id}" "${source}" "${line}"
@@ -284,7 +304,7 @@ _asset_upsert(){
     asset_type_safe="$(sql_escape "${f_asset_type}")"
     value_safe="$(sql_escape "${f_value}")"
 
-    sqlite3 "${db}" "INSERT INTO assets (domain, asset_type, value, first_seen_run_id, last_seen_run_id) VALUES ('${domain_safe}', '${asset_type_safe}', '${value_safe}', '${run_id_safe}', '${run_id_safe}') ON CONFLICT(domain, asset_type, value) DO UPDATE SET last_seen_run_id = excluded.last_seen_run_id;" 2>>"${log_execution_file}"
+    db_exec "${db}" "INSERT INTO assets (domain, asset_type, value, first_seen_run_id, last_seen_run_id) VALUES ('${domain_safe}', '${asset_type_safe}', '${value_safe}', '${run_id_safe}', '${run_id_safe}') ON CONFLICT(domain, asset_type, value) DO UPDATE SET last_seen_run_id = excluded.last_seen_run_id;" 2>>"${log_execution_file}"
 }
 
 # ingest_assets — populate the assets table for the current run from the
@@ -319,6 +339,126 @@ ingest_assets(){
             _asset_upsert "${db}" "${f_domain}" "${f_run_id}" "webapp" "${value}"
         done < "${report_dir}/webapp_consolidated.txt"
     fi
+}
+
+# ingest_search_index — populates the search_index FTS5 table (schema:
+# see support/runtime/schema/collector-results.sql) from every *.txt file
+# in this run's report_dir, the same file set /search
+# (support/web-report/app.py) used to live-grep before this table
+# existed. Unlike ingest_assets/ingest_findings (one sqlite3 subprocess
+# per line — fine for a bounded list of assets/findings), the volume here
+# is every line of every .txt artifact, so this reuses db_usage()'s own
+# stage-table + `.import` pattern (see the recon_runs ingestion above)
+# instead of a per-line INSERT. Content is CSV-quoted by hand (double any
+# embedded `"`, wrap in `"..."`) because report lines routinely contain
+# commas and, since the JWT/keyhack findings, literal tabs — a plain
+# `.mode tabs` or unquoted CSV would misalign on either.
+#
+# DELETE-before-INSERT per domain: only the latest run stays indexed,
+# matching /search's pre-existing "latest_run only" behavior — there's no
+# value in keeping a stale run's lines searchable once a newer run exists.
+ingest_search_index(){
+    local db="$1" f_domain="$2" f_run_id="$3"
+    local domain_safe stage txt_file
+
+    [[ -d "${report_dir}" ]] || return 0
+    domain_safe="$(sql_escape "${f_domain}")"
+    stage="$(mktemp -t collector-search-stage.XXXXXX.csv)" || return 1
+
+    for txt_file in "${report_dir}"/*.txt; do
+        [[ -f "${txt_file}" ]] || continue
+        awk -v d="${f_domain}" -v r="${f_run_id}" -v f="$(basename "${txt_file}")" '
+            {
+                content = $0
+                gsub(/"/, "\"\"", content)
+                printf "%s,%s,%s,%d,\"%s\"\n", d, r, f, NR, content
+            }
+        ' "${txt_file}" >> "${stage}"
+    done
+
+    if [[ ! -s "${stage}" ]]; then
+        rm -f "${stage}"
+        return 0
+    fi
+
+    db_exec "${db}" 2>> "${log_execution_file}" <<SQL
+.bail on
+BEGIN IMMEDIATE;
+DELETE FROM search_index WHERE domain = '${domain_safe}';
+CREATE TEMP TABLE search_index_stage (domain TEXT, run_id TEXT, file TEXT, line_no INTEGER, content TEXT);
+.mode csv
+.import '${stage}' search_index_stage
+INSERT INTO search_index (domain, run_id, file, line_no, content)
+SELECT domain, run_id, file, line_no, content FROM search_index_stage;
+DROP TABLE search_index_stage;
+COMMIT;
+SQL
+
+    rm -f "${stage}"
+}
+
+
+# db_delete_domains — deletes every row belonging to each passed domain
+# (findings, search_index, assets, recon_runs, targets) and removes its
+# complete outputs/<domain> directory. Domains must already be validated
+# by the caller (validate_domain). Prints one status line per action.
+db_delete_domains(){
+    local db="${collector_db}" out_root="${output_dir:-/opt/collector/outputs}"
+    local domain canonical d_safe out rc=0
+    if ! command -v sqlite3 >/dev/null 2>&1; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} delete-domains: sqlite3 binary not found."
+        return 1
+    fi
+    if [[ ! -s "${db}" ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} delete-domains: database not found at ${db}."
+        return 1
+    fi
+    out_root="${out_root%/}"
+    for domain in "$@"; do
+        if ! validate_domain "${domain}"; then
+            rc=1
+            continue
+        fi
+        canonical="$(db_exec "${db}" "SELECT domain FROM targets WHERE domain='$(sql_escape "${domain}")' COLLATE NOCASE LIMIT 1;" 2>/dev/null || true)"
+        local target_domain="${domain}"
+        if [[ -n "${canonical}" ]] && validate_domain "${canonical}"; then
+            target_domain="${canonical}"
+        fi
+        d_safe="$(sql_escape "${target_domain}")"
+        local err
+        if ! err="$(db_exec "${db}" 2>&1 <<SQL
+.bail on
+PRAGMA foreign_keys = ON;
+BEGIN IMMEDIATE;
+DELETE FROM findings WHERE domain = '${d_safe}';
+DELETE FROM search_index WHERE domain = '${d_safe}';
+DELETE FROM assets WHERE domain = '${d_safe}';
+DELETE FROM recon_runs WHERE domain = '${d_safe}';
+DELETE FROM targets WHERE domain = '${d_safe}';
+COMMIT;
+SQL
+)"; then
+            echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} delete-domains: failed to delete '${domain}' from database: ${err}"
+            rc=1
+            continue
+        fi
+        if [[ -n "${canonical}" ]]; then
+            echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Removed from database: ${canonical}"
+        else
+            echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Domain not found in database: ${domain}"
+            rc=1
+        fi
+        out="${out_root}/${target_domain}"
+        if [[ -n "${out_root}" && "${out}" == "${out_root}/"* && -e "${out}" ]]; then
+            if rm -rf -- "${out}"; then
+                echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Removed output directory: ${out}"
+            else
+                echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} delete-domains: failed to remove ${out}"
+                rc=1
+            fi
+        fi
+    done
+    return ${rc}
 }
 
 # Ingest the current run's row from ${domain}_history.csv into a local
@@ -368,7 +508,7 @@ db_usage(){
         # return their new value as a query result — sqlite3 prints that
         # to stdout when run non-interactively, which would otherwise leak
         # a bare "wal" line into the terminal.
-        if ! sqlite3 "${db}" < "${schema}" > /dev/null 2>> "${log_execution_file}"; then
+        if ! db_exec "${db}" < "${schema}" > /dev/null 2>> "${log_execution_file}"; then
             echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} db_usage: failed to create ${db} from schema."
             return 1
         fi
@@ -378,7 +518,7 @@ db_usage(){
         # views (CREATE ... IF NOT EXISTS) — it does NOT add columns to a
         # recon_runs that already exists under an older shape. Migrate
         # that case explicitly below.
-        sqlite3 "${db}" < "${schema}" > /dev/null 2>> "${log_execution_file}"
+        db_exec "${db}" < "${schema}" > /dev/null 2>> "${log_execution_file}"
     fi
 
     # CREATE TABLE IF NOT EXISTS above only helps a brand-new database —
@@ -389,9 +529,9 @@ db_usage(){
     # the schema/CSV grows another trailing column.
     local new_col has_col
     for new_col in vhosts_weak vhost_probe_hits; do
-        has_col="$(sqlite3 "${db}" "SELECT COUNT(*) FROM pragma_table_info('recon_runs') WHERE name='${new_col}';" 2>>"${log_execution_file}")"
+        has_col="$(db_exec "${db}" "SELECT COUNT(*) FROM pragma_table_info('recon_runs') WHERE name='${new_col}';" 2>>"${log_execution_file}")"
         if [[ "${has_col}" == "0" ]]; then
-            sqlite3 "${db}" "ALTER TABLE recon_runs ADD COLUMN ${new_col} INTEGER;" 2>>"${log_execution_file}"
+            db_exec "${db}" "ALTER TABLE recon_runs ADD COLUMN ${new_col} INTEGER;" 2>>"${log_execution_file}"
         fi
     done
 
@@ -400,9 +540,9 @@ db_usage(){
     # CREATE TABLE IF NOT EXISTS; an existing targets table from before
     # this item needs it added explicitly.
     for new_col in last_recon_args; do
-        has_col="$(sqlite3 "${db}" "SELECT COUNT(*) FROM pragma_table_info('targets') WHERE name='${new_col}';" 2>>"${log_execution_file}")"
+        has_col="$(db_exec "${db}" "SELECT COUNT(*) FROM pragma_table_info('targets') WHERE name='${new_col}';" 2>>"${log_execution_file}")"
         if [[ "${has_col}" == "0" ]]; then
-            sqlite3 "${db}" "ALTER TABLE targets ADD COLUMN ${new_col} TEXT;" 2>>"${log_execution_file}"
+            db_exec "${db}" "ALTER TABLE targets ADD COLUMN ${new_col} TEXT;" 2>>"${log_execution_file}"
         fi
     done
 
@@ -470,7 +610,7 @@ db_usage(){
     last_recon_args_joined="$(printf '%s\n' "${recon_replay_args[@]}")"
     last_recon_args_safe="$(sql_escape "${last_recon_args_joined}")"
 
-    sqlite3 "${db}" 2>> "${log_execution_file}" <<SQL
+    db_exec "${db}" 2>> "${log_execution_file}" <<SQL
 .bail on
 BEGIN IMMEDIATE;
 INSERT OR IGNORE INTO targets(domain) VALUES ('${target_safe}');
@@ -588,6 +728,11 @@ SQL
     # Same separate-pass reasoning as ingest_findings() above: N assets
     # per run, not a single-row upsert.
     ingest_assets "${db}" "${target}" "${run_id}"
+
+    # Full-text index for /search — same report_dir, same "separate pass"
+    # reasoning, just over every line of every .txt artifact instead of a
+    # handful of specific files.
+    ingest_search_index "${db}" "${target}" "${run_id}"
 
     if [[ "${fresh}" -eq 1 ]]; then
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} db_usage: ${target} ${run_id} ingested into fresh DB → ${db}"

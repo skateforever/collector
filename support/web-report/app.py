@@ -1,9 +1,11 @@
 """
 collector web-report — Flask + HTMX UI over collector-results.
 
-Read-only by design: the recon flow is the only writer (via db_usage),
-this app just renders. Single-process gunicorn worker is enough for the
-expected audience (operator + a couple of viewers).
+Reads use a read-only SQLite connection; the dashboard's delete action
+(select one or more targets) opens a separate read-write connection to
+remove those domains from the database and deletes their outputs/<domain>
+directories. Single-process gunicorn worker is enough for the expected
+audience (operator + a couple of viewers).
 
 Configuration is taken from environment variables populated by
 start_web_report() in functions/web_report.sh, which itself sources
@@ -22,11 +24,12 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flask import Flask, Response, abort, g, render_template, request
+from flask import Flask, Response, abort, g, redirect, render_template, request, url_for
 
 # Fallbacks are anchored to this file's own location, not the process's
 # CWD — "collector-results" / "." used to resolve relative to wherever
@@ -85,6 +88,96 @@ def query_one(sql: str, params: tuple = ()) -> sqlite3.Row | None:
     return get_db().execute(sql, params).fetchone()
 
 
+DOMAIN_RE = re.compile(
+    r"^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$"
+)
+
+
+def delete_domains(domains: list[str]) -> dict[str, list[str]]:
+    """Delete domains from collector-results and remove their output dirs.
+
+    Returns lists of canonical domains deleted/not found/invalid, output
+    directories removed, and errors. The DB transaction commits before any
+    filesystem deletion; if the DB write fails nothing on disk is touched.
+    """
+    result: dict[str, list[str]] = {
+        "deleted": [],
+        "removed_dirs": [],
+        "not_found": [],
+        "invalid": [],
+        "errors": [],
+    }
+    valid: list[str] = []
+    for raw in domains:
+        domain = raw.strip()
+        if not domain or len(domain) > 253 or not DOMAIN_RE.fullmatch(domain):
+            result["invalid"].append(raw.strip() or "(empty)")
+        else:
+            valid.append(domain)
+    if not valid:
+        return result
+
+    try:
+        conn = sqlite3.connect(str(DB_PATH), timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            with conn:
+                for domain in valid:
+                    row = conn.execute(
+                        "SELECT domain FROM targets WHERE domain = ? COLLATE NOCASE",
+                        (domain,),
+                    ).fetchone()
+                    if row is None:
+                        result["not_found"].append(domain)
+                        continue
+                    canonical = row["domain"]
+                    conn.execute(
+                        "DELETE FROM findings WHERE domain = ? COLLATE NOCASE",
+                        (canonical,),
+                    )
+                    conn.execute(
+                        "DELETE FROM search_index WHERE domain = ?", (canonical,)
+                    )
+                    conn.execute(
+                        "DELETE FROM assets WHERE domain = ? COLLATE NOCASE",
+                        (canonical,),
+                    )
+                    conn.execute(
+                        "DELETE FROM recon_runs WHERE domain = ? COLLATE NOCASE",
+                        (canonical,),
+                    )
+                    cur = conn.execute(
+                        "DELETE FROM targets WHERE domain = ? COLLATE NOCASE",
+                        (canonical,),
+                    )
+                    if cur.rowcount:
+                        result["deleted"].append(canonical)
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        result["deleted"] = []
+        result["errors"].append(f"database: {exc}")
+        return result
+
+    out_root = OUTPUT_DIR.resolve()
+    for domain in result["deleted"]:
+        try:
+            out_dir = (out_root / domain).resolve()
+            out_dir.relative_to(out_root)
+            if out_dir == out_root:
+                raise ValueError("refusing to remove outputs root")
+            if out_dir.exists():
+                if out_dir.is_dir():
+                    shutil.rmtree(out_dir)
+                else:
+                    out_dir.unlink()
+                result["removed_dirs"].append(domain)
+        except (OSError, ValueError) as exc:
+            result["errors"].append(f"{domain}: {exc}")
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -96,6 +189,16 @@ SEVERITY_KEYS = ("critical", "high", "medium", "low", "info")
 def fmt_dt(value: str | None) -> str:
     if not value:
         return "—"
+    # recon_runs.run_date is date-only (YYYY-MM-DD, no time component —
+    # see functions/diff.sh's own column comment). Templates run it
+    # through this same filter as started_at/finished_at/ingested_at, but
+    # it isn't an instant: parsing it as UTC midnight and converting to
+    # local time (like the real timestamps below need) shifts it to the
+    # PREVIOUS calendar day in any negative-UTC-offset timezone (e.g.
+    # -03:00 turns every run_date into "<day-1> 21:00") — confirmed live.
+    # It's already the right calendar date; it needs no tz conversion.
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return value
     # SQLite stores ISO 8601 strings; render them in the operator's local
     # timezone for readability.
     try:
@@ -528,6 +631,16 @@ def index():
         "js_secrets": [r["js_secrets"] or 0 for r in trend_rows],
     }
 
+    feedback = {
+        key: request.args.get(key, "")
+        for key in (
+            "deleted", "deleted_count",
+            "removed_dirs", "removed_dirs_count",
+            "not_found", "not_found_count",
+            "invalid", "invalid_count",
+            "errors", "error",
+        )
+    }
     return render_template(
         "index.html",
         targets_total=targets_total,
@@ -535,7 +648,31 @@ def index():
         totals=totals,
         rows=rows,
         chart=chart,
+        feedback=feedback,
     )
+
+
+def _short_list(items: list[str], limit: int = 8) -> str:
+    """Keep redirect URLs below the server's request-line limit."""
+    shown = ", ".join(items[:limit])
+    extra = len(items) - limit
+    return f"{shown} … (+{extra} more)" if extra > 0 else shown
+
+
+@app.route("/targets/delete", methods=["POST"])
+def delete_targets_route():
+    domains = request.form.getlist("domain")
+    if not domains:
+        return redirect(url_for("index", error="No domains selected."))
+    result = delete_domains(domains)
+    params = {}
+    for key in ("deleted", "removed_dirs", "not_found", "invalid"):
+        if result[key]:
+            params[key] = _short_list(result[key])
+            params[f"{key}_count"] = str(len(result[key]))
+    if result["errors"]:
+        params["errors"] = " | ".join(result["errors"])[:900]
+    return redirect(url_for("index", **params))
 
 
 @app.route("/targets/<domain>")
@@ -1163,49 +1300,53 @@ def export_run(domain: str, run_id: str):
 SEARCH_MIN_QUERY_LEN = 3
 
 
+def _fts5_match_query(q: str) -> str:
+    """Turns free-text user input into a safe FTS5 MATCH query. Each
+    whitespace-separated word becomes a quoted phrase-prefix term
+    (`"word"*`) — quoting makes any FTS5-reserved character in the word
+    (`"`, `*`, `:`, `(`, parens, hyphens, ...) literal instead of query
+    syntax (embedded `"` is doubled, the standard FTS5 string-literal
+    escape), and the trailing `*` keeps the old grep's "found this
+    substring, not necessarily a whole word" feel for the last token of
+    the term. Multiple words are implicitly ANDed by FTS5, same as typing
+    them space-separated with no operator."""
+    return " ".join(f'"{word.replace(chr(34), chr(34) * 2)}"*' for word in q.split())
+
+
 @app.route("/search")
 def search():
-    """Cross-target text search: grep-on-demand over every known run's
-    report_dir/*.txt files. Deliberately not FTS5-indexed — TODO.md's own
-    text for this item says not to build that until the grep version
-    actually hurts in practice. Only searches each target's LATEST run
-    (via the latest_run view), not every historical run, to keep this
-    bounded as the number of runs grows."""
+    """Cross-target text search over search_index (schema: see
+    support/runtime/schema/collector-results.sql), an FTS5 virtual table
+    populated by ingest_search_index() (functions/db_usage.sh) from every
+    *.txt file in each run's report_dir, replacing the grep-on-demand
+    this route used to do live on every request. ingest_search_index()
+    only keeps the latest run per domain indexed, so this already has the
+    same "latest run only" scope the old grep loop (via the latest_run
+    view) enforced by construction."""
     q = request.args.get("q", "").strip()
     if not q or len(q) < SEARCH_MIN_QUERY_LEN:
         return render_template("search.html", results=[], q=q, too_short=bool(q and len(q) < SEARCH_MIN_QUERY_LEN))
 
-    needle = q.lower()
-    results: list[dict] = []
-    for run in query("SELECT domain, run_id, report_dir FROM latest_run"):
-        if not run["report_dir"]:
-            continue
-        try:
-            base = safe_report_path(run["report_dir"])
-        except Exception:
-            continue
-        if not base.is_dir():
-            continue
-        for txt_file in sorted(base.glob("*.txt")):
-            try:
-                text = txt_file.read_text(errors="replace")
-            except OSError:
-                continue
-            for line_no, line in enumerate(text.splitlines(), 1):
-                if needle in line.lower():
-                    results.append({
-                        "domain": run["domain"],
-                        "run_id": run["run_id"],
-                        "file": txt_file.name,
-                        "line_no": line_no,
-                        "line": line,
-                    })
-                    if len(results) >= 200:
-                        break
-            if len(results) >= 200:
-                break
-        if len(results) >= 200:
-            break
+    rows = query(
+        """
+        SELECT domain, run_id, file, line_no, content
+        FROM search_index
+        WHERE search_index MATCH ?
+        ORDER BY rank
+        LIMIT 200
+        """,
+        (_fts5_match_query(q),),
+    )
+    results = [
+        {
+            "domain": r["domain"],
+            "run_id": r["run_id"],
+            "file": r["file"],
+            "line_no": r["line_no"],
+            "line": r["content"],
+        }
+        for r in rows
+    ]
 
     return render_template("search.html", results=results, q=q, too_short=False)
 

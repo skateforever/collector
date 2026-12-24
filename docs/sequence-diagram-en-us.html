@@ -72,6 +72,10 @@ a{color:var(--accent);}
 .lang-row a{text-decoration:none; padding:3px 10px; border:1px solid var(--line); border-radius:6px; color:var(--muted);}
 .lang-row a.current{color:var(--fg); border-color:var(--accent); background:var(--accent-soft);}
 
+.doc-nav{display:flex; gap:10px; flex-wrap:wrap; margin:14px 0 0; font-family:var(--font-display); font-size:0.78rem;}
+.doc-nav a{text-decoration:none; padding:3px 10px; border:1px solid var(--line); border-radius:6px; color:var(--muted);}
+.doc-nav a:hover{color:var(--accent); border-color:var(--accent);}
+
 .part-divider{
   margin:56px 0 8px; padding-top:18px; border-top:2px solid var(--accent);
   font-family:var(--font-display); font-size:0.78rem; letter-spacing:0.08em;
@@ -146,6 +150,12 @@ svg .band{opacity:0.5;}
     <a class="current" href="sequence-diagram-en-us.html">EN</a>
     <a href="sequence-diagram-pt-br.html">PT-BR</a>
   </div>
+  <nav class="doc-nav" aria-label="Other documents">
+    <a href="index.html">Documentation index</a>
+    <a href="collector_how_works_en-us.md">Usage manual</a>
+    <a href="CONTRIBUTING-en-us.md">Collaboration guide</a>
+    <a href="TODO.html">Backlog</a>
+  </nav>
   <div class="badge-row">
     <span class="badge">Bash orchestrator</span>
     <span class="badge">Docker-only runtime</span>
@@ -190,7 +200,7 @@ svg .band{opacity:0.5;}
   <div class="part-divider" id="parta">Part A — Using collector</div>
 
   <h2 id="s1"><span class="num">01</span>What it is</h2>
-  <p><code>collector</code> is a Bash orchestrator, run <strong>exclusively inside Docker</strong>, that automates recon for pentesting/bug bounty: subdomain discovery across 60+ OSINT sources, DNS/infra mapping, web app discovery and enumeration, JS/param extraction, vulnerability scanning (nmap/nuclei/shodan), and email OSINT. Every run's output lands under <code>outputs/&lt;domain&gt;/recon_&lt;date&gt;/</code> and is upserted into a shared SQLite DB (<code>support/database/collector-results</code>). Two read-only services can sit on top of that state afterward — a dashboard and an MCP server — neither one ever triggers a scan or writes to the DB; <code>db_usage()</code> inside the recon flow is the <em>only</em> writer.</p>
+  <p><code>collector</code> is a Bash orchestrator, run <strong>exclusively inside Docker</strong>, that automates recon for pentesting/bug bounty: subdomain discovery across 60+ OSINT sources, DNS/infra mapping, web app discovery and enumeration, JS/param extraction, vulnerability scanning (nmap/nuclei/shodan), and email OSINT. Every run's output lands under <code>outputs/&lt;domain&gt;/recon_&lt;date&gt;/</code> and is upserted into a shared SQLite DB (<code>support/database/collector-results</code>). Two services can sit on top of that state afterward — a dashboard and an MCP server — neither one triggers a scan. The MCP server is read-only; the dashboard opens SQLite with <code>mode=ro</code> for every read path, and its only write is the explicit domain delete (<code>POST /targets/delete</code>, or <code>-dd|--delete-domains</code> from the CLI), which removes that domain's rows from every table. <code>db_usage()</code> inside the recon flow is the <em>only</em> writer during a run.</p>
 
   <h2 id="s2"><span class="num">02</span>Integration points (system-level)</h2>
   <p>From the operator's command to artifacts on disk and a row in SQLite. This is the <em>only</em> path that writes anything.</p>
@@ -573,7 +583,7 @@ svg .band{opacity:0.5;}
       <text class="lbl" x="470" y="232" text-anchor="middle">exit 1 — either service failed to stop a live process</text>
       <path class="ctrl" d="M760,152 C760,190 470,190 470,206" marker-end="url(#a5c)"/>
     </svg>
-    <p class="cap">Figure 5 — <code>--shutdown</code> replaces the old separate <code>--report-down</code>/<code>--mcp-down</code> flags. The settle-poll and explicit-pid exclusion inside <code>cleanup_global()</code> exist because of a reproduced bug: inside Docker, collector is the container's PID 1, so the dashboard/MCP processes it just spawned get reparented to it the instant their launching subshell exits — a blind <code>pkill -P $$</code> here would kill a service seconds after confirming it alive. Independently of shutdown, once a run has written to the DB and <code>outputs/</code>, the dashboard and MCP server each answer queries on their own (Figure 2) — neither calls back into the recon flow.</p>
+    <p class="cap">Figure 5 — <code>--shutdown</code> replaces the old separate <code>--report-down</code>/<code>--mcp-down</code> flags. The settle-poll and explicit-pid exclusion inside <code>cleanup_global()</code> exist because of a reproduced bug: inside Docker, collector is the container's PID 1, so the dashboard/MCP processes it just spawned get reparented to it the instant their launching subshell exits — a blind <code>pkill -P $$</code> here would kill a service seconds after confirming it alive. Independently of shutdown, once a run has written to the DB and <code>outputs/</code>, the dashboard and MCP server each answer queries on their own (Figure 2) — neither calls back into the recon flow. The dashboard can also delete a domain on explicit operator confirmation (<code>POST /targets/delete</code>, the same effect as <code>-dd|--delete-domains</code>) — its only write path; it commits the DB deletion before removing <code>outputs/&lt;domain&gt;/</code>, and no read path ever writes.</p>
   </div>
 
   <h2 id="s7"><span class="num">07</span>Domain-list &amp; URL-only modes</h2>
@@ -581,8 +591,8 @@ svg .band{opacity:0.5;}
     <tr><th>Flag</th><th>What it skips</th><th>What it still runs</th></tr>
     <tr>
       <td><code>-dl &lt;file&gt;</code></td>
-      <td>Nothing — loops the full pipeline once per line</td>
-      <td>Each line acquires/releases its own <code>flock</code> in a subshell; the dashboard/MCP hold is deferred until the whole list finishes</td>
+      <td>Running everything inside one container — by default, <code>collector-docker</code> intercepts <code>-dl</code> on the host, validates each target's DNS A record (<code>&lt;stem&gt;.valid</code> runs, <code>&lt;stem&gt;.skipped</code> doesn't; refuses to start if either file already exists) and starts an independent <code>docker run -d --name collector-dl-&lt;domain&gt; --label collector.scope=domain-list</code> per valid target</td>
+      <td>A concurrency cap via <code>collector_domainlist_max_parallel</code> (default <code>10</code>); each container acquires/releases its own <code>flock</code> normally and gets removed once it finishes; only real container failures go to <code>&lt;stem&gt;.failed</code> and rename <code>recon_YYYYMMDD/</code> to <code>recon_YYYYMMDD.failed/</code>; Ctrl-C is two-stage (first stops launching, second within 5 s force-removes only that invocation's containers); <code>--shutdown domain-list</code> sweeps by the <code>collector.scope</code> label; the old loop (Phase 1–5 per line, in a subshell, inside one container) remains as a fallback when combined with <code>--report-up</code>/<code>--mcp-up</code></td>
     </tr>
     <tr>
       <td><code>-u &lt;url&gt;</code></td>
@@ -590,6 +600,76 @@ svg .band{opacity:0.5;}
       <td>A single <code>dig</code> reachability check, then <code>webapp_enum → robots/sitemap → tech/crawl/scan → aquatone</code> directly against that one target, then the same persistence/delivery phases</td>
     </tr>
   </table>
+
+  <div class="panel wide">
+    <svg viewBox="0 0 900 440" role="img" aria-label="Domain-list orchestration loop: collector-docker reads the domain list and validates each target's DNS A record (.valid runs, .skipped doesn't, refuses if either file exists), builds the queue from .valid on the host, launches collector-dl-domain containers labeled collector.scope=domain-list up to collector_domainlist_max_parallel (default 10) without --rm, polls each one with docker ps and docker inspect instead of a host PID since docker run -d detaches immediately, and on exit tallies success/failure (failures go to .failed and rename the run directory to .failed) and removes the container, repeating until the queue is drained and nothing is left running; a separate note shows a two-stage Ctrl-C (first lets running containers finish in the background, a second within 5 s force-removes only this invocation's containers) and that --shutdown domain-list sweeps up anything left by label.">
+      <defs>
+        <marker id="adlc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+        <marker id="adls" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--spawn)"/></marker>
+      </defs>
+
+      <rect class="box" x="20" y="24" width="220" height="52" rx="8"/>
+      <text class="boxtitle" x="130" y="46" text-anchor="middle">collector-docker -dl &lt;file&gt;</text>
+      <text class="boxsub" x="130" y="62" text-anchor="middle">operator, from any shell</text>
+
+      <rect class="box data" x="20" y="112" width="220" height="52" rx="8"/>
+      <text class="boxtitle" x="130" y="134" text-anchor="middle">read &lt;file&gt; → build queue</text>
+      <text class="boxsub" x="130" y="150" text-anchor="middle">DNS A → .valid / .skipped; skip blank/#</text>
+      <line class="ctrl" x1="130" y1="76" x2="130" y2="112" marker-end="url(#adlc)"/>
+
+      <rect class="zone" x="300" y="16" width="330" height="276" rx="10"/>
+      <text class="zone-ttl" x="312" y="32" font-size="10">repeats until queue empty &amp; nothing running</text>
+
+      <rect class="box hi" x="320" y="52" width="290" height="66" rx="8"/>
+      <text class="boxtitle" x="465" y="74" text-anchor="middle" font-size="11.5">docker run -d collector-dl-&lt;domain&gt;</text>
+      <text class="boxsub" x="465" y="90" text-anchor="middle" font-size="10">up to collector_domainlist_max_parallel</text>
+      <text class="boxsub" x="465" y="104" text-anchor="middle" font-size="10">concurrent (default 10) · no --rm · label domain-list</text>
+
+      <rect class="box" x="320" y="130" width="290" height="66" rx="8"/>
+      <text class="boxtitle" x="465" y="152" text-anchor="middle">docker ps -f status=running</text>
+      <text class="boxsub" x="465" y="168" text-anchor="middle" font-size="10">filtered on name=^&lt;cname&gt;$</text>
+      <text class="boxsub" x="465" y="182" text-anchor="middle" font-size="10">no host PID — docker run -d detaches</text>
+
+      <rect class="box data" x="320" y="208" width="290" height="66" rx="8"/>
+      <text class="boxtitle" x="465" y="230" text-anchor="middle" font-size="11">exited → docker inspect ExitCode</text>
+      <text class="boxsub" x="465" y="246" text-anchor="middle" font-size="10">tally; failure → &lt;stem&gt;.failed, then docker rm</text>
+      <text class="boxsub" x="465" y="260" text-anchor="middle" font-size="10">only while this loop is still alive</text>
+
+      <g class="ctrl">
+        <line x1="465" y1="118" x2="465" y2="130" marker-end="url(#adlc)"/>
+        <line x1="465" y1="196" x2="465" y2="208" marker-end="url(#adlc)"/>
+        <line x1="240" y1="138" x2="300" y2="138" marker-end="url(#adlc)"/>
+        <path d="M320,241 C270,241 270,85 320,85" marker-end="url(#adlc)"/>
+        <line x1="465" y1="274" x2="465" y2="306" marker-end="url(#adlc)"/>
+      </g>
+
+      <rect class="box hi" x="640" y="113" width="240" height="82" rx="8"/>
+      <text class="boxtitle" x="760" y="135" text-anchor="middle">collector -d &lt;domain&gt;</text>
+      <text class="boxsub" x="760" y="151" text-anchor="middle">PID 1 · normal recon pipeline</text>
+      <text class="boxsub" x="760" y="165" text-anchor="middle">acquires its OWN flock</text>
+      <text class="boxsub" x="760" y="179" text-anchor="middle" font-size="9.5">outputs/&lt;domain&gt;/.collector.lock</text>
+      <path class="spawn" d="M610,85 C625,85 625,154 640,154" marker-end="url(#adls)"/>
+
+      <text class="lbl" x="465" y="312" text-anchor="middle">loop ends once the queue is drained and nothing is left running</text>
+      <text class="lbl" x="465" y="330" text-anchor="middle">collector-docker prints the final tally — N succeeded, M failed</text>
+
+      <text class="zone-ttl" x="20" y="344" font-size="10">separately — interrupted runs &amp; cleanup</text>
+
+      <rect class="box" x="20" y="350" width="400" height="66" rx="8"/>
+      <text class="boxtitle" x="220" y="372" text-anchor="middle">Ctrl-C mid-run (two-stage)</text>
+      <text class="boxsub" x="220" y="388" text-anchor="middle">1st: stop launching; running ones finish in background</text>
+      <text class="boxsub" x="220" y="402" text-anchor="middle">2nd within 5 s: force-remove only this run's containers</text>
+
+      <rect class="box hi" x="440" y="350" width="420" height="66" rx="8"/>
+      <text class="boxtitle" x="650" y="372" text-anchor="middle">collector-docker --shutdown</text>
+      <text class="boxsub" x="650" y="388" text-anchor="middle">sweeps by label collector.scope=domain-list</text>
+      <text class="boxsub" x="650" y="402" text-anchor="middle" font-size="10">bare --shutdown sweeps every scope, as for the persistent container</text>
+
+      <line class="ctrl" x1="420" y1="383" x2="440" y2="383" marker-end="url(#adlc)"/>
+      <text class="lbl" x="430" y="375" text-anchor="middle" font-size="9">later</text>
+    </svg>
+    <p class="cap">Figure 6 — Domain-list orchestration loop. Before launching anything, <code>-dl</code> validates every target's DNS A record: resolving domains go to <code>&lt;stem&gt;.valid</code> (the only ones started) and non-resolving ones to <code>&lt;stem&gt;.skipped</code>; if either file already exists <code>-dl</code> refuses to start and prints the <code>rm -f</code> command. Each <code>collector-dl-&lt;domain&gt;</code> container is a full, independent <code>collector -d &lt;domain&gt;</code> process (its own PID 1) acquiring the exact same per-domain <code>flock</code> any <code>-d</code> run would; <code>collector-docker</code> never streams a container's logs, only polls <code>docker ps</code>/<code>docker inspect</code> because <code>docker run -d</code> detaches immediately and there's no host-side PID left to watch. Only real container failures are written to <code>&lt;stem&gt;.failed</code> and have the target's newest <code>recon_YYYYMMDD/</code> directory renamed <code>recon_YYYYMMDD.failed/</code>. Ctrl-C is two-stage: the first press stops launching new targets and lets running containers finish in the background; a second press within 5 s force-removes only that invocation's containers (nothing is written to <code>.failed</code> for that interruption). <code>--shutdown domain-list</code> sweeps by the <code>collector.scope=domain-list</code> label <code>collector-docker</code> attaches at launch.</p>
+  </div>
 
   <h2 id="s8"><span class="num">08</span>Output layout</h2>
   <div class="tree">
@@ -675,7 +755,7 @@ svg .band{opacity:0.5;}
       <rect class="box" x="802" y="114" width="216" height="44" rx="7"/><text class="boxtitle" x="910" y="134" text-anchor="middle" font-size="10">check_binaries.sh</text><text class="boxsub" x="910" y="148" text-anchor="middle" font-size="9">only if a new binary is needed</text>
       <line class="ctrl" x1="910" y1="100" x2="910" y2="114" marker-end="url(#a6c)"/>
     </svg>
-    <p class="cap">Figure 6 — each chain is independent; nothing auto-discovers a new file. A script dropped into <code>sources/</code> or <code>scans/</code> without its array entry exists on disk and never runs.</p>
+    <p class="cap">Figure 7 — each chain is independent; nothing auto-discovers a new file. A script dropped into <code>sources/</code> or <code>scans/</code> without its array entry exists on disk and never runs.</p>
   </div>
 
   <table class="ref">
@@ -717,6 +797,7 @@ svg .band{opacity:0.5;}
 ├── domains_found.tmp          <span class="c">← joining_subdomains() accumulates every source's</span>
 │                                 <span class="c">parsed hostnames here (plain text, one per line)</span>
 └── ...</pre></div>
+  <p><strong>A <code>sources/*.sh</code> file's functions don't outlive the subshell they run in.</strong> <code>subdomains_recon()</code> launches every source as <code>( source ".../sources/${src}" ) &amp;</code> — a background subshell per source. Any function that subshell defines is gone the instant it exits. <code>sources/github.sh</code> used to define <code>github_repos_scan_and_wordlist</code>/<code>github_secrets_scan</code>/<code>github_wordlist_build</code> alongside its real worker <code>github-src</code>, which broke with "command not found" once sources were parallelized this way — confirmed on a real run. Fix: those three functions moved to <code>functions/github_recon.sh</code>, sourced once, up front, into the main shell. Rule of thumb: a function callable <em>after</em> <code>subdomains_recon()</code> returns belongs in <code>functions/</code>, never in <code>sources/</code>.</p>
 
   <h3 class="sub">10.4 The subdomain pipeline's shared files</h3>
   <div class="panel wide">
@@ -753,7 +834,7 @@ svg .band{opacity:0.5;}
       <path class="data" d="M486,196 L486,230" marker-end="url(#a7c)"/>
       <text class="lbl" x="494" y="216" font-size="9.5">webapp_alive() HTTP(S) probe</text>
     </svg>
-    <p class="cap">Figure 7 — any new source only has to land hostnames in <code>domains_found.tmp</code> via a <code>joining_subdomains()</code> block; resolution, classification and webapp probing happen generically downstream, with zero awareness of which source contributed which hostname.</p>
+    <p class="cap">Figure 8 — any new source only has to land hostnames in <code>domains_found.tmp</code> via a <code>joining_subdomains()</code> block; resolution, classification and webapp probing happen generically downstream, with zero awareness of which source contributed which hostname.</p>
   </div>
 
   <h3>10.5 The results database row</h3>
@@ -781,7 +862,7 @@ svg .band{opacity:0.5;}
   </div>
 
   <h3>10.6 The artifact whitelist contract (dashboard + MCP)</h3>
-  <p>Both read-only consumers gate every file through an explicit map — never a generic file browser — and <strong>duplicate it on purpose</strong> (the MCP server must work standalone, with no Flask app/request context):</p>
+  <p>Both consumers gate every file through an explicit map — never a generic file browser — and <strong>duplicate it on purpose</strong> (the MCP server must work standalone, with no Flask app/request context):</p>
   <div class="code"><pre># support/web-report/app.py            ARTIFACT_KINDS["&lt;slug&gt;"]
 # support/mcp/collector-mcp.py          ARTIFACT_KINDS["&lt;slug&gt;"]  (mirror, kept in sync by hand)
 {
@@ -855,7 +936,7 @@ svg .band{opacity:0.5;}
       <line class="data" x1="500" y1="288" x2="560" y2="288" marker-end="url(#a8d)"/>
       <text class="lbl" x="505" y="280">append, sort -u</text>
     </svg>
-    <p class="cap">Figure 8 — <code>joining_subdomains()</code> runs once per recon, after <em>every</em> source has finished, so your source's raw file just needs to exist by then; nothing calls it per-source.</p>
+    <p class="cap">Figure 9 — <code>joining_subdomains()</code> runs once per recon, after <em>every</em> source has finished, so your source's raw file just needs to exist by then; nothing calls it per-source.</p>
   </div>
 
   <h2 id="s12"><span class="num">12</span>Integrating a scanner (scans/*.sh)</h2>
@@ -914,7 +995,7 @@ svg .band{opacity:0.5;}
       <path class="data" d="M500,110 L560,288" marker-end="url(#a9d)"/>
       <text class="lbl" x="520" y="200">writes &lt;name&gt;_scan.result</text>
     </svg>
-    <p class="cap">Figure 9 — a scanner's output is just a file on disk until it's wired into §13's exposure paths; nothing here makes it visible on the dashboard automatically.</p>
+    <p class="cap">Figure 10 — a scanner's output is just a file on disk until it's wired into §13's exposure paths; nothing here makes it visible on the dashboard automatically.</p>
   </div>
 
   <h2 id="s13"><span class="num">13</span>Exposing a new artifact in the dashboard/MCP</h2>
@@ -951,7 +1032,7 @@ svg .band{opacity:0.5;}
       <line class="ctrl" x1="520" y1="165" x2="620" y2="165" marker-end="url(#a10c)"/>
       <text class="lbl" x="526" y="157">get_artifact() → JSON</text>
     </svg>
-    <p class="cap">Figure 10 — don't add a generic "serve any file" route (the whitelist is deliberate), and don't assume adding the entry to only one file is enough: there's no shared import between <code>app.py</code> and <code>collector-mcp.py</code>, so the duplication is permanent, not a TODO.</p>
+    <p class="cap">Figure 11 — don't add a generic "serve any file" route (the whitelist is deliberate), and don't assume adding the entry to only one file is enough: there's no shared import between <code>app.py</code> and <code>collector-mcp.py</code>, so the duplication is permanent, not a TODO.</p>
   </div>
 
   <h2 id="s14"><span class="num">14</span>Adding a config section or secret</h2>
@@ -984,7 +1065,7 @@ svg .band{opacity:0.5;}
       <line class="ctrl" x1="220" y1="168" x2="280" y2="210" marker-end="url(#a11c)"/>
       <text class="lbl" x="226" y="236" font-size="10.5">same present/fallback logic</text>
     </svg>
-    <p class="cap">Figure 11 — <code>operation.conf</code>/<code>functions.conf</code> are hard requirements; <code>apis-*.conf</code> fall back to blank <code>.example</code> templates, so recon still runs without any OSINT API configured, just without that source's enrichment.</p>
+    <p class="cap">Figure 12 — <code>operation.conf</code>/<code>functions.conf</code> are hard requirements; <code>apis-*.conf</code> fall back to blank <code>.example</code> templates, so recon still runs without any OSINT API configured, just without that source's enrichment.</p>
   </div>
 
   <h2 id="s15"><span class="num">15</span>Full combined flow — a new tool from source to dashboard</h2>
@@ -1095,7 +1176,7 @@ svg .band{opacity:0.5;}
       <line class="ctrl" x1="890" y1="872" x2="1050" y2="872" marker-end="url(#a12c)"/>
       <text class="lbl" x="970" y="865" text-anchor="middle" font-size="10.5">JSON findings (mirrored lookup)</text>
     </svg>
-    <p class="cap">Figure 12 — the complete loop. Nothing here is implicit or auto-discovered: every arrow corresponds to one of the registration steps in §11–§14, and skipping any single one (the array membership, the parser block, the whitelist mirror) leaves that piece of the chain visibly broken — the API call runs but nothing downstream sees it, or the scanner runs but no dashboard route serves its output — rather than failing loudly.</p>
+    <p class="cap">Figure 13 — the complete loop. Nothing here is implicit or auto-discovered: every arrow corresponds to one of the registration steps in §11–§14, and skipping any single one (the array membership, the parser block, the whitelist mirror) leaves that piece of the chain visibly broken — the API call runs but nothing downstream sees it, or the scanner runs but no dashboard route serves its output — rather than failing loudly.</p>
   </div>
 
   <footer>

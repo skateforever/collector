@@ -59,7 +59,7 @@ unset _cfg_area _cfg_file _cfg_example
 # Checking if the essencial functions there are
 for file in check_binaries.sh usage.sh message.sh menu.sh check_structure.sh \
     check_execution.sh domains_sources.sh files.sh diff.sh infra.sh webapp_crawler.sh \
-    webapp_discovery.sh webapp_enum.sh git.sh emails_recon.sh \
+    webapp_discovery.sh webapp_enum.sh git.sh emails_recon.sh github_recon.sh \
     cloudflare_tunnel.sh web_report.sh mcp_server.sh db_usage.sh llm_prompt.sh llm_json.sh \
     domains_recon.sh url_recon.sh; do
     function="${collector_path}/functions/${file}"
@@ -458,7 +458,8 @@ _collector_watch_loop_start(){
 
 # --shutdown / --report-up (alone) short-circuit every step below
 # (target validation, lock acquisition, directory creation, recon). The
-# web-report Flask app is strictly read-only over the existing outputs/,
+# web-report Flask app only has read paths over the existing outputs/ (its
+# only write is the explicit domain delete),
 # so there's nothing to validate here beyond what start_web_report_foreground
 # already checks (DB present, web-report dir present). exec inside that
 # function replaces this shell with gunicorn — Ctrl-C then reaches
@@ -505,6 +506,36 @@ if [[ "${shutdown_check}" == "yes" ]]; then
     exit 0
 fi
 
+# -rd|--report-down / -md|--mcp-down — internal-only, surgical, single-
+# service counterparts to -sd|--shutdown above. Not listed in usage(),
+# not meant to be typed by an operator directly: their only caller is
+# collector-docker's host-side `--shutdown report` / `--shutdown mcp`
+# scopes, which reach in via `docker exec <container> /opt/collector/
+# collector --report-down` (or --mcp-down) specifically so that stopping
+# one service never disturbs the other one sharing this same container —
+# -sd|--shutdown itself can't do that, by design (it always takes both
+# down together). Same "must be used alone" rule as -sd|--shutdown, same
+# reasoning — checked here, right after it, so `collector --report-up
+# --report-down` is rejected the same way `collector --report-up
+# --shutdown` would be, rather than racing on the pidfile.
+if [[ "${report_down_check}" == "yes" ]]; then
+    if [[ "${args_count}" -ne 1 ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} -rd|--report-down must be used alone, with no other parameters."
+        usage
+    fi
+    stop_web_report
+    exit $?
+fi
+
+if [[ "${mcp_down_check}" == "yes" ]]; then
+    if [[ "${args_count}" -ne 1 ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} -md|--mcp-down must be used alone, with no other parameters."
+        usage
+    fi
+    stop_mcp_server
+    exit $?
+fi
+
 # -w|--watch (item 3.5) only means anything once the dashboard container
 # is staying up — _collector_watch_loop below is only ever started
 # alongside _collector_hold_for_dashboard, which itself no-ops without
@@ -514,6 +545,15 @@ fi
 # same reasoning as --shutdown's own inline "must be used alone" check
 # right above: a flag combination that can never do anything useful
 # should be rejected before dispatch, not silently accepted.
+if [[ "${delete_domains_check}" == "yes" ]]; then
+    if [[ "${args_count}" -ne "${delete_domains_tokens:-0}" ]]; then
+        echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} -dd|--delete-domains must be used alone, with no other parameters."
+        usage
+    fi
+    db_delete_domains "${delete_domains[@]}"
+    exit $?
+fi
+
 if [[ "${watch_check}" == "yes" && "${report_up_check}" != "yes" ]]; then
     echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} -w|--watch requires -ru|--report-up — a watch cycle is only useful while the dashboard container stays up to run it."
     usage
@@ -667,7 +707,7 @@ if  [[ "${domainlist_check}" == "yes" && -s "${domain_list}" ]]; then
     _collector_hold_for_dashboard
     _collector_hold_for_mcp_server
 
-    # Exit com código apropriado
+    # Exit with the appropriate code
     if [[ "${failed_runs}" -gt 0 ]]; then
         exit 1
     fi

@@ -20,10 +20,11 @@ amass-src(){
     # release) — it only populates a local graph database under -dir.
     # `subs -names -o` is the separate query step that dumps the names
     # collected in that database to a clean, one-per-line text file.
+    # In v5 -passive is deprecated (passive is already the default) and
+    # -active is what turns on zone transfers/cert grabs — the old second
+    # `-passive` invocation repeated the exact same passive work.
     echo -e "\namass enum ${amass_options[*]} -d ${domain} -dir ${amass_dir}" >> "${log_execution_file}"
     amass enum "${amass_options[@]}" -d "${domain}" -dir "${amass_dir}" 2>> "${log_execution_file}"
-    echo -e "\namass enum ${amass_options[*]} -passive -d ${domain} -dir ${amass_dir}" >> "${log_execution_file}"
-    amass enum "${amass_options[@]}" -passive -d "${domain}" -dir "${amass_dir}" 2>> "${log_execution_file}"
 
     echo "amass subs -d ${domain} -dir ${amass_dir} -names -nocolor -silent -o ${amass_out}" >> "${log_execution_file}"
     amass subs -d "${domain}" -dir "${amass_dir}" -names -nocolor -silent -o "${amass_out}" 2>> "${log_execution_file}"

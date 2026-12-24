@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en-US">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SecurityTrails, Rapid7 FDNS and collector for pentesting</title>
+<meta name="description" content="SecurityTrails, Rapid7 Project Sonar (FDNS) and collector: what each one is, the storage cost to reproduce each and which one to use for pentest engagements.">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="page">
+
+<h1>SecurityTrails, Rapid7 FDNS and collector — what each one is and what to use for pentesting</h1>
+
+<p class="lang-switch"><a href="securitytrails-rapid7-pt-br.html">Leia isso em Português</a></p>
+
+<nav class="crosslinks" aria-label="Cross-links between documents">
+<a href="index.html">Index</a>
+<a href="collector_how_works_en-us.html">Usage manual</a>
+<a href="sequence-diagram-en-us.html">Sequence diagrams</a>
+<a href="CONTRIBUTING-en-us.html">Collaboration guide</a>
+<a href="TODO.html">Backlog</a>
+</nav>
+
+<p>Supporting document to decide between <code>collector</code> and the two data sources it is most often confused with: the <strong>SecurityTrails</strong> API and the <strong>FDNS (Forward DNS)</strong> dataset from <strong>Rapid7 Project Sonar</strong>. It covers what each one is, what it would take to build an equivalent, the storage cost involved, and — the practical question — which of them suits day-to-day pentest work best.</p>
+
+<h2>1. Short verdict</h2>
+
+<p>For pentesting, <code>collector</code> is the most suitable — by a wide margin. It is the only one of the three that does <strong>active and passive</strong> recon against a target, with validation, run-to-run diffing, reporting and a local queryable database, at no per-query cost and without shipping client data to third parties beyond the OSINT APIs you choose to configure.</p>
+
+<p>SecurityTrails is a <strong>paid add-on</strong>: it works as one of <code>collector</code>'s own 67 sources (<code>sources/securitytrails.sh</code>), and it has a single differentiator <code>collector</code> cannot reproduce on its own — DNS history from before you started running <code>collector</code> against that domain.</p>
+
+<p>Rapid7 FDNS <strong>is not usable for an engagement</strong>: there is no per-domain query, it requires an account and has a download quota, and the file is the whole world (≈ 241 GB compressed per snapshot). For a specific target its coverage is worse than <code>collector</code>'s sources combined with active brute-force. It is bulk-research or "build your own passive sensor" material, not test material.</p>
+
+<h2>2. What each one is</h2>
+
+<h3>2.1 SecurityTrails (commercial API)</h3>
+
+<ul>
+<li><strong>Model:</strong> paginated REST API. <code>APIKEY</code> header auth, per-plan rate limit and quota.</li>
+<li><strong>Scope:</strong> point queries by domain or IP — subdomains (<code>/domain/{domain}/subdomains</code>, with <code>include_inactive=true</code>), DNS history, current DNS records, WHOIS and "IP neighbours".</li>
+<li><strong>Coverage:</strong> whatever the company has seen since it started collecting. It brings real history and hosts that no longer resolve, but it does not see the target now — it resolves nothing against the target or its authoritative servers.</li>
+<li><strong>Delivery:</strong> JSON. You integrate it into your own flow.</li>
+<li><strong>Cost:</strong> subscription; you pay for access and query volume.</li>
+</ul>
+
+
+<p>In <code>collector</code> it is already a ready source: <code>sources/securitytrails.sh</code> calls <code>${securitytrails_api_url}/ping</code> to validate the key and then <code>/domain/${domain}/subdomains?children_only=false&amp;include_inactive=true</code>. The key lives in <code>conf.d/apis-recon.conf</code> (gitignored; template is <code>conf.d/apis-recon.conf.example</code>). With no key, the source simply does not run and the rest of the pipeline continues.</p>
+
+<h3>2.2 Rapid7 Open Data / FDNS (Project Sonar)</h3>
+
+<ul>
+<li><strong>Model:</strong> bulk dump, not a query API. <code>.json.gz</code> files published per record type, with <code>SHA1</code>, size and date.</li>
+<li><strong>Scope:</strong> forward DNS responses for every name known to Project Sonar — <code>ANY</code>, <code>A</code>, <code>AAAA</code>, <code>TXT</code>, <code>MX</code>, <code>CNAME</code>, <code>NS</code>, <code>CAA</code>.</li>
+<li><strong>Coverage:</strong> the whole world, but raw forward DNS: no WHOIS, no certificate, no HTTP, no company context. It is a snapshot of the moment of resolution.</li>
+<li><strong>Access:</strong> public access closed on 2022-02-10 (stated reason: regulatory change tied to bulk IP data). Today it requires a Sonar Data / Rapid7 Insight account, and the API only lists studies and mints download URLs — with a default quota of 30 URLs per 24 h.</li>
+<li><strong>Delivery:</strong> raw file.</li>
+<li><strong>Cost:</strong> free in money, expensive in bandwidth, disk and ETL time.</li>
+</ul>
+
+
+<h3>2.3 collector (recon pipeline)</h3>
+
+<ul>
+<li><strong>Model:</strong> local Bash + Docker orchestrator running one engagement at a time. It is not a data source: it is what consumes sources and does work against the target.</li>
+<li><strong>Scope:</strong> 67 modules under <code>sources/</code> (securitytrails, shodan, censys, fofa, netlas, fullhunt, crt.sh, certspotter, chaos, wayback, urlscan, commoncrawl, leakix, onyphe, intelx, virustotal, alienvault, rapiddns, hackertarget, dnsdumpster, whoisxmlapi, anubis, asn-sweep, ptr-sweep, ns-brute, zonetransfer, bruteforce, dns-mining, ...) and 9 scans under <code>scans/</code> (nmap, nuclei, takeover, graphql_introspection, s3_bucket_scan, mcp_exposure_scan, js_scans, shodan, acunetix).</li>
+<li><strong>What neither of the other two does:</strong> active DNS enumeration, NS brute, zone transfer, ASN sweep and <code>/24</code> PTR sweep over infrastructure IPs, vhost check/probe, cert/TLS enumeration, crawler plus JS/secret mining, email recon, and the scans above. In other words: what FDNS delivers at world scale, <code>collector</code> discovers at small scope and actively — finding names that never appeared in any feed, at the cost of generating traffic and a footprint against the target.</li>
+<li><strong>Output:</strong> consolidated, deduplicated artifacts per run under <code>outputs/&lt;domain&gt;/recon_YYYYMMDD/report/</code>, per-artifact diff against the previous run, a history line in <code>${recon_dir}/report/${domain}_history.csv</code> (<code>record_history</code>, in <code>functions/diff.sh</code>), idempotent ingestion into SQLite (<code>targets</code>, <code>recon_runs</code>, <code>findings</code>, <code>assets</code>, <code>search_index</code> FTS5), a web dashboard and an MCP server for LLM consumption.</li>
+<li><strong>Cost:</strong> free and self-hosted; API keys are yours. The price is execution time and machine time.</li>
+</ul>
+
+
+<h2>3. Direct comparison</h2>
+
+<table>
+<thead>
+<tr><th>Criterion</th><th>collector</th><th>SecurityTrails</th><th>Rapid7 FDNS</th></tr>
+</thead>
+<tbody>
+<tr><td>Category</td><td>recon orchestrator/pipeline</td><td>passive-data API</td><td>bulk dataset (dump)</td></tr>
+<tr><td>Per-domain query</td><td>yes, as the target of a run</td><td>yes, paginated</td><td>no (download everything and filter)</td></tr>
+<tr><td>History</td><td>only from your own runs (<code>record_history</code> + diff)</td><td>from before you existed</td><td>only if you keep snapshots</td></tr>
+<tr><td>Active recon against the target</td><td>yes</td><td>no</td><td>no</td></tr>
+<tr><td>Resolves/validates DNS</td><td>yes (<code>.valid</code>/<code>.skipped</code> pre-validation in <code>-dl</code>, canonical resolution)</td><td>no fresh resolution</td><td>yes, the day the scan ran</td></tr>
+<tr><td>Coverage</td><td>one target at a time</td><td>global, on demand</td><td>global</td></tr>
+<tr><td>Cost</td><td>free + your keys</td><td>subscription per plan</td><td>free, paid in bandwidth/disk/ETL</td></tr>
+<tr><td>Client data</td><td>stays local (beyond the OSINT APIs used)</td><td>goes to a third party (the query)</td><td>not applicable</td></tr>
+<tr><td>Output</td><td>report, artifacts, DB, dashboard, MCP</td><td>JSON</td><td>raw <code>.json.gz</code></td></tr>
+<tr><td>Typical use</td><td>pentest/bug-bounty engagement</td><td>enriching/checking a domain's past</td><td>research, your own global index</td></tr>
+</tbody>
+</table>
+
+<h2>4. What it would take to build your own "FDNS" — and the storage cost</h2>
+
+<h3>4.1 What Rapid7 publishes today (2026-12-19 snapshot)</h3>
+
+<table>
+<thead>
+<tr><th>File</th><th>Size (gzip)</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fdns_any.json.gz</code></td><td>92.5 GB</td></tr>
+<tr><td><code>fdns_a.json.gz</code></td><td>47.8 GB</td></tr>
+<tr><td><code>fdns_txt.json.gz</code></td><td>30.1 GB</td></tr>
+<tr><td><code>fdns_aaaa.json.gz</code></td><td>28.3 GB</td></tr>
+<tr><td><code>fdns_ns.json.gz</code></td><td>19.9 GB</td></tr>
+<tr><td><code>fdns_mx.json.gz</code></td><td>8.9 GB</td></tr>
+<tr><td><code>fdns_caa.json.gz</code></td><td>7.8 GB</td></tr>
+<tr><td><code>fdns_cname.json.gz</code></td><td>5.6 GB</td></tr>
+<tr><td><strong>Total</strong></td><td><strong>≈ 241 GB</strong></td></tr>
+</tbody>
+</table>
+
+<ul>
+<li>≈ 3–5 billion records per snapshot, about 1 billion for <code>A</code> alone (at 30–60 gzip bytes per record).</li>
+<li>Decompressed JSON: ≈ 1.45–2.41 TB per day; <strong>≈ 530–880 TB per year</strong> if kept raw. Unworkable for an individual.</li>
+<li>Disk is not the bottleneck; design is. Without normalizing, the data explodes.</li>
+</ul>
+
+
+<h3>4.2 A storage model that makes it viable</h3>
+
+<p>Assuming ≈ 3 billion FQDNs with some record and ≈ 3 billion active name→value pairs:</p>
+
+<table>
+<thead>
+<tr><th>Component</th><th>Model</th><th>Estimated size</th></tr>
+</thead>
+<tbody>
+<tr><td>FQDN dictionary</td><td>sorted unique names, front-coded/columnar (10–20 B per name)</td><td>30–60 GB</td></tr>
+<tr><td>Current state</td><td>1 row per name→value pair (8–16 B per pair)</td><td>24–48 GB</td></tr>
+<tr><td>SCD2 history</td><td><code>valid_from</code>/<code>valid_to</code>; records only the <strong>change</strong></td><td>0.26–1.31 TB/year</td></tr>
+<tr><td><em>(for comparison)</em></td><td>full normalized snapshot written daily</td><td>13.1 TB/year</td></tr>
+</tbody>
+</table>
+
+<p>Daily churn is what sets the history size: 2% change = 60 M rows/day = 0.7 GB/day = 0.26 TB/year; 5% = 1.8 GB/day = 0.66 TB/year; 10% = 3.6 GB/day = 1.31 TB/year. So <strong>a full year of versioned history fits in under 1 TB</strong>, as long as the model is dictionary + interval-versioned state rather than "one snapshot per day".</p>
+
+<p>Rules that make the math hold:</p>
+
+<ul>
+<li>Deduplicate values by id: IP as <code>UInt32</code>/<code>UInt128</code> (4/16 B), CNAME as <code>name_id</code>.</li>
+<li>Normalize every name to A-label (punycode, lowercase) before it enters the dictionary.</li>
+<li>Store the registrable domain (eTLD+1 via Public Suffix List) alongside the name, for grouping and suffix queries.</li>
+<li>Suffix index (reversed name <code>com.example.foo</code>) and reverse index (IP → names) — two extra tables, not a new database.</li>
+</ul>
+
+
+<h3>4.3 Ingestion and resolution</h3>
+
+<ul>
+<li><strong>Ingestion:</strong> 2 TB of JSON per day = 22–28 MB/s sustained 24/7. <code>gunzip</code> does ~200–400 MB/s per core and a real parser (Go/Rust/compiled Python) ~200 MB/s per core. A 16-core box with NVMe and 1 Gbps keeps up. What kills you is <code>jq</code> in a loop (tens of MB/s per core) — use a real parser or DuckDB reading the <code>.json.gz</code> directly.</li>
+<li><strong>Name universe</strong> (this is the real asset; the dump is useless without something to resolve):<ul>
+<li>CT logs: free and unlimited. Let's Encrypt alone issued ~10 million certificates in a single day (2025 figure); across the ~85 public logs, after dedupe a few million new names per day remain — ~1–2 billion names per year. Cheapest and most legitimate path.</li>
+<li>zone files (ICANN CZDS, per TLD) + crawl (Common Crawl) + third-party lists.</li>
+<li>your own passive data (resolver logs) and licensable datasets (Farsight DNSDB, OpenINTEL, CIRCL pDNS, WhoisXMLAPI).</li>
+<li>active: per-domain brute-force/NSEC walk — exactly what <code>collector</code>'s <code>ns-brute</code>, <code>dns-mining</code>, <code>bruteforce</code> and <code>zonetransfer</code> modules already do per target.</li>
+</ul>
+</li>
+<li><strong>Daily re-resolution:</strong> 3 billion names at 90k qps (ZDNS with an external resolver, measured; MassDNS claims up to 350k qps) = 9.3 h (or 2.4 h). Requires your own Unbound fleet querying authoritative servers directly — not a public resolver, which rate-limits and whose usage policy forbids that volume.</li>
+</ul>
+
+
+<h3>4.4 What is genuinely hard</h3>
+
+<ol>
+<li><strong>Getting the data.</strong> Public access to Project Sonar closed in 2022; today it is account + a 30-per-24h download URL quota. Otherwise you become the collector yourself, which brings item 2.</li>
+<li><strong>Quality.</strong> Wildcards and parking dominate FDNS: without wildcard filtering (resolve a random label under the zone and detect the same A/AAAA for everything), a large fraction of the dataset is repeated garbage. Add badly normalized IDN/punycode and parked domains.</li>
+<li><strong>Indexes.</strong> Suffix queries, reverse-by-IP, <code>first_seen</code>/<code>last_seen</code>, "new since date X" diff. That is columnar/time-series database work, not text-file grep.</li>
+<li><strong>Legal.</strong> "Every FQDN in the world" makes you a controller of IP data under GDPR/LGPD — the stated reason Sonar closed to the public. It requires access control, defined retention and a removal process.</li>
+</ol>
+
+
+<h2>5. What it would take to build your own "SecurityTrails"</h2>
+
+<p>On top of the above, SecurityTrails sells three things FDNS alone does not deliver:</p>
+
+<ol>
+<li><strong>DNS history</strong> — the SCD2 from 4.2. The model is cheap (~1 TB/year), but the value comes from <strong>years</strong> of continuous re-resolution; there is no shortcut to historical coverage.</li>
+<li><strong>Historical WHOIS</strong> — RDAP is free today, but <code>.com</code> records have been redacted since 2018 (GDPR); real history is precisely where SecurityTrails has a commercial edge. Daily RDAP snapshots of ~350–370 million domains = ~4,200 req/s, unworkable as stated; what people do is a weekly sweep with hash diffing, writing only changed rows.</li>
+<li><strong>Query API</strong> — key auth, quota and rate limit per plan, pagination, cache. The pattern already exists in <code>collector</code> at single-target scale (SQLite + FTS5 + <code>collector-mcp.py</code>); at billions of rows the store must be columnar (ClickHouse; DuckDB/Parquet for batch; Postgres only up to ~100–500 million rows; <code>collector</code>'s SQLite does not fit at that scale).</li>
+</ol>
+
+
+<p>The economic point stands: for <strong>one specific domain</strong> you do not need a global index — you resolve it on the spot with brute-force + crt.sh + passive sources (<code>collector</code> already does this). A global index only pays for questions like "what existed in 2019 and is gone today" or "any domain the client asks about".</p>
+
+<h2>6. Which is most suitable for your pentest work</h2>
+
+<h3>6.1 collector — the base, for every engagement</h3>
+
+<ul>
+<li>Covers the whole cycle: passive (67 sources) + active (bruteforce, zone transfer, NS brute, ASN/PTR sweep, vhost, TLS, crawler/JS, scans) + validation + run-to-run diff + report + DB + dashboard + MCP.</li>
+<li>Zero cost and no dependency on a third-party plan; you only pay for the keys you choose to use.</li>
+<li>Client data and artifacts stay on your machine — which simplifies LGPD/contract questions and keeps the footprint under your control (<code>collector</code> is not "stealth" by nature; which active sources to run is your call).</li>
+<li>Weak spot: no history from before your first run against that domain, and any single source is shallower than the dedicated product.</li>
+</ul>
+
+
+<h3>6.2 SecurityTrails — paid add-on, only when the engagement justifies it</h3>
+
+<ul>
+<li>Use it when the question is historical: "which subdomains existed on that domain in 2019?", "did this host point elsewhere?", "which inactive hosts still have a dangling CNAME (takeover)?". The <code>include_inactive=true</code> in the source answers much of that.</li>
+<li>Since it is already a <code>collector</code> source, adoption costs only the key in <code>conf.d/apis-recon.conf</code>; nothing else in the flow changes.</li>
+<li>It does not justify a subscription for a few engagements a month if you already run crt.sh + wayback + commoncrawl + the 67 sources: the increment is deep past, not present discovery.</li>
+</ul>
+
+
+<h3>6.3 Rapid7 FDNS — do not use it for engagements</h3>
+
+<ul>
+<li>There is no per-domain query: the flow is downloading 241 GB per snapshot (or a subset by record type, still tens of GB) and filtering locally — only to find what crt.sh plus <code>collector</code>'s sources would have told you in seconds.</li>
+<li>It requires an account and respect for the download quota; the data is a snapshot of one date, with no history between snapshots.</li>
+<li>Its legitimate use is different: bulk research (DNS statistics, eTLD, internet measurement) or building your own passive sensor/index — and then the cost is item 4's, not an engagement task.</li>
+</ul>
+
+
+<h3>6.4 Quick decision</h3>
+
+<table>
+<thead>
+<tr><th>Situation</th><th>Tool</th></tr>
+</thead>
+<tbody>
+<tr><td>Recon on a target (client or bug bounty)</td><td><code>collector</code></td></tr>
+<tr><td>Confirming/expanding attack surface with validation and controlled footprint</td><td><code>collector</code> (active sources: bruteforce, ns-brute, asn/ptr-sweep, vhost, takeover)</td></tr>
+<tr><td>"What did this domain look like before I tested it?"</td><td>SecurityTrails (key in <code>conf.d/apis-recon.conf</code>, already integrated)</td></tr>
+<tr><td>"I want every FQDN in the world from yesterday"</td><td>Rapid7 FDNS — a data project, not a pentest</td></tr>
+<tr><td>"I want my own historical index"</td><td>the path in item 7</td></tr>
+</tbody>
+</table>
+
+<h2>7. If you want history without paying per query — minimal path</h2>
+
+<ol>
+<li>Your own passive sensor: resolver logs + CT log ingestion (streaming). Best return for the least effort.</li>
+<li>Columnar store with <code>names</code> (dictionary) + <code>observations</code> in SCD2 — the numbers from 4.2 (under 1 TB/year).</li>
+<li>Daily re-resolution of the CT delta only + weekly full sweep of your universe.</li>
+<li>Expose it as a local read-only source (<code>/subdomains?domain=</code>, <code>/history?domain=&amp;from=</code>, <code>/ip?addr=</code>) and plug it into <code>collector</code> as one more <code>sources/*.sh</code>, with a route in <code>collector-mcp.py</code>.</li>
+<li>Scope assumed up front: "the history of <strong>my</strong> universe", not "every FQDN in the world". Covering the world means continuously resolving tens of billions of names — that is the Rapid7/SecurityTrails business, not a side project; and it is what they themselves had to close to the public.</li>
+</ol>
+
+
+<h2>8. Legal and scope notes</h2>
+
+<ul>
+<li>Project Sonar closed public access on 2022-02-10 citing a regulatory shift tied to IP data being present. Any project storing "every FQDN in the world" takes on the same exposure (GDPR/LGPD): IP and hostname are personal data in some jurisdictions.</li>
+<li>During an engagement, <code>collector</code> uses your keys against third-party APIs — the query itself already leaves your infrastructure. Respect the scope authorized in the contract and limit active sources accordingly.</li>
+<li>Client data (artifacts, DB, history CSV) must follow your contract's retention policy; <code>collector</code> has explicit domain deletion (<code>-dd|--delete-domains</code> and the dashboard delete action) for that.</li>
+</ul>
+
+
+<h2>9. Numbers used and where they come from</h2>
+
+<ul>
+<li>FDNS file sizes and download quota: <code>sonardata.rapid7.com/sonar.fdns_v2/</code> and <code>sonardata.rapid7.com/apihelp/</code> (2026-12-19 snapshot).</li>
+<li>Project Sonar's closure to the public and its volume history: Archiveteam wiki (<code>wiki.archiveteam.org/index.php/Project_Sonar</code>) and Rapid7's 2022-02-10 announcement.</li>
+<li>Certificate volume: Let's Encrypt / ISRG, 2025 report (~10 million certificates in one day).</li>
+<li>Bulk resolution throughput: ZDNS (~90k lookups/s with an external resolver, 2023 paper) and the ZDNS vs MassDNS comparison (MassDNS up to 350k qps).</li>
+<li>Storage model, churn and resolution times: this document's own arithmetic from the numbers above (3 billion names/pairs, 10–20 B per name, 8–16 B per pair, 2–10% daily churn).</li>
+</ul>
+
+
+<footer class="back-link"><a href="index.html">← Back to index</a></footer>
+
+</div>
+</body>
+</html>

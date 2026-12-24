@@ -43,6 +43,26 @@ você está construindo não se encaixa em nenhum dos quatro formatos, isso é
 sinal para perguntar antes de codar, não para inventar unilateralmente um
 quinto padrão.
 
+**Um exemplo real desse contrato sendo violado e corrigido**: arquivos
+`sources/*.sh` rodam dentro da subshell `( source "${f}" ) &` por fonte de
+`subdomains_recon()` (ver
+[SEQUENCE-DIAGRAM §10.3](SEQUENCE-DIAGRAM-pt-br.md#103-contrato-de-arquivo-intermediário-sourcessh--tmp_dir))
+— qualquer função definida ali, pensada para ser chamada depois, do shell
+principal, já com essa subshell encerrada, desaparece no instante em que a
+subshell termina. `sources/github.sh` costumava definir
+`github_repos_scan_and_wordlist`/`github_secrets_scan`/`github_wordlist_build`
+junto do seu worker real (`github-src`), o que funcionava até
+`subdomains_recon()` paralelizar suas fontes nesse padrão de subshell —
+depois disso, toda chamada a `github_secrets_scan` (de `domains_recon.sh`,
+logo depois que `subdomains_recon()` retorna) passou a falhar com "command
+not found", confirmado num run real. O fix foi mover essas três funções pra
+`functions/github_recon.sh` — um arquivo de `functions/` é sourced uma vez,
+no início, no shell principal (tabela da §1, linhas ①/②), então funções
+definidas ali sobrevivem pro resto do run. Regra prática: se um arquivo de
+`sources/*.sh` precisa expor uma função chamável *depois* que
+`subdomains_recon()` retorna, essa função não pertence a `sources/`, não
+importa quão relacionada esteja aos dados daquela fonte.
+
 ## 2. Simplificação é o padrão, não um bônus
 
 A própria introdução do `docs/TODO.md` declara a filosofia vigente do

@@ -141,11 +141,11 @@ beautify_js_files(){
 # it stays as the pretty-but-still-obfuscated reference.
 #
 # js_deobfuscator.py reports which techniques it actually reversed in
-# --relatorio-json's "acoes_aplicadas" list. When that list is empty (file
+# --report-json's "actions_applied" list. When that list is empty (file
 # wasn't obfuscated, just minified/plain), we discard the tool's own stdout
 # and byte-copy the input straight into <name>.js instead of trusting its
 # rewritten output: the script reads/writes text as UTF-8 with
-# errors="replace" (see processar_arquivo()/Path.read_text), so
+# errors="replace" (see process_file()/Path.read_text), so
 # re-serializing a file it didn't actually need to touch risks silently
 # mangling any non-UTF-8 byte in it. A plain copy has no such risk.
 #
@@ -211,10 +211,10 @@ deobfuscate_js_files(){
         tmp_out="${final_js}.deof.tmp"
         tmp_report="${final_js}.deof.report.tmp"
 
-        echo "timeout ${js_deobfuscate_timeout} python3 \"${script}\" \"${input_file}\" -o \"${tmp_out}\" --relatorio-json \"${tmp_report}\"" >> "${log_execution_file}"
-        if timeout "${js_deobfuscate_timeout}" python3 "${script}" "${input_file}" -o "${tmp_out}" --relatorio-json "${tmp_report}" >> "${log_execution_file}" 2>&1 \
+        echo "timeout ${js_deobfuscate_timeout} python3 \"${script}\" \"${input_file}\" -o \"${tmp_out}\" --report-json \"${tmp_report}\"" >> "${log_execution_file}"
+        if timeout "${js_deobfuscate_timeout}" python3 "${script}" "${input_file}" -o "${tmp_out}" --report-json "${tmp_report}" >> "${log_execution_file}" 2>&1 \
             && [[ -s "${tmp_out}" ]] && [[ -s "${tmp_report}" ]]; then
-            actions="$(jq '.acoes_aplicadas | length' "${tmp_report}" 2>/dev/null)"
+            actions="$(jq '.actions_applied | length' "${tmp_report}" 2>/dev/null)"
             if [[ "${actions}" =~ ^[0-9]+$ ]] && [[ "${actions}" -gt 0 ]]; then
                 mv -f "${tmp_out}" "${final_js}"
                 total=$((total+1))
@@ -338,9 +338,9 @@ scan_js_api(){
         echo
     } >> "${out_file}"
 
-    echo "timeout ${total_timeout} python3 \"${script}\" ${js_files[*]} --relatorio-json \"${tmp_json}\" --openapi \"${openapi_file}\" --postman \"${postman_file}\" --title \"${domain} API\" --server-url \"${server_url}\"" >> "${log_execution_file}"
+    echo "timeout ${total_timeout} python3 \"${script}\" ${js_files[*]} --report-json \"${tmp_json}\" --openapi \"${openapi_file}\" --postman \"${postman_file}\" --title \"${domain} API\" --server-url \"${server_url}\"" >> "${log_execution_file}"
     block="$(timeout "${total_timeout}" python3 "${script}" "${js_files[@]}" \
-        --relatorio-json "${tmp_json}" --openapi "${openapi_file}" --postman "${postman_file}" \
+        --report-json "${tmp_json}" --openapi "${openapi_file}" --postman "${postman_file}" \
         --title "${domain} API" --server-url "${server_url}" 2>>"${log_execution_file}")"
     [[ -n "${block}" ]] && printf '%s\n' "${block}" >> "${out_file}"
 
@@ -394,12 +394,17 @@ scan_js_secrets(){
     local curated_out="${2:-${report_dir}/webapp_js_secrets.txt}"
     local imported_out="${report_dir}/webapp_js_secrets_imported.txt"
     local pii_out="${report_dir}/webapp_pii.txt"
-    local f out_file label regex hits line
+    local f out_file label regex hits line ext
     local total=0 total_curated=0 total_imported=0 total_pii=0
     local channel="${notify_high_channel:-${notify_recon_channel}}"
     local any_pattern_file=0
+    local -a secrets_scan_include_args=()
 
     [[ ! -d "${scan_dir}" ]] && return 0
+
+    for ext in "${collector_secrets_scan_extensions[@]}"; do
+        secrets_scan_include_args+=(--include="${ext}")
+    done
 
     for f in "${curated_out}" "${imported_out}" "${pii_out}"; do
         : > "${f}"
@@ -426,8 +431,12 @@ scan_js_secrets(){
             [[ -z "${label}" || "${label}" =~ ^[[:space:]]*# || -z "${regex}" ]] && continue
             # --exclude *.beautify.js: that copy is deobfuscate_js_files' input,
             # not its output — scanning it too would double-count every hit
-            # that survived (or never needed) deobfuscation.
-            hits="$(grep -rEHnIoi --include='*.js' --exclude='*.beautify.js' "${regex}" "${scan_dir}" 2>/dev/null)"
+            # that survived (or never needed) deobfuscation. File types come
+            # from collector_secrets_scan_extensions (conf.d/functions.conf),
+            # not a hardcoded *.js — this function is also reused as-is
+            # against a full git clone (github_repos_scan_and_wordlist()),
+            # where a secret commonly sits outside a .js file.
+            hits="$(grep -rEHnIoi "${secrets_scan_include_args[@]}" --exclude='*.beautify.js' "${regex}" "${scan_dir}" 2>/dev/null)"
             [[ -z "${hits}" ]] && continue
             while IFS= read -r line; do
                 printf '%s:%s\n' "${label}" "${line}" >> "${out_file}"
@@ -509,14 +518,19 @@ scan_js_params(){
     local scan_dir="${1:-${webapp_js_dir}}"
     local out_file="${2:-${report_dir}/webapp_js_params.txt}"
     local patterns_file="${collector_params_patterns}"
-    local label regex hits line total
+    local label regex hits line total ext
     local channel="${notify_recon_channel}"
+    local -a secrets_scan_include_args=()
 
     [[ ! -d "${scan_dir}" ]] && return 0
     if [[ ! -s "${patterns_file}" ]]; then
         echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} JS sinks: pattern file missing → ${patterns_file}"
         return 1
     fi
+
+    for ext in "${collector_secrets_scan_extensions[@]}"; do
+        secrets_scan_include_args+=(--include="${ext}")
+    done
 
     : > "${out_file}"
     {
@@ -532,8 +546,9 @@ scan_js_params(){
     total=0
     while IFS='|' read -r label regex; do
         [[ -z "${label}" || "${label}" =~ ^[[:space:]]*# || -z "${regex}" ]] && continue
-        # --exclude *.beautify.js: see scan_js_secrets for why.
-        hits="$(grep -rEHnIoi --include='*.js' --exclude='*.beautify.js' "${regex}" "${scan_dir}" 2>/dev/null)"
+        # --exclude *.beautify.js: see scan_js_secrets for why. File types:
+        # see scan_js_secrets for why this isn't hardcoded to *.js either.
+        hits="$(grep -rEHnIoi "${secrets_scan_include_args[@]}" --exclude='*.beautify.js' "${regex}" "${scan_dir}" 2>/dev/null)"
         [[ -z "${hits}" ]] && continue
         while IFS= read -r line; do
             printf '%s:%s\n' "${label}" "${line}" >> "${out_file}"
@@ -574,13 +589,14 @@ _jwt_b64url_decode(){
 #   1. Decode header+payload (pure bash+base64, no JWT library) to read alg.
 #   2. alg=RS256/ES256: look for the same host's own JWKS (the public key
 #      an attacker would reuse as an HS256 secret in an algorithm-confusion
-#      attack) at a small set of common well-known paths. Finding a JWKS at
-#      all is itself the finding here — actually forging a working HS256
-#      signature from it needs a JSON Web Key -> PEM conversion this
-#      function doesn't implement (real crypto-library territory, not a
-#      proportionate addition to a bash scanner); this is documented below,
-#      not silently skipped, so the gap is explicit rather than a quiet
-#      false negative.
+#      attack) at a small set of common well-known paths. If found, hands
+#      the JWKS URL + header/payload to jwt_forge_confusion.py (real
+#      crypto-library territory, not proportionate in bash), which does the
+#      JWK->PEM conversion and forges a working HS256-signed token with it
+#      — the forged token lands in webapp_jwt_forged_tokens.txt, ready for
+#      manual confirmation against whatever endpoint actually consumes this
+#      JWT (jwt_analyze() only knows the JWT and the JWKS host, not the
+#      consuming endpoint, so it stops at producing the artifact).
 #   3. alg=HS256: crack against collector_jwt_wordlist (short, curated —
 #      hundreds of known-weak defaults, not millions of candidates),
 #      computing HMAC-SHA256 per candidate via openssl and stopping at the
@@ -590,12 +606,12 @@ _jwt_b64url_decode(){
 #   $1 - the JWT itself (header.payload.signature)
 #   $2 - output file (default: ${report_dir}/webapp_jwt_findings.txt)
 # Output: appends one TAB-separated line per analyzed token:
-#   <token truncated>\t<alg>\t<vulnerável-a>\t<secret-se-crackeado>
+#   <token truncated>\t<alg>\t<vulnerable-to>\t<secret-if-cracked>
 jwt_analyze(){
     local token="$1"
     local out_file="${2:-${report_dir}/webapp_jwt_findings.txt}"
     local header_b64 payload_b64 signature_b64 header_json alg
-    local truncated vulneravel="none" secret_found=""
+    local truncated vulnerable_to="none" secret_found=""
 
     [[ -z "${token}" ]] && return 0
     IFS='.' read -r header_b64 payload_b64 signature_b64 <<< "${token}"
@@ -628,13 +644,21 @@ jwt_analyze(){
             done
             if [[ -n "${found_jwks}" ]]; then
                 # Found the public key material an algorithm-confusion attack
-                # would reuse as an HS256 secret — flagging this as the
-                # vulnerability signal. Actually forging+verifying the HS256
-                # re-signature needs JWK->PEM conversion (modulus/exponent to
-                # a usable RSA/EC public key), which is real crypto-library
-                # work, not a proportionate bash addition here — recorded as
-                # a documented gap, not a silent skip.
-                vulneravel="algorithm-confusion-candidate (JWKS exposed at ${found_jwks}, re-sign/verify not automated)"
+                # would reuse as an HS256 secret. jwt_forge_confusion.py does
+                # the actual JWK->PEM conversion + HS256 forge (real
+                # crypto-library work, not proportionate in bash) — this only
+                # sends it the pieces it needs and reads back the forged
+                # token, nothing is sent to the target itself.
+                local forged_token
+                forged_token="$(python3 "${collector_jwt_forge_script}" \
+                    --jwks-url "${found_jwks}" --header-b64 "${header_b64}" --payload-b64 "${payload_b64}" \
+                    2>>"${log_execution_file}")"
+                if [[ -n "${forged_token}" ]]; then
+                    vulnerable_to="algorithm-confusion-confirmed (forged HS256 token, see webapp_jwt_forged_tokens.txt)"
+                    printf '%s\t%s\n' "${truncated}" "${forged_token}" >> "${report_dir}/webapp_jwt_forged_tokens.txt"
+                else
+                    vulnerable_to="algorithm-confusion-candidate (JWKS exposed at ${found_jwks}, forge failed — see log)"
+                fi
             fi
             ;;
         HS256)
@@ -650,7 +674,7 @@ jwt_analyze(){
                         | openssl dgst -sha256 -hmac "${candidate}" -binary 2>/dev/null \
                         | base64 | tr '+/' '-_' | tr -d '=')"
                     if [[ "${candidate_sig}" == "${signature_b64}" ]]; then
-                        vulneravel="weak-hs256-secret"
+                        vulnerable_to="weak-hs256-secret"
                         secret_found="${candidate}"
                         break
                     fi
@@ -662,7 +686,7 @@ jwt_analyze(){
             ;;
     esac
 
-    printf '%s\t%s\t%s\t%s\n' "${truncated}" "${alg}" "${vulneravel}" "${secret_found}" >> "${out_file}"
+    printf '%s\t%s\t%s\t%s\n' "${truncated}" "${alg}" "${vulnerable_to}" "${secret_found}" >> "${out_file}"
 }
 
 # keyhack_validate — item 0.5.6. Given a secret already found by
