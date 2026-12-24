@@ -41,7 +41,9 @@ collector/
 │   ├── sequence-diagram-en-us.html     browser version of the guide above (inline SVG)
 │   ├── sequence-diagram-pt-br.html     Portuguese mirror
 │   ├── securitytrails-rapid7-en-us.md  SecurityTrails, Rapid7 FDNS and collector: what each one is and which to use for pentesting
-│   └── securitytrails-rapid7-pt-br.md  Portuguese mirror of the document above
+│   ├── securitytrails-rapid7-pt-br.md  Portuguese mirror of the document above
+│   ├── dns-monitoring-modules-en-us.md plan for the per-domain DNS monitoring modules (-dh and -fs) meant for cron
+│   └── dns-monitoring-modules-pt-br.md Portuguese mirror of the plan above
 │
 ├── collector                           main Bash script (container entrypoint)
 ├── collector-docker                    host wrapper: injects -v always, -p only with --report-up,

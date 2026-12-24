@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plano dos módulos de monitoramento DNS (-dh e -fs)</title>
+<meta name="description" content="Plano de implementação de dois módulos do collector para monitoramento de um domínio via cron: histórico DNS (-dh) e snapshot de FQDNs (-fs).">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="page">
+
+<h1>Plano de implementação — dois módulos de monitoramento DNS por domínio (-dh e -fs)</h1>
+
+<p class="lang-switch"><a href="dns-monitoring-modules-en-us.html">Read this in English</a></p>
+
+<nav class="crosslinks" aria-label="Links cruzados entre documentos">
+<a href="index.html">Índice</a>
+<a href="collector_how_works_pt-br.html">Manual de uso</a>
+<a href="sequence-diagram-pt-br.html">Diagramas de sequência</a>
+<a href="CONTRIBUTING-pt-br.html">Guia de colaboração</a>
+<a href="TODO.html">Backlog</a>
+</nav>
+
+<p>Plano para dois módulos novos do <code>collector</code>, pensados para rodar via cron contra <strong>um domínio por invocação</strong>, cobrindo em escala de um alvo o que a SecurityTrails e o Rapid7 FDNS entregam em escala global — ver <a href="securitytrails-rapid7-pt-br.md"><code>docs/securitytrails-rapid7-pt-br.md</code></a> para a comparação e os números de origem.</p>
+
+<ul>
+<li><strong><code>-dh | --dns-history</code></strong> — o "SecurityTrails por domínio": histórico de hosts e registros DNS do alvo ao longo das execuções (first/last seen, mudança de valor, host que sumiu).</li>
+<li><strong><code>-fs | --fdns-snapshot</code></strong> — o "Rapid7 FDNS por domínio": retrato datado de todos os FQDNs conhecidos daquele domínio (nome → RR), com detecção de wildcard e diff contra o retrato anterior.</li>
+</ul>
+
+
+<p>Escopo desta entrega: <strong>o plano</strong>. Implementação em PRs seguintes, fase por fase (§5). Consumo dos resultados dentro do collector (dashboard, MCP, llm-prompt, virar fonte do recon) fica para a Fase 4, outro PR — decisão explícita do solicitante.</p>
+
+<h2>1. Contexto e escopo</h2>
+
+<p>O que já existe no repo e vai ser reaproveitado, sem reinventar:</p>
+
+<ul>
+<li><code>outputs/&lt;domínio&gt;/recon_YYYYMMDD/report/</code> já grava, por run, <code>domains_found.txt</code>, <code>domains_alive.txt</code>, <code>domains_without_resolution.txt</code>, <code>domains_aliases.txt</code> (CNAME) e <code>domains_external_ipv4.txt</code> (<code>host&lt;TAB&gt;ip</code>) — é o retrato bruto do que os dois módulos vão passar a normalizar em série temporal.</li>
+<li><code>functions/db_usage.sh</code> + <code>support/runtime/schema/collector-results.sql</code> já são o banco de resultados (SQLite, <code>targets</code>/<code>recon_runs</code>/<code>findings</code>/<code>assets</code>/<code>search_index</code>), e a tabela <code>assets</code> já usa o padrão first/last seen (<code>first_seen_run_id</code>/<code>last_seen_run_id</code>) sem coluna de status.</li>
+<li><code>functions/diff.sh</code> (<code>diff_file</code>/<code>diff_locate_baseline</code>) já faz diff por artefato contra a execução anterior e dispara <code>notify</code>.</li>
+<li><code>functions/utils.sh::dig_safe</code>, <code>massdns_resolvers_file</code>, <code>dns_wordlists</code> (conf.d/functions.conf) e o padrão de resolução de <code>organizing_subdomains()</code> (functions/files.sh) já existem.</li>
+<li><code>collector_acquire_lock()</code> já garante flock por domínio — cron sobreposto a run manual sai com erro claro, não trava nem duplica.</li>
+<li>O shell do host precisa continuar bash 3.2-safe (sem <code>declare -A</code>/<code>mapfile</code> em <code>collector-docker</code>/<code>functions/menu.sh</code>).</li>
+</ul>
+
+
+<p>O que os módulos <strong>não</strong> são: índice global, API de consulta, nem substituição do pipeline de recon. São dois coletores incrementais, um domínio por vez, com estado no banco de resultados.</p>
+
+<h2>2. Decisões de desenho</h2>
+
+<h3>2.1 Onde o código mora</h3>
+
+<p>Os dois módulos ficam em <code>functions/</code> (<code>functions/dns_history.sh</code>, <code>functions/fdns_snapshot.sh</code>), <strong>não</strong> em <code>sources/</code>. Regra do contrato (SEQUENCE-DIAGRAM §10.3): <code>sources/*.sh</code> roda em subshell disparada por <code>subdomains_recon()</code> e uma função definida ali não sobrevive; módulo chamável de fora do pipeline de fontes pertence a <code>functions/</code>. Ambos entram na lista de sourcing do <code>collector</code> (o mesmo <code>for file in ...</code> das funções do núcleo).</p>
+
+<h3>2.2 Flags e validação</h3>
+
+<ul>
+<li>Flags novas, registradas em <code>functions/menu.sh</code> (arrays <code>collector_options</code>, padrão da casa) e descritas em <code>functions/usage.sh</code>:<ul>
+<li><code>-dh | --dns-history</code></li>
+<li><code>-fs | --fdns-snapshot</code></li>
+</ul>
+</li>
+<li>Nenhuma das duas consome valor (<code>collector_option_takes_value</code> não muda).</li>
+<li><strong>Só com <code>-d | --domain</code></strong>: com <code>-u | --url</code> são rejeitadas em <code>check_parameter_conflicts()</code> (mesmo texto de erro do <code>-s | --subdomain-brute</code>). <code>-dl | --domain-list</code> fica de fora nesta entrega (o pedido é 1 domínio); pode entrar depois sem mudar o módulo — é só um loop no host, como o <code>-dl</code> já faz.</li>
+<li>Podem ser usadas juntas (<code>-dh -fs</code>): nessa ordem, o snapshot enriquece o universo e o histórico registra o resultado.</li>
+<li><strong>Independentes de <code>-r | --recon</code></strong>: rodam sozinhas (cron). Combinar com <code>-r</code> numa mesma invocação fica para a Fase 2 (§5), quando a ordem dentro do pipeline de recon estiver definida.</li>
+<li>Novo estado em <code>functions/utils.sh::reset_vars</code>: <code>dnshistory_check</code>, <code>fdnssnapshot_check</code> (e <code>dnshistory_dir</code>/<code>fdnssnapshot_dir</code> se persistidos como globais, como <code>recon_dir</code>).</li>
+</ul>
+
+
+<h3>2.3 Diretório por execução</h3>
+
+<p><code>outputs/&lt;domínio&gt;/history_YYYYMMDD/</code> e <code>outputs/&lt;domínio&gt;/fdns_YYYYMMDD/</code>, cada um com <code>log/</code>, <code>tmp/</code>, <code>report/</code> — mesma forma do <code>recon_YYYYMMDD</code>. Motivo de <strong>não</strong> reusar <code>recon_YYYYMMDD</code>: a execução de cron no mesmo dia colidiria com um recon manual (mesmo <code>run_id</code>), e o módulo misturaria artefatos no diretório de outra modalidade; <code>run_id</code> precisa ser único por <code>(domain, run_id)</code> no banco.</p>
+
+<p>Impacto no código: <code>functions/check_structure.sh</code> hoje aborta quando não existe <code>report_dir</code> e <code>recon_check != yes</code> (§ "Basic Execution Check" em <code>functions/check_execution.sh</code>). Na Fase 0, o ramo dos módulos cria o próprio diretório e pula a exigência de estrutura do recon.</p>
+
+<p>Efeito colateral a tratar: <code>diff_locate_baseline()</code> exclui o run atual por <code>grep -v "/${date_recon}/"</code> — com diretório <code>history_20261224/</code> esse padrão não casa e o baseline pode ser o arquivo de hoje. Na Fase 1, o artefato do módulo leva a data no nome (<code>dns_history_YYYYMMDD.txt</code>) <strong>ou</strong> a exclusão passa a aceitar o prefixo do módulo. Preferência: nome com data no artefato (não mexe em <code>diff.sh</code>).</p>
+
+<h3>2.4 Persistência e modelo de dados</h3>
+
+<p>Mesmo banco (<code>collector-results</code>), tabelas novas; <code>CREATE TABLE IF NOT EXISTS</code> no arquivo de schema é aplicado no próximo <code>db_usage()</code> (o arquivo é reaplicado a cada execução — tabelas novas entram sozinhas; colunas novas em tabela existente precisam do bloco <code>ALTER TABLE</code> que o <code>db_usage()</code> já tem).</p>
+
+<p>Tabela de registro própria (<code>monitor_runs</code>), <strong>separada de <code>recon_runs</code></strong>: um run de módulo não pode virar <code>latest_run</code> do dashboard nem sujar os contadores do recon (<code>latest_run</code> é uma view sobre <code>recon_runs</code>). FK para <code>targets(domain)</code> com <code>ON DELETE CASCADE</code>, e entrada explícita em <code>db_delete_domains()</code> (que hoje apaga tabela por tabela, não só confia no cascade). Os módulos fazem upsert do <code>targets</code> (insert or ignore) para satisfazer a FK.</p>
+
+<pre><code>CREATE TABLE IF NOT EXISTS monitor_runs (
+    domain      TEXT NOT NULL COLLATE NOCASE,
+    run_id      TEXT NOT NULL,          -- 'history_YYYYMMDD' | 'fdns_YYYYMMDD'
+    module      TEXT NOT NULL,          -- 'dns-history' | 'fdns-snapshot'
+    run_date    TEXT,
+    started_at  TEXT,
+    finished_at TEXT,
+    status      TEXT,                   -- 'finished' | 'failed'
+    counters    TEXT,                   -- JSON: hosts, resolved, records, wildcard...
+    PRIMARY KEY (domain, run_id),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);</code></pre>
+
+<h3>2.5 Idempotência e concorrência</h3>
+
+<ul>
+<li><code>run_id</code> por dia (<code>history_YYYYMMDD</code> / <code>fdns_YYYYMMDD</code>): rodar duas vezes no mesmo dia <strong>atualiza no lugar</strong>, não cria linha nova. <code>first_seen_run_id</code> nunca regride; <code>last_seen_run_id</code> avança.</li>
+<li>"ativo" vs "desaparecido" é derivado na leitura (comparar <code>last_seen_run_id</code> com o último run do módulo para o domínio) — mesma filosofia da <code>assets</code>, sem coluna de status.</li>
+<li>Snapshot é imutável por execução: <code>DELETE</code> das linhas daquele <code>snapshot_run_id</code> + <code>INSERT</code> numa transação; se o módulo falhar no meio, o snapshot do dia fica ausente (não pela metade) e <code>monitor_runs.status = 'failed'</code>.</li>
+<li>Concorrência: <code>collector_acquire_lock</code> existente (por domínio) já cobre cron × manual.</li>
+</ul>
+
+
+<h2>3. Módulo 1 — <code>-dh | --dns-history</code></h2>
+
+<h3>3.1 Objetivo</h3>
+
+<p>Responder, para um domínio: <em>quais hosts já existiram; quando apareceram e quando sumiram; qual era o A/AAAA/CNAME de cada um na data X</em>. É o histórico de observação — começa vazio no primeiro run e cresce por execução.</p>
+
+<h3>3.2 Universo de nomes</h3>
+
+<p>Em ordem, união (dedupe, tudo escopado ao domínio):</p>
+
+<ol>
+<li>Listas do recon mais recente, se existirem: <code>domains_found.txt</code>, <code>domains_alive.txt</code>, <code>domains_without_resolution.txt</code>, <code>domains_thirdpart.txt</code> do último <code>outputs/&lt;domínio&gt;/recon_*</code>.</li>
+<li>Todos os FQDNs já gravados no próprio módulo (<code>dns_history_hosts</code>).</li>
+<li>Fallback quando não há nada (primeiro run sem recon): <code>domínio</code> e <code>www.domínio</code>.</li>
+<li><em>(Opcional, Fase 1.1)</em> semeadura por <code>crt.sh</code> (fonte sem chave, já usada pelo repo) — nomes históricos com <code>notBefore</code> do certificado como <code>first_seen_at</code> aproximado, marcando <code>source='ct'</code>. Não vem ligado por padrão: o módulo registra o que foi <strong>observado</strong>; o "passado anterior ao primeiro run" é uma decisão à parte.</li>
+</ol>
+
+
+<h3>3.3 Passos da execução</h3>
+
+<ol>
+<li>Garantir <code>targets</code> (upsert), abrir o banco, registrar <code>monitor_runs</code> (start).</li>
+<li>Criar <code>outputs/&lt;domínio&gt;/history_YYYYMMDD/{log,tmp,report}</code> e apontar <code>tmp_dir</code>/<code>report_dir</code> para ele.</li>
+<li>Montar a lista de candidatos (§3.2) em <code>${tmp_dir}/hosts.tmp</code>.</li>
+<li>Resolver, com <code>dig_safe</code> (timeout 2 s, 1 tentativa): por host <code>A</code>, <code>AAAA</code>, <code>CNAME</code>; na zona (apex) <code>NS</code>, <code>MX</code>, <code>TXT</code>, <code>CAA</code>, <code>SOA</code>. Reaproveitar o padrão de paralelismo do <code>organizing_subdomains</code> (lotes de 16 em background) e o <code>massdns_resolvers_file</code> para o A em massa, se configurado.</li>
+<li>Normalizar nome (minúsculo, sem ponto final) e filtrar pelo domínio (<code>^&lt;domínio&gt;$</code> ou <code>\.&lt;domínio&gt;$</code>).</li>
+<li>Upsert nos dois níveis (<code>dns_history_hosts</code>, <code>dns_history_records</code>) dentro de transação: insert com first/last = run atual; conflito só avança <code>last_seen_run_id</code>/<code>last_seen_at</code> (e <code>value</code> novo = linha nova em <code>dns_history_records</code>, o valor antigo simplesmente deixa de ser tocado — o "sumiu" é derivado).</li>
+<li>Escrever <code>report/dns_history_YYYYMMDD.txt</code> (TSV <code>fqdn&lt;TAB&gt;rrtype&lt;TAB&gt;value</code>), <code>report/dns_history_changes.txt</code> (novos / mudados / não-respondem hoje vs. último run do módulo) e <code>monitor_runs</code> (finish + counters).</li>
+<li><code>message "${domain}" finished</code> (e <code>failed</code> nos erros), como todo branch de <code>domains_recon()</code>.</li>
+</ol>
+
+
+<h3>3.4 Esquema</h3>
+
+<pre><code>CREATE TABLE IF NOT EXISTS dns_history_hosts (
+    domain            TEXT NOT NULL COLLATE NOCASE,
+    fqdn              TEXT NOT NULL COLLATE NOCASE,
+    first_seen_run_id TEXT NOT NULL,
+    last_seen_run_id  TEXT NOT NULL,
+    first_seen_at     TEXT NOT NULL,
+    last_seen_at      TEXT NOT NULL,
+    source            TEXT,             -- 'observed' | 'recon' | 'ct'
+    PRIMARY KEY (domain, fqdn)
+);
+
+CREATE TABLE IF NOT EXISTS dns_history_records (
+    domain            TEXT NOT NULL COLLATE NOCASE,
+    fqdn              TEXT NOT NULL COLLATE NOCASE,
+    rrtype            TEXT NOT NULL,    -- A|AAAA|CNAME|NS|MX|TXT|CAA|SOA
+    value             TEXT NOT NULL,
+    first_seen_run_id TEXT NOT NULL,
+    last_seen_run_id  TEXT NOT NULL,
+    first_seen_at     TEXT NOT NULL,
+    last_seen_at      TEXT NOT NULL,
+    PRIMARY KEY (domain, fqdn, rrtype, value)
+);
+CREATE INDEX IF NOT EXISTS idx_dns_history_records_domain ON dns_history_records(domain, fqdn);</code></pre>
+
+<h3>3.5 Dependências novas</h3>
+
+<p>Nenhuma binária nova (dig/host/massdns/sqlite3 já são exigidos), nenhuma chave de API, nenhum config novo em <code>conf.d/</code>. Custo de rede: uma resolução por candidato — dezenas a milhares de queries, na mesma ordem do que o <code>-s</code> já gera.</p>
+
+<h2>4. Módulo 2 — <code>-fs | --fdns-snapshot</code></h2>
+
+<h3>4.1 Objetivo</h3>
+
+<p>Responder: <em>quais são todos os FQDNs deste domínio hoje</em> — retrato datado, com todos os RR de cada nome, e o diff contra o retrato anterior. É a versão de um alvo do que o FDNS do Rapid7 é para o mundo.</p>
+
+<h3>4.2 Universo de nomes</h3>
+
+<p>União de: hosts do módulo 1 (inclui os do recon) ∪ FQDNs de snapshots anteriores ∪ nomes de <code>crt.sh</code> (histórico, sem chave) ∪ brute-force sobre <code>dns_wordlists</code> (mesma array do <code>-s | --subdomain-brute</code>, em conf.d/functions.conf; se vazia, o módulo avisa e segue só com o resto) ∪ <code>nsec-walk</code>/zone transfer quando o alvo permitir (os módulos <code>sources/nsec-walk.sh</code> e <code>sources/zonetransfer.sh</code> já existem — reaproveitar a lógica, não o wrapper de subshell).</p>
+
+<h3>4.3 Wildcard</h3>
+
+<p>Antes de enumerar: resolver 3 labels aleatórios (<code>&lt;rand&gt;.&lt;domínio&gt;</code>) com <code>dig_safe</code>. Se algum responder:</p>
+
+<ul>
+<li>montar o conjunto de IPs/CNAME do wildcard;</li>
+<li>toda linha resolvida cujo alvo estiver nesse conjunto é gravada com <code>wildcard=1</code>;</li>
+<li>o artefato principal (<code>fdns_snapshot.tsv</code>) exclui as linhas wildcard; o material bruto fica no TSV completo (<code>fdns_snapshot_all.tsv</code>).</li>
+</ul>
+
+
+<p>Sem isso o snapshot é uma cópia do problema de qualidade do FDNS (parking/wildcard dominando o dataset).</p>
+
+<h3>4.4 Passos</h3>
+
+<ol>
+<li>Autodetecção de wildcard (§4.3).</li>
+<li>Montar o universo (§4.2) em <code>${tmp_dir}/universe.tmp</code>, dedupe + <code>sort -u</code>, tudo escopado ao domínio.</li>
+<li>Resolver: massdns para <code>A</code> em massa (se <code>massdns_resolvers_file</code> configurado) + <code>dig_safe</code> por host para <code>A</code>/<code>AAAA</code>/<code>CNAME</code>; na zona, <code>NS</code>/<code>MX</code>/<code>TXT</code>/<code>CAA</code>/<code>SOA</code>.</li>
+<li>Marcar wildcard (§4.3) e escrever <code>report/fdns_snapshot.tsv</code>, <code>report/fdns_snapshot_all.tsv</code>, <code>report/fdns_snapshot_diff.txt</code> (novos/desaparecidos vs. snapshot anterior — <code>diff_file</code> ou comparação direta no banco).</li>
+<li>Transação: <code>DELETE FROM fdns_snapshots WHERE snapshot_run_id = ...</code> + <code>INSERT</code> de tudo; <code>monitor_runs</code> finish + counters (<code>universe</code>, <code>resolved</code>, <code>wildcard_rows</code>).</li>
+<li><code>message "${domain}" finished</code>.</li>
+</ol>
+
+
+<h3>4.5 Esquema</h3>
+
+<pre><code>CREATE TABLE IF NOT EXISTS fdns_snapshots (
+    domain          TEXT NOT NULL COLLATE NOCASE,
+    snapshot_run_id TEXT NOT NULL,      -- 'fdns_YYYYMMDD'
+    fqdn            TEXT NOT NULL COLLATE NOCASE,
+    rrtype          TEXT NOT NULL,
+    value           TEXT NOT NULL,
+    wildcard        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (snapshot_run_id, fqdn, rrtype, value),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_fdns_snapshots_domain ON fdns_snapshots(domain, fqdn);</code></pre>
+
+<p>Retenção: manter tudo por padrão (o custo é MB, ver §7). Domínio grande (≥ 100 mil FQDNs) é o caso em que a retenção precisa de política — pergunta aberta (§8).</p>
+
+<h2>5. Fases, arquivos tocados e critério de aceite</h2>
+
+<h3>Fase 0 — fundação (sem lógica de módulo)</h3>
+
+<p>Arquivos: <code>functions/menu.sh</code> (2 flags), <code>functions/usage.sh</code>, <code>functions/utils.sh</code> (<code>reset_vars</code>), <code>functions/check_execution.sh</code> (regras de conflito/exigência), <code>functions/check_structure.sh</code> (ramo dos módulos criando <code>history_YYYYMMDD</code>/<code>fdns_YYYYMMDD</code>), <code>support/runtime/schema/collector-results.sql</code> (<code>monitor_runs</code> + 3 tabelas), <code>functions/db_usage.sh</code> (<code>db_delete_domains</code> apagando as 4 tabelas), <code>collector</code> (sourcing de <code>functions/dns_history.sh</code> e <code>functions/fdns_snapshot.sh</code>).</p>
+
+<p>Aceite: <code>collector -d x -dh</code> e <code>-d x -fs</code> aceitos e roteados; <code>-u x -dh</code> rejeitado com mensagem; <code>-dh -fs</code> aceito; banco existente ganha as tabelas no próximo <code>db_usage()</code> sem perder dados; <code>db_delete_domains</code> não deixa linha órfã; <code>bash -n</code> em todo <code>.sh</code> tocado.</p>
+
+<h3>Fase 1 — módulo 1 (<code>-dh</code>)</h3>
+
+<p>Arquivos: <code>functions/dns_history.sh</code> + branch standalone em <code>functions/domains_recon.sh</code> (mesmo formato dos "Only web app X" já existentes) + <code>functions/diff.sh</code> se a exclusão de baseline precisar de ajuste (preferência: data no nome do artefato, §2.3).</p>
+
+<p>Aceite: primeiro run sem recon prévio funciona (fallback apex/www); segundo run no mesmo dia não duplica linha nem regride <code>first_seen</code>; run no dia seguinte avança <code>last_seen</code>; host removido do DNS aparece em <code>dns_history_changes.txt</code> como "não responde hoje" e é derivável como inativo na consulta; <code>-dh</code> sem Docker é barrado pelo <code>check_container()</code> que já existe.</p>
+
+<h3>Fase 2 — módulo 2 (<code>-fs</code>) + combinação com <code>-r</code></h3>
+
+<p>Arquivos: <code>functions/fdns_snapshot.sh</code>, branch standalone + branch combinado <code>-r -dh/-fs</code> em <code>functions/domains_recon.sh</code>, <code>functions/check_execution.sh</code> (ordem/dependência).</p>
+
+<p>Aceite: snapshot com universo vindo de histórico + CT + wordlist; wildcard detectado em domínio de teste com wildcard real (linhas marcadas, <code>fdns_snapshot.tsv</code> sem elas); diff contra o snapshot anterior lista novos/desaparecidos; reexecução no mesmo dia substitui o snapshot em transação; <code>-r -fs</code> roda depois do recon e herda <code>domains_found.txt</code>.</p>
+
+<h3>Fase 3 — cron e documentação</h3>
+
+<p>Arquivos: <code>README.md</code> (linhas da tabela de flags + exemplo de crontab), <code>docs/collector_how_works_{pt-br,en-us}.md</code> (árvore, artefatos, §referência de comandos), <code>docs/SEQUENCE-DIAGRAM-{pt-br,en-us}.md</code> (fluxo dos módulos), <code>docs/index.html</code> se o doc novo entrar no índice; par PT/EN sempre espelhado, HTML regerado com <code>docs/tools/md_to_html.py</code>.</p>
+
+<p>Aceite: doc gerada IN SYNC com o md (replay do conversor byte a byte), flags presentes em <code>menu.sh</code>, <code>usage.sh</code>, README e manual.</p>
+
+<h3>Fase 4 — dentro do collector (fora deste PR)</h3>
+
+<p>Consumo dos resultados: rotas no <code>support/web-report/app.py</code> e tools no <code>support/mcp/collector-mcp.py</code> (histórico por host, "inativos", "novos desde data X", snapshot de uma data), <code>ARTIFACT_KINDS</code> em ambos (duplicado por design, sem import compartilhado), <code>llm_prompt.sh</code> e alimentar o recon com o histórico (ex.: hosts históricos como candidatos a fonte). Fica explicitamente para depois.</p>
+
+<h2>6. Execução via cron</h2>
+
+<pre><code># snapshot: mais pesado (wordlist/CT) — roda primeiro
+10 3 * * * cd /caminho/collector &amp;&amp; ./collector-docker -d alvo.com.br -fs &gt;&gt; /var/log/collector-fs.log 2&gt;&amp;1
+# histórico: leve — herda os nomes que o snapshot achou no mesmo dia
+0 6 * * *  cd /caminho/collector &amp;&amp; ./collector-docker -d alvo.com.br -dh &gt;&gt; /var/log/collector-dh.log 2&gt;&amp;1</code></pre>
+
+<ul>
+<li>Uma chamada <code>-dh -fs</code> cobre os dois na ordem certa, se preferir um job só.</li>
+<li><code>collector-docker -d</code> já roda o container com os volumes; sem <code>--report-up</code>/<code>--mcp-up</code> é attached + <code>--rm</code>, então o cron espera e sai com o exit code do <code>collector</code>. Log adicional: <code>outputs/&lt;domínio&gt;/{history,fdns}_YYYYMMDD/log/*.log</code>.</li>
+<li>Sem prompt, sem entrada interativa. Concorrência com run manual: <code>flock</code> por domínio, segundo processo sai com erro explícito (exit 1) — aparece no log do cron, não corrompe estado.</li>
+<li>Notificação de mudança: o <code>notify</code> (conf.d/functions.conf / <code>notify_options</code>) já é usado pelos diffs; o módulo pode chamar no caminho de <code>diff</code> na Fase 1/2 — opcional, não bloqueia a entrega.</li>
+</ul>
+
+
+<h2>7. Armazenamento e custo (1 domínio, ordem de grandeza)</h2>
+
+<table>
+<thead>
+<tr><th></th><th>1.000 hosts</th><th>10.000 hosts</th><th>100.000 hosts</th></tr>
+</thead>
+<tbody>
+<tr><td><code>-dh</code> estado (4 RR por host, ~120 B/linha)</td><td>0,48 MB</td><td>4,8 MB</td><td>48 MB</td></tr>
+<tr><td><code>-dh</code> SCD2 1 ano, 100 runs, 5% churn</td><td>2,9 MB</td><td>29 MB</td><td>290 MB</td></tr>
+<tr><td><code>-fs</code> 1 snapshot (2,5 RR/nome)</td><td>0,30 MB</td><td>3 MB</td><td>30 MB</td></tr>
+<tr><td><code>-fs</code> 365 snapshots/ano</td><td>110 MB</td><td>1,1 GB</td><td>11 GB</td></tr>
+</tbody>
+</table>
+
+<p>O número que decide é a tabela <code>fdns_snapshots</code> para domínio grande: 11 GB/ano a 100 mil FQDNs com retrato diário. Para os alvos típicos de pentest (dezenas a milhares de hosts), o ano inteiro cabe em centenas de MB. Contraste: um snapshot do FDNS global tem 241 GB.</p>
+
+<h2>8. Riscos, limites e perguntas abertas</h2>
+
+<ol>
+<li><strong>Nomes das flags</strong> — proposta <code>-dh|--dns-history</code> e <code>-fs|--fdns-snapshot</code>; confirmar antes de codar (as letras não colidem com as 27 opções registradas em <code>functions/menu.sh</code>).</li>
+<li><strong>Cobertura</strong> — os dois módulos só enxergam o que foi observado/enumerado. Histórico anterior ao primeiro run só existe com a semeadura por CT (§3.2.4), e ainda assim aproximado (<code>notBefore</code>, não <code>first_seen</code> real). Churn entre execuções é invisível: rodar 1×/mês dá resolução mensal.</li>
+<li><strong>Snapshot de domínio grande</strong> — 11 GB/ano a 100k nomes com retrato diário. Decidir na Fase 2: retenção (ex.: manter N diários + 1 por semana) ou frequência menor para domínios acima de um limiar.</li>
+<li><strong>Wordlist vazia</strong> — <code>dns_wordlists</code> é <code>()</code> por padrão em conf.d/functions.conf. Com ela vazia o <code>-fs</code> roda só com histórico + CT; decidir se deve avisar (proposto: imprimir aviso) ou falhar.</li>
+<li><strong>Carga DNS em cron</strong> — resolução de milhares de nomes/dia contra os autoritativos do alvo. O paralelismo é o mesmo do pipeline atual (lotes de 16 + massdns); sem rate-limit novo. Se o alvo tiver proteção, o cron diário vira ruído visível — decisão de engajamento, não de código.</li>
+<li><strong><code>-r -dh/-fs</code> combinado</strong> — ordem dentro do pipeline de recon (depois do <code>diff_artifacts</code>? antes do <code>record_history</code>?) fica para a Fase 2; o cron desta entrega não precisa disso.</li>
+<li><strong><code>-dl</code> com os módulos</strong> — fora do escopo (1 domínio por invocação). Depois, é loop no host, sem mudança nos módulos.</li>
+<li><strong><code>diff_locate_baseline</code></strong> — exclusão de baseline é por <code>/YYYYMMDD/</code>; diretório <code>history_YYYYMMDD/</code> não casa (§2.3). Resolvido na Fase 1 preferencialmente pelo nome do artefato com data.</li>
+</ol>
+
+
+<footer class="back-link"><a href="index.html">← Voltar ao índice</a></footer>
+
+</div>
+</body>
+</html>
