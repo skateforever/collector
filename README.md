@@ -318,6 +318,19 @@ Drop-in scheduling files are in `support/templates/`:
 
 Both use `collector-docker` — each run fires an ephemeral container. Results persist via the `/opt/collector/outputs` volume. Per-target `flock` prevents overlapping runs for the same domain when triggered by cron or timers.
 
+## Tests and CI
+
+Automated checks live in `tests/` — pure bash, bash 3.2 / Linux compatible, no Docker daemon and no network; every test writes only to a per-test `mktemp -d` (never `outputs/` or `support/database`):
+
+```bash
+bash tests/run_tests.sh                        # whole suite
+bash tests/run_tests.sh tests/test_cli.sh      # one file
+```
+
+Coverage: `collector-docker` help/validation with a stub `docker`, the option registry in `functions/menu.sh` + usage text, `check_parameter_conflicts` rules, config defaults, results schema/DB helpers (`db_delete_domains`, FK cascade), DNS monitoring helpers (`-dh`/`-fs` run dirs, recon seeding, run summary), diff/utils helpers, and a bash 3.2 portability gate for the host-sourced files.
+
+`.github/workflows/ci.yml` runs on every push/PR: `bash -n` over all scripts + `conf.d/*.conf`, shellcheck (production `--severity=error` excluding the pre-existing `SC2145,SC2068,SC2261`; tests `--severity=warning`), and the suite on Linux plus a `macos-latest` job under `/bin/bash` 3.2.
+
 ## APIs and tools used
 
 **Subdomain sources (partial list — the full inventory is the 67 modules under `sources/`):** alienvault, builtwith, certspotter, commoncrawl, crt.sh, dnsdumpster, hackertarget, rapiddns, securitytrails, shodan, virustotal, webarchive, whoisxmlapi

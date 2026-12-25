@@ -283,10 +283,12 @@ true about the state of the work before stopping.
 
 ## 10. This guide itself is not fixed
 
-These practices are sized for collector's current state: no CI, no automated
-test suite, a small contributor base, bash + Flask with the extension-point
-contract in SEQUENCE-DIAGRAM §9–§14 as the closest thing to a spec. If any of
-that changes — a test suite gets added, CI starts running structural checks,
+These practices are sized for collector's current state: a small contributor
+base, bash + Flask with the extension-point contract in SEQUENCE-DIAGRAM
+§9–§14 as the closest thing to a spec, and minimal automated checking —
+`tests/` (pure bash, bash 3.2/Linux: `bash tests/run_tests.sh`) plus CI
+(`.github/workflows/ci.yml`, running `bash -n`, shellcheck and the suite). If
+any of that changes — the suite grows, CI starts running structural checks,
 the contributor base grows — revisit this document rather than assuming it's
 still the right process. A review step earns its place by catching real
 problems; if a future automated check makes one of the manual checklist items
