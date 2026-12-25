@@ -32,6 +32,28 @@ jobs:
       - name: tests
         run: bash tests/run_tests.sh
 
+  # Arch Linux (rolling) inside a container: newer bash/GNU userland than
+  # ubuntu-latest. git is needed by actions/checkout, sqlite by the DB tests.
+  test-arch:
+    runs-on: ubuntu-latest
+    container: archlinux:base
+    steps:
+      - name: Install git and sqlite
+        run: |
+          # pacman 7 sandboxes downloads with seccomp; that fails under some
+          # container runtimes (and under emulation), so switch it off.
+          sed -i 's/^#DisableSandboxSyscalls/DisableSandboxSyscalls/' /etc/pacman.conf
+          pacman -Sy --noconfirm git sqlite
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: bash version
+        run: bash --version | head -1
+
+      - name: tests under Arch bash
+        run: bash tests/run_tests.sh
+
   # The host wrapper (collector-docker + host-sourced functions) must keep
   # working on macOS bash 3.2; the suite is written for 3.2 and runs as-is.
   test-bash32:
