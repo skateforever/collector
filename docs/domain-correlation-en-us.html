@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en-US">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Horizontal domain correlation (hdc)</title>
+<meta name="description" content="Horizontal domain correlation (hdc): what collector's hdc was, why it broke over time (redacted WHOIS, dead endpoints, paid APIs) and which techniques work today, across all TLDs.">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="page">
+
+<h1>Horizontal domain correlation (hdc): what it was, why it broke, and what works today</h1>
+
+<p class="lang-switch"><a href="domain-correlation-pt-br.html">Leia isso em Português</a></p>
+
+<nav class="crosslinks" aria-label="Cross-links between documents">
+<a href="index.html">Index</a>
+<a href="collector_how_works_en-us.html">Usage manual</a>
+<a href="sequence-diagram-en-us.html">Sequence diagrams</a>
+<a href="CONTRIBUTING-en-us.html">Collaboration guide</a>
+<a href="TODO.html">Backlog</a>
+</nav>
+
+<p>Reference document on <strong>horizontal domain correlation</strong> — discovering other domains of the same organization/target beyond the root domain — covering <strong>all TLDs</strong> (gTLDs such as <code>.com</code>/<code>.bank</code> and ccTLDs such as <code>.br</code>/<code>.com.br</code>). It records what collector's old <code>hdc()</code> did, the evidence for why it stopped working over time, and the matrix of techniques that still work (including what can be verified for free). The <code>hdc v2</code> reimplementation proposal is discussed separately; §6 only outlines it.</p>
+
+<h2>1. What collector's <code>hdc()</code> was</h2>
+
+<p>Collector used to ship a horizontal correlation function, removed in commit <code>ee60a54</code> (Feb 2024) and moved to the <code>pentest-scripts</code> repository (<code>recon/</code>). It lived in <code>functions/domain_recon.sh</code> and, for one domain, ran this sequence:</p>
+
+<ol>
+<li><strong>Live WHOIS (gTLD):</strong> extracted emails from <code>Registrant Email</code> / <code>^e-mail</code> and the owner id (<code>^ownerid:</code> / <code>^Registry.Domain.ID:</code>).</li>
+<li><strong><code>.br</code> (Registro.br):</strong> fetched an XSRF token at <code>registro.br/v2/ajax/payment/policy/com.br</code> and called <code>registro.br/v2/ajax/whois/?qr=&lt;ownerid&gt;</code> to read <code>Entity.DomainCount</code> (how many domains the CNPJ held).</li>
+<li><strong>ViewDNS:</strong> <code>viewdns.info/reversewhois/?q=&lt;email&gt;</code>, scraping the HTML (through <code>html2text</code>) for reverse whois by email.</li>
+<li><strong>APIs:</strong><ul>
+<li>BuiltWith <code>Relationships</code> and <code>redirect1</code> (domains linked by tags/redirects);</li>
+<li>SecurityTrails <code>POST /v1/domains/list</code> with <code>whois_email</code>, <code>ns</code>, <code>whois_organization</code> filters;</li>
+<li>WhoisXMLAPI <code>reverse-dns.whoisxmlapi.com</code> (by NS) and <code>reverse-whois.whoisxmlapi.com/api/v2</code> (<code>mode: purchase</code>, <code>basicSearchTerms.include:[company]</code>).</li>
+</ul>
+</li>
+<li><strong>Validation and output:</strong> <code>dig</code> A/AAAA on each candidate → <code>report/domains_correlation_found.txt</code>, <code>domains_correlation_ipv4.txt</code>, <code>domains_correlation_ipv6.txt</code>.</li>
+</ol>
+
+
+<p>The WhoisXMLAPI endpoints still sit in <code>conf.d/apis-recon.conf(.example)</code> today (<code>whoisxmlapi_hdc_ns_url</code>, <code>whoisxmlapi_hdc_whois_url</code>) — leftovers from that function.</p>
+
+<h2>2. Why it broke (evidence collected on 2026-12-25)</h2>
+
+<p>Every leg of the old <code>hdc</code> depended on public data that either disappeared or went paywalled:</p>
+
+<table>
+<thead>
+<tr><th>Old leg</th><th>What changed</th><th>State verified on 2026-12-25</th></tr>
+</thead>
+<tbody>
+<tr><td>gTLD WHOIS with <code>Registrant Email</code>/<code>Organization</code></td><td><strong>ICANN Temporary Specification</strong> (2018-05-25, GDPR) redacted registrant contact on <code>.com/.net/.org/...</code>; WHOIS became RDAP</td><td><code>whois c6bank.com</code> returns only registrar (GoDaddy), dates, status and abuse; Verisign's RDAP returns only the <code>registrar</code> entity (<code>146</code>). The old <code>grep</code>s for email/org come back empty</td></tr>
+<tr><td><code>registro.br/v2/ajax/whois/?qr=&lt;ownerid&gt;</code></td><td>Registro.br site revamped; endpoint removed</td><td><strong>HTTP 404</strong> for <code>qr=31872495000172</code> (C6's CNPJ). Domain count per ownerid is no longer reachable there</td></tr>
+<tr><td>ViewDNS reverse whois by email</td><td>Page turned into a freemium product: first <strong>250</strong> results without login, the rest needs an account; indexes historical WHOIS text</td><td><strong>Still responds</strong> by owner name: <code>?q=BANCO C6</code> → <code>c6bank.com.br</code>, <code>c6consig.com.br</code>, <code>c6imobiliario.com.br</code> (owner "BANCO C6 S/A"). By <strong>CNPJ</strong> → <code>0</code>; by gTLD email (gone from WHOIS) → nothing; generic terms return noise (e.g. <code>registro.br</code> → 1,210 hits)</td></tr>
+<tr><td>SecurityTrails <code>domains/list</code> (whois/ns filters)</td><td>Old API endpoint is no longer part of the current product (passive DNS/history oriented); the key in <code>conf.d/apis-recon.conf</code> is also expired</td><td><code>GET /v1/account/usage</code> answers <strong>401</strong> "Please check user credentials"; <code>POST /v1/domains/list</code> → <strong>401</strong></td></tr>
+<tr><td>WhoisXMLAPI reverse-dns / reverse-whois</td><td>APIs exist but bill purchased credits (<code>mode:"purchase"</code>)</td><td>Current key: <strong>401</strong> "Access restricted. Check the credits balance or enter the correct API key"</td></tr>
+<tr><td>BuiltWith <code>Relationships</code>/<code>redirect1</code></td><td>Paid-plan features; key in the conf is empty</td><td>Not usable without a plan</td></tr>
+<tr><td>Certificate <code>O</code> (Organization) and ASN-by-org</td><td>CDN-first targets (Cloudflare/Akamai) use <strong>DV</strong> certs (Let's Encrypt), with no <code>O</code>, and the CDN's ASN — there is no "organization" to pivot on</td><td><code>crt.sh?q=BANCO C6</code> → empty (<code>q=</code> only searches certificate names); Shodan <code>ssl.cert.subject.organization:"C6 Bank"</code> → <strong>0</strong>; <code>org:"C6 Bank"</code> → <strong>0</strong> (C6 sits behind Cloudflare/Akamai, NS <code>*.ns.cloudflare.com</code>, MX Google Workspace)</td></tr>
+</tbody>
+</table>
+
+<p>Summary: four of the old <code>hdc</code>'s legs relied on <strong>live WHOIS</strong> (redacted on gTLDs since 2018), on <strong>scraped endpoints</strong> (dead/limited) or on <strong>paid APIs</strong> (out of credits). What survived is the <code>.br</code> leg via <em>owner name</em> plus DNS validation — which only works where public identity data exists (ccTLDs) or where you pay for a historical database.</p>
+
+<h2>3. Techniques that work today (for any TLD)</h2>
+
+<p>The goal — recovering the target's whole portfolio (the case in point: C6's 400+ domains spread across <code>.com</code>, <code>.com.br</code>, <code>.bank</code>, <code>.io</code>, etc.) — does not come from a single query. It comes from <strong>independent signals summed and scored</strong>. No single signal (same registrar, same CDN IP) is a conclusion.</p>
+
+<h3>3.1 Registration identity (WHOIS/RDAP)</h3>
+
+<ul>
+<li><strong><code>.br</code>:</strong> <code>whois -h whois.registro.br &lt;domain&gt;</code> and <code>https://rdap.registro.br/domain/&lt;domain&gt;</code> still publish the <strong>owner</strong> (<code>BANCO C6 S/A</code>), the <strong>full CNPJ</strong> (<code>ownerid: 31.872.495/0001-72</code>; in RDAP it is the entity handle, digits only) and the responsible person. It is the strongest identity datum available for free — but only per domain (no lookup by name at Registro.br).</li>
+<li><strong>gTLD:</strong> what remains is registrar, dates (created/expires), status, NS, DNSSEC and abuse contact. Good to <em>score a candidate</em> (same creation window + same registrar), never as identity.</li>
+<li><strong>Other ccTLDs:</strong> <code>.de</code>, <code>.cn</code>, <code>.jp</code>, <code>.pt</code>, <code>.it</code>, <code>.es</code>, <code>.uk</code> etc. publish varying degrees of holder data in WHOIS/RDAP — always worth querying (<code>rdap.org/domain/&lt;d&gt;</code> redirects to the TLD's RDAP).</li>
+<li><strong>CNPJ → legal name:</strong> <code>https://brasilapi.com.br/api/cnpj/v1/&lt;cnpj-digits&gt;</code> (or OpenCNPJ/CNPJ.ws). The <strong>8-digit root</strong> (<code>31.872.495</code>) groups the establishments of one company.</li>
+<li><strong>Historical data:</strong> for gTLDs, identity only exists in <strong>historical WHOIS</strong> databases (see 3.2).</li>
+</ul>
+
+
+<h3>3.2 Reverse whois (current data for ccTLDs; historical for gTLDs)</h3>
+
+<ul>
+<li><strong>Free / scrape (TOS-sensitive, limited):</strong> ViewDNS by <strong>owner name</strong> (<code>.br</code> works; first 250 results; throttle).</li>
+<li><strong>Paid:</strong> WhoisXMLAPI Reverse Whois v2 (<code>searchType: current|historical</code>, <code>basicSearchTerms.include</code> with email/org), Whoxy (RRP), DomainIQ, DomainTools Iris, Whoisology. For <code>.com/.net/.org</code> it is the only way to search by email/org — over historical data, not live WHOIS.</li>
+<li><strong>Validation:</strong> re-query each candidate in WHOIS/RDAP (same <code>owner</code>/<code>ownerid</code> on ccTLDs; coherent window/registrar on gTLDs).</li>
+</ul>
+
+
+<h3>3.3 DNS/TXT (keyless — run before any API)</h3>
+
+<pre><code>dig +short NS     &lt;d&gt;        # own NS (ns1.&lt;brand&gt;.com.br) = strong cluster; exclude cloudflare/aws/azure/akamai/google
+dig +short MX     &lt;d&gt;        # own MX (mail.&lt;brand&gt;.com.br)
+dig +short TXT    &lt;d&gt;        # SPF include, MS=ms... tokens, google-site-verification
+dig +short TXT    _dmarc.&lt;d&gt; # rua=/ruf= mailboxes of the group
+dig +short CNAME  selector1._domainkey.&lt;d&gt;   # Microsoft 365 tenant (*.onmicrosoft.com)
+dig +short CAA    &lt;d&gt;</code></pre>
+
+<p>Strong signals: SPF <code>include:</code> pointing at a non-provider domain; <code>rua=</code>/<code>ruf=</code> in a sibling domain; the same verification token (<code>MS=ms…</code>, <code>google-site-verification=…</code>) on several domains; the same <code>*.onmicrosoft.com</code> tenant in DKIM; NS/MX under the brand's own domain. On c6bank.com.br: SPF only Google/Outlook (provider — no lead), DMARC <code>rua=mailto:csirt@c6bank.com</code>, DKIM <code>selector1</code> → <code>futureinvest.onmicrosoft.com</code> (the group's tenant name — good pivot and good corporate OSINT), <code>MS=ms67381282</code> (reusable token).</p>
+
+<h3>3.4 Certificate Transparency / TLS</h3>
+
+<ul>
+<li><code>crt.sh?q=%25.&lt;d&gt;&amp;output=json</code> → subdomains, wildcards and <strong>co-signed SANs</strong> (a cert listing <code>*.brand.com.br</code> + <code>brand-pay.com.br</code> links both). <code>crt.sh</code> does <strong>not</strong> search the subject <code>O</code> field (tested: <code>q=BANCO C6</code> → empty).</li>
+<li><code>O</code>/<code>OU</code> certificates (OV/EV): use an index carrying the full subject — Shodan <code>ssl.cert.subject.organization:"…"</code>, Censys <code>certificates.subject.organization</code>, FOFA <code>cert="…"</code>, Netlas, ZoomEye.</li>
+<li><strong>CDN/DV limitation:</strong> a Cloudflare/Akamai target with DV certs has no <code>O</code> and no own ASN — those queries legitimately return 0 (C6 is the case). Also worth pivoting on a shared certificate (same SPKI/serial/issuer) and checking typosquats in CT after generating permutations.</li>
+</ul>
+
+
+<h3>3.5 ASN, netblock and passive DNS</h3>
+
+<ul>
+<li>Org → netblocks: RDAP/RIPEstat/BGPView (or bulk <code>whois.cymru.com</code>). Netblock → PTR sweep (<code>dig -x</code>) → hostnames → domains.</li>
+<li>IP → domains: passive DNS (Shodan <code>ip:</code>, Censys, SecurityTrails, Farsight DNSDB), Shodan <code>hostname:</code>.</li>
+<li>Works when the target owns infrastructure (mail, VPN, staging, DC). Behind a CDN it yields nothing: C6's NS is Cloudflare and MX is Google Workspace — no brand netblock left.</li>
+</ul>
+
+
+<h3>3.6 Web fingerprints</h3>
+
+<ul>
+<li><strong>Favicon hash</strong> (mmh3) → Shodan <code>http.favicon.hash:&lt;n&gt;</code>, FOFA <code>icon_hash=</code>; body hash (Shodan <code>http.html_hash</code>).</li>
+<li><strong>Third-party IDs in HTML:</strong> GA <code>UA-…</code>/<code>G-…</code>, GTM <code>GTM-…</code>, AdSense <code>pub-…</code>, Meta Pixel, Hotjar, OneTrust — the same ID on two domains is near-certain same owner. Search: FOFA <code>body="G-XXXX"</code>, Shodan <code>http.html:</code>, PublicWWW (paid), urlscan.io search API (<code>domain:</code>, <code>page.ip:</code>, <code>page.asn:</code>).</li>
+<li><strong>Verification tokens</strong> (DNS or meta): <code>google-site-verification</code>, <code>msvalidate.01</code>, <code>facebook-domain-verification</code> — rare values act as fingerprints.</li>
+<li><strong>Ads and apps:</strong> Google Ads Transparency Center, Meta Ad Library, store developer accounts, <code>/.well-known/apple-app-site-association</code> (AASA) and <code>/.well-known/assetlinks.json</code> list sibling domains of the same app.</li>
+</ul>
+
+
+<h3>3.7 Corporate OSINT</h3>
+
+<p>CNPJ root → other group companies (open registry data, CVM/Banco Central, SEC/EDGAR, press releases, M&amp;A); GitHub org and <strong>commit emails</strong> (<code>git log</code> often leaks internal domains); npm/PyPI/Docker Hub; job posts; PDFs and manuals; insurance/phone certificates. On C6, the "futureinvest" tenant and <code>csirt@c6bank.com</code> are the concrete threads.</p>
+
+<h3>3.8 Permutations + validation</h3>
+
+<p>Large brands register hundreds of defensive variations: suffixed brands (<code>c6bankpay</code>, <code>c6bankconsig</code>), the brand across dozens of TLDs (the seed of 45 <code>c6bank.*</code> domains was already obtained this way in earlier collector runs), typos and homoglyphs. Generate with dnstwist/a homegrown wordlist, resolve A/AAAA, query RDAP for each and apply the signals above — defensive registrations are usually the bulk of the "400+".</p>
+
+<h2>4. How to score and validate</h2>
+
+<table>
+<thead>
+<tr><th>Strength</th><th>Signals</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Strong</strong></td><td>same <code>ownerid</code>/CNPJ (ccTLD), same <code>onmicrosoft.com</code> tenant, same own NS/MX, same verification token, same GA/GTM/AdSense/Pixel, same favicon, co-signed SAN</td></tr>
+<tr><td><strong>Medium</strong></td><td>same owner name on a ccTLD, SPF <code>include:</code> / DMARC <code>rua=</code> pointing at the sibling</td></tr>
+<tr><td><strong>Weak (candidate queue only)</strong></td><td>same registrar, same creation window, same ASN/CDN/hosting</td></tr>
+</tbody>
+</table>
+
+<p>Every correlation must keep its <strong>provenance</strong> (which signal linked the domain to the target) for human review; and the end destination is the normal recon pipeline (<code>domains_found.txt</code>), exactly what the old <code>hdc</code> already did on output.</p>
+
+<h2>5. The c6bank case (what the 2026-12-25 probes returned)</h2>
+
+<ul>
+<li><strong>RDAP/WHOIS <code>.br</code>:</strong> <code>owner: BANCO C6 S/A</code>, <code>ownerid: 31.872.495/0001-72</code>, <code>responsible: RENE MARCELO GONCALVES</code>; RDAP entities <code>31872495000172</code>, <code>FUITI</code>; NS <code>damon/joan.ns.cloudflare.com</code>; DNSSEC active.</li>
+<li><strong>CNPJ → legal name:</strong> BrasilAPI returns <code>BANCO C6 S.A.</code> (São Paulo/SP).</li>
+<li><strong>Free reverse whois:</strong> ViewDNS <code>q=BANCO C6</code> → <code>c6bank.com.br</code>, <code>c6consig.com.br</code>, <code>c6imobiliario.com.br</code>; <code>q=31.872.495/0001-72</code> → 0 (CNPJ not indexed).</li>
+<li><strong>DNS/TXT:</strong> NS Cloudflare; MX Google Workspace; SPF only Google/Outlook; DMARC <code>p=reject; rua=mailto:csirt@c6bank.com; sp=none</code>; DKIM <code>selector1</code> → <code>futureinvest.onmicrosoft.com</code>; TXT <code>MS=ms67381282</code> + other random tokens; CAA empty.</li>
+<li><strong>CT/TLS/ASN:</strong> <code>crt.sh?q=BANCO C6</code> empty; Shodan <code>ssl.cert.subject.organization:"C6 Bank"</code> = 0 and <code>org:"C6 Bank"</code> = 0 (CDN/DV).</li>
+<li><strong>APIs:</strong> SecurityTrails 401 (expired key), WhoisXMLAPI 401 (no credits), BuiltWith/FOFA no key; Shodan ok (dev plan, 89 credits); urlscan <code>domain:c6bank.com</code> → 0 (not crawled).</li>
+<li><strong>Third-party linkage:</strong> another domain (e.g. <code>c7bank.com</code>) with a CNAME to <code>c6bank.edgekey.net</code> is <strong>not</strong> a C6 domain — it is a third party pointing at their CDN; it does not belong in the set.</li>
+</ul>
+
+
+<p>Takeaway for this target: with no OV/EV certs and no own infrastructure, enumerating the 400+ has to combine <code>.br</code> reverse whois by owner name + paid historical bases (WhoisXMLAPI historical/Whoxy) + CT/SAN + DNS/token/tenant clusters + corporate/app OSINT + validated permutations. None of these steps "guesses": each domain enters with the signal that links it to the group, and defensive gTLD registrations with no public identity can only be attributed through secondary signals (DNS, page, tenant) or stay as lower-confidence candidates.</p>
+
+<h2>6. Toward hdc v2 (summary; discussed separately)</h2>
+
+<ul>
+<li><strong>Keyless first:</strong> multi-TLD RDAP/WHOIS (identity where it exists, metadata where it does not), CNPJ → legal name, DNS/TXT cluster (SPF/DMARC/DKIM/NS/MX/CAA), <code>crt.sh</code> (names/SAN), permutations + validation.</li>
+<li><strong>Optional enrichment only with a valid key:</strong> before querying, check <code>account/usage</code>/<code>api-info</code>/<code>balance</code> and record "broken source" instead of "nothing found"; adapters for WhoisXMLAPI reverse whois historical/current, Whoxy, SecurityTrails passive DNS, Censys/Shodan/FOFA/Netlas (cert org), BuiltWith relationships, urlscan.</li>
+<li><strong>Output with provenance:</strong> <code>correlated_domains(domain, correlated_fqdn, signal, evidence, score, run_id)</code> + <code>correlation_runs</code>, with approved candidates flowing into <code>domains_found.txt</code>/recon; module under <code>functions/</code> (one invocation per domain, cron-friendly), like the others.</li>
+</ul>
+
+
+<h2>7. References</h2>
+
+<ul>
+<li>Commit <code>ee60a54</code> — removal of <code>hdc()</code> from <code>functions/domain_recon.sh</code> (full history: <code>git show ee60a54^:functions/domain_recon.sh</code>).</li>
+<li><code>conf.d/apis-recon.conf.example</code> — <code>whoisxmlapi_hdc_ns_url</code> and <code>whoisxmlapi_hdc_whois_url</code> (old hdc endpoints).</li>
+<li>Tools mentioned: RDAP (<code>rdap.org</code>, <code>rdap.registro.br</code>, <code>rdap.verisign.com</code>), <code>crt.sh</code>, ViewDNS reverse whois, WhoisXMLAPI, Whoxy, DomainTools Iris, Farsight DNSDB, SecurityTrails, Shodan, Censys, FOFA, Netlas, ZoomEye, urlscan.io, BrasilAPI (CNPJ), dnstwist.</li>
+<li>Probes of 2026-12-25 — commands and summarized responses in §2 and §5 (re-testable at any time; providers change behavior often).</li>
+</ul>
+
+
+<footer class="back-link"><a href="index.html">← Back to index</a></footer>
+
+</div>
+</body>
+</html>

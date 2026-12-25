@@ -16,6 +16,7 @@ This README covers day-to-day usage. Everything else — the full usage manual, 
 | [`docs/CONTRIBUTING-en-us.html`](docs/CONTRIBUTING-en-us.html) / [`pt-br`](docs/CONTRIBUTING-pt-br.html) | Browser version of the playbook above, nice to view in a plain browser |
 | [`docs/securitytrails-rapid7-en-us.md`](docs/securitytrails-rapid7-en-us.md) / [`pt-br`](docs/securitytrails-rapid7-pt-br.md) | SecurityTrails, Rapid7 FDNS and collector compared: what each one is, storage cost to build an equivalent, and which one to use for pentesting |
 | [`docs/dns-monitoring-modules-en-us.md`](docs/dns-monitoring-modules-en-us.md) / [`pt-br`](docs/dns-monitoring-modules-pt-br.md) | Implementation plan for the two per-domain cron modules: `-dh` DNS history and `-fs` FQDN snapshot |
+| [`docs/domain-correlation-en-us.md`](docs/domain-correlation-en-us.md) / [`pt-br`](docs/domain-correlation-pt-br.md) | Horizontal domain correlation (hdc): what the removed `hdc` did, why it broke, and which techniques work today across all TLDs |
 
 ## Quick start
 
