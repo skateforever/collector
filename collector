@@ -649,7 +649,7 @@ if  [[ "${domainlist_check}" == "yes" && -s "${domain_list}" ]]; then
         exit 0
     fi
     unset domain
-    local total_domains=0 successful_runs=0 failed_runs=0 skipped_runs=0
+    total_domains=0 successful_runs=0 failed_runs=0 skipped_runs=0
 
     while read -r domain; do
         ((total_domains += 1))
@@ -677,7 +677,7 @@ if  [[ "${domainlist_check}" == "yes" && -s "${domain_list}" ]]; then
             check_parameter_dependency
             domains_recon
         )
-        local exit_code=$?
+        exit_code=$?
 
         if [[ "${exit_code}" -eq 0 ]]; then
             ((successful_runs += 1))

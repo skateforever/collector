@@ -308,7 +308,7 @@ dig_safe(){
     [[ -z "${hostname}" ]] && return 1
 
     local -a dig_type_args=("${record_type}" "${hostname}")
-    [[ "${record_type^^}" == "PTR" ]] && dig_type_args=(-x "${hostname}")
+    [[ "${record_type}" == "PTR" || "${record_type}" == "ptr" ]] && dig_type_args=(-x "${hostname}")
 
     # +time=2: 2-second timeout
     # +tries=1: single attempt (no retry)

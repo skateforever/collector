@@ -23,7 +23,10 @@
 # first (same approach already used for target_safe below, just named
 # and reused instead of repeated inline).
 sql_escape(){
-    printf '%s' "${1//\'/\'\'}"
+    # Bash 3.2 keeps the backslashes of `${1//\'/\'\'}` literally; going
+    # through variables is the portable spelling (host + container, bash 3.2+).
+    local __s="$1" __q="'" __qq="''"
+    printf '%s' "${__s//${__q}/${__qq}}"
 }
 
 # db_exec — every sqlite3 call in this file goes through this instead of
