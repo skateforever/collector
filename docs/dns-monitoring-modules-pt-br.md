@@ -43,7 +43,7 @@ Os dois módulos ficam em `functions/` (`functions/dns_history.sh`, `functions/f
 
 Impacto no código: `functions/check_structure.sh` hoje aborta quando não existe `report_dir` e `recon_check != yes` (§ "Basic Execution Check" em `functions/check_execution.sh`). Na Fase 0, o ramo dos módulos cria o próprio diretório e pula a exigência de estrutura do recon.
 
-Efeito colateral a tratar: `diff_locate_baseline()` exclui o run atual por `grep -v "/${date_recon}/"` — com diretório `history_20261224/` esse padrão não casa e o baseline pode ser o arquivo de hoje. Na Fase 1, o artefato do módulo leva a data no nome (`dns_history_YYYYMMDD.txt`) **ou** a exclusão passa a aceitar o prefixo do módulo. Preferência: nome com data no artefato (não mexe em `diff.sh`).
+Efeito colateral resolvido na implementação: `diff_locate_baseline()` passou a excluir o run atual por `grep -Ev "[/_]${date_recon}/"` — casa tanto `recon_YYYYMMDD/`/`history_YYYYMMDD/` (que o padrão antigo `"/${date_recon}/"` não pegava, deixando o baseline ser o próprio arquivo de hoje) quanto um diretório só com a data. O artefato do módulo também leva a data no nome (`dns_history_YYYYMMDD.txt`).
 
 ### 2.4 Persistência e modelo de dados
 
@@ -246,4 +246,4 @@ O número que decide é a tabela `fdns_snapshots` para domínio grande: 11 GB/an
 5. **Carga DNS em cron** — resolução de milhares de nomes/dia contra os autoritativos do alvo. O paralelismo é o mesmo do pipeline atual (lotes de 16 + massdns); sem rate-limit novo. Se o alvo tiver proteção, o cron diário vira ruído visível — decisão de engajamento, não de código.
 6. **`-r -dh/-fs` combinado** — ordem definida na Fase 4: os módulos rodam após `joining_subdomains()` (antes do seed e de `organizing_subdomains()`), então os nomes descobertos por eles hoje entram no `domains_found.txt` e percorrem resolução/infra/takeover/vhost/webapp no mesmo run; `diff_artifacts`/`db_usage` continuam no fecho do recon.
 7. **`-dl` com os módulos** — fora do escopo (1 domínio por invocação). Depois, é loop no host, sem mudança nos módulos.
-8. **`diff_locate_baseline`** — exclusão de baseline é por `/YYYYMMDD/`; diretório `history_YYYYMMDD/` não casa (§2.3). Resolvido na Fase 1 preferencialmente pelo nome do artefato com data.
+8. **`diff_locate_baseline`** — exclusão de baseline era por `/YYYYMMDD/`, que não casava com `history_YYYYMMDD/`/`recon_YYYYMMDD/` (§2.3). Resolvido na implementação: a exclusão agora é `[/_]YYYYMMDD/` (e o artefato do módulo também leva a data no nome).

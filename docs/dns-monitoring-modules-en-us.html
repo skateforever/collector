@@ -76,7 +76,7 @@
 
 <p>Code impact: <code>functions/check_structure.sh</code> today aborts when <code>report_dir</code> does not exist and <code>recon_check != yes</code> (the "Basic Execution Check" in <code>functions/check_execution.sh</code>). In Phase 0 the modules' branch creates its own directory and skips the recon-structure requirement.</p>
 
-<p>A side effect to handle: <code>diff_locate_baseline()</code> excludes the current run via <code>grep -v "/${date_recon}/"</code> — with a <code>history_20261224/</code> directory that pattern does not match and the baseline could be today's own file. In Phase 1 the module artifact carries the date in its name (<code>dns_history_YYYYMMDD.txt</code>) <strong>or</strong> the exclusion starts accepting the module prefix. Preference: date in the artifact name (no change to <code>diff.sh</code>).</p>
+<p>Side effect resolved in the implementation: <code>diff_locate_baseline()</code> now excludes the current run via <code>grep -Ev "[/_]${date_recon}/"</code> — it matches both <code>recon_YYYYMMDD/</code>/<code>history_YYYYMMDD/</code> (which the old <code>"/${date_recon}/"</code> pattern missed, letting the baseline be today's own file) and a plain date directory. The module artifact also carries the date in its name (<code>dns_history_YYYYMMDD.txt</code>).</p>
 
 <h3>2.4 Persistence and data model</h3>
 
@@ -299,7 +299,7 @@ CREATE INDEX IF NOT EXISTS idx_fdns_snapshots_domain ON fdns_snapshots(domain, f
 <li><strong>DNS load under cron</strong> — resolving thousands of names/day against the target's authoritative servers. Parallelism is the pipeline's existing one (batches of 16 + massdns); no new rate limit. If the target has protection, the daily cron becomes visible noise — an engagement decision, not a code one.</li>
 <li><strong>Combined <code>-r -dh/-fs</code></strong> — ordering settled in Phase 4: the modules run after <code>joining_subdomains()</code> (before the seed and <code>organizing_subdomains()</code>), so the names they discover today enter <code>domains_found.txt</code> and go through resolution/infra/takeover/vhost/webapp in the same run; <code>diff_artifacts</code>/<code>db_usage</code> stay at the recon close-out.</li>
 <li><strong><code>-dl</code> with the modules</strong> — out of scope (1 domain per invocation). Later it is a host-side loop, no change to the modules.</li>
-<li><strong><code>diff_locate_baseline</code></strong> — baseline exclusion is by <code>/YYYYMMDD/</code>; a <code>history_YYYYMMDD/</code> directory does not match (§2.3). Resolved in Phase 1 preferably through the dated artifact name.</li>
+<li><strong><code>diff_locate_baseline</code></strong> — baseline exclusion used to be <code>/YYYYMMDD/</code>, which did not match <code>history_YYYYMMDD/</code>/<code>recon_YYYYMMDD/</code> (§2.3). Resolved in the implementation: the exclusion is now <code>[/_]YYYYMMDD/</code> (and the module artifact also carries the date in its name).</li>
 </ol>
 
 

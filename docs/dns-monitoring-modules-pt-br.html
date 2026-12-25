@@ -76,7 +76,7 @@
 
 <p>Impacto no código: <code>functions/check_structure.sh</code> hoje aborta quando não existe <code>report_dir</code> e <code>recon_check != yes</code> (§ "Basic Execution Check" em <code>functions/check_execution.sh</code>). Na Fase 0, o ramo dos módulos cria o próprio diretório e pula a exigência de estrutura do recon.</p>
 
-<p>Efeito colateral a tratar: <code>diff_locate_baseline()</code> exclui o run atual por <code>grep -v "/${date_recon}/"</code> — com diretório <code>history_20261224/</code> esse padrão não casa e o baseline pode ser o arquivo de hoje. Na Fase 1, o artefato do módulo leva a data no nome (<code>dns_history_YYYYMMDD.txt</code>) <strong>ou</strong> a exclusão passa a aceitar o prefixo do módulo. Preferência: nome com data no artefato (não mexe em <code>diff.sh</code>).</p>
+<p>Efeito colateral resolvido na implementação: <code>diff_locate_baseline()</code> passou a excluir o run atual por <code>grep -Ev "[/_]${date_recon}/"</code> — casa tanto <code>recon_YYYYMMDD/</code>/<code>history_YYYYMMDD/</code> (que o padrão antigo <code>"/${date_recon}/"</code> não pegava, deixando o baseline ser o próprio arquivo de hoje) quanto um diretório só com a data. O artefato do módulo também leva a data no nome (<code>dns_history_YYYYMMDD.txt</code>).</p>
 
 <h3>2.4 Persistência e modelo de dados</h3>
 
@@ -299,7 +299,7 @@ CREATE INDEX IF NOT EXISTS idx_fdns_snapshots_domain ON fdns_snapshots(domain, f
 <li><strong>Carga DNS em cron</strong> — resolução de milhares de nomes/dia contra os autoritativos do alvo. O paralelismo é o mesmo do pipeline atual (lotes de 16 + massdns); sem rate-limit novo. Se o alvo tiver proteção, o cron diário vira ruído visível — decisão de engajamento, não de código.</li>
 <li><strong><code>-r -dh/-fs</code> combinado</strong> — ordem definida na Fase 4: os módulos rodam após <code>joining_subdomains()</code> (antes do seed e de <code>organizing_subdomains()</code>), então os nomes descobertos por eles hoje entram no <code>domains_found.txt</code> e percorrem resolução/infra/takeover/vhost/webapp no mesmo run; <code>diff_artifacts</code>/<code>db_usage</code> continuam no fecho do recon.</li>
 <li><strong><code>-dl</code> com os módulos</strong> — fora do escopo (1 domínio por invocação). Depois, é loop no host, sem mudança nos módulos.</li>
-<li><strong><code>diff_locate_baseline</code></strong> — exclusão de baseline é por <code>/YYYYMMDD/</code>; diretório <code>history_YYYYMMDD/</code> não casa (§2.3). Resolvido na Fase 1 preferencialmente pelo nome do artefato com data.</li>
+<li><strong><code>diff_locate_baseline</code></strong> — exclusão de baseline era por <code>/YYYYMMDD/</code>, que não casava com <code>history_YYYYMMDD/</code>/<code>recon_YYYYMMDD/</code> (§2.3). Resolvido na implementação: a exclusão agora é <code>[/_]YYYYMMDD/</code> (e o artefato do módulo também leva a data no nome).</li>
 </ol>
 
 

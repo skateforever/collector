@@ -159,6 +159,12 @@ collector/
 │           ├── README.md               guia de setup para cada provedor
 │           └── MIGRATION.md            guia de migração do sistema antigo
 │
+├── tests/                              suíte automatizada em bash puro (bash 3.2/Linux, sem Docker nem rede)
+│   ├── run_tests.sh                    runner — `bash tests/run_tests.sh [tests/test_X.sh ...]`
+│   ├── lib.sh                          helpers (t_fail/assert_eq/assert_contains/assert_rc/t_tmpdir/load_env/t_db_env)
+│   └── test_*.sh                       test_cli, test_config, test_execution, test_monitor, test_portability, test_utils
+├── .github/workflows/ci.yml            CI (GitHub Actions): bash -n, shellcheck e a suíte em ubuntu-latest, Arch (container) e macOS 3.2
+│
 ├── exploits/                            scripts standalone, manuais, de confirmação ativa —
 │                                        NÃO são sourced pelo collector, não são alcançáveis por nenhuma flag
 │                                        (ver exploits/README.md pro racional completo)
@@ -577,7 +583,7 @@ Toda reutilização abaixo depende do `recon_YYYYMMDD/` (ou `url_YYYYMMDD/`) mai
 - `-wd|--webapp-discovery` exige `-r|--recon` (ou um `domains_alive.txt` de um `-r` anterior) **e** um modo de detecção de porta: `-wsd`, `-wld` ou `-wcp`.
 - `-wc|--webapp-crawler`, `-ws|--webapp-scan` e `-we|--webapp-enum` exigem `-wd|--webapp-discovery` (ou um `webapp_consolidated.txt` de um `-wd` anterior); `-we` exige também `-ww|--webapp-wordlists`.
 - `-vc|--vhost-check` e `-vp|--vhost-probe` exigem `-wd|--webapp-discovery`; `-vp` exige também `-vpw|--vhost-probe-wordlist`. São independentes entre si — use uma ou as duas.
-- `-dh|--dns-history` e `-fs|--fdns-snapshot` só são aceitas com `-d|--domain` (rejeitadas com `-u` ou `-dl`) e rodam sozinhas (modo cron) ou combinadas com `-r|--recon` — ver `docs/dns-monitoring-modules-pt-br.md`.
+- `-dh|--dns-history` e `-fs|--fdns-snapshot` só são aceitas com `-d|--domain` (rejeitadas com `-u` ou `-dl`) e rodam sozinhas (modo cron) ou combinadas com `-r|--recon`; no modo combinado rodam **dentro** do recon, logo após `joining_subdomains()` e antes de `organizing_subdomains()` — os nomes que descobrem hoje são semeados no `domains_found.txt` (`dns_history_seed_recon()`) e passam pela resolução/classificação do mesmo run — ver `docs/dns-monitoring-modules-pt-br.md`.
 - `-wxc|--webapp-xss-confirm` só dispara combinada com `-wc|--webapp-crawler` — sem crawler não há `webapp_reflection_candidates.txt` para confirmar, então a flag simplesmente não tem efeito sozinha (não há uma checagem dedicada rejeitando a combinação; o gate real é `webapp_xss_confirm_check` só ser consultado dentro dos blocos de crawler em `functions/domains_recon.sh`).
 - `-w|--watch` só é aceito combinado com `-ru|--report-up` **sem** nenhuma flag de alvo (`-d`/`-dl`/`-u`) — qualquer outra combinação é rejeitada: *"The -w\|--watch option requires -ru\|--report-up — a watch cycle is only useful while the dashboard container stays up to run it."*
 - `-ru|--report-up` e `-mu|--mcp-up` sozinhos (sem flag de alvo) não disparam nenhum recon — apenas sobem o serviço correspondente contra o que já existe em `support/database/`.

@@ -43,7 +43,7 @@ Both modules live in `functions/` (`functions/dns_history.sh`, `functions/fdns_s
 
 Code impact: `functions/check_structure.sh` today aborts when `report_dir` does not exist and `recon_check != yes` (the "Basic Execution Check" in `functions/check_execution.sh`). In Phase 0 the modules' branch creates its own directory and skips the recon-structure requirement.
 
-A side effect to handle: `diff_locate_baseline()` excludes the current run via `grep -v "/${date_recon}/"` — with a `history_20261224/` directory that pattern does not match and the baseline could be today's own file. In Phase 1 the module artifact carries the date in its name (`dns_history_YYYYMMDD.txt`) **or** the exclusion starts accepting the module prefix. Preference: date in the artifact name (no change to `diff.sh`).
+Side effect resolved in the implementation: `diff_locate_baseline()` now excludes the current run via `grep -Ev "[/_]${date_recon}/"` — it matches both `recon_YYYYMMDD/`/`history_YYYYMMDD/` (which the old `"/${date_recon}/"` pattern missed, letting the baseline be today's own file) and a plain date directory. The module artifact also carries the date in its name (`dns_history_YYYYMMDD.txt`).
 
 ### 2.4 Persistence and data model
 
@@ -246,4 +246,4 @@ The number that decides is the `fdns_snapshots` table for a large domain: 11 GB/
 5. **DNS load under cron** — resolving thousands of names/day against the target's authoritative servers. Parallelism is the pipeline's existing one (batches of 16 + massdns); no new rate limit. If the target has protection, the daily cron becomes visible noise — an engagement decision, not a code one.
 6. **Combined `-r -dh/-fs`** — ordering settled in Phase 4: the modules run after `joining_subdomains()` (before the seed and `organizing_subdomains()`), so the names they discover today enter `domains_found.txt` and go through resolution/infra/takeover/vhost/webapp in the same run; `diff_artifacts`/`db_usage` stay at the recon close-out.
 7. **`-dl` with the modules** — out of scope (1 domain per invocation). Later it is a host-side loop, no change to the modules.
-8. **`diff_locate_baseline`** — baseline exclusion is by `/YYYYMMDD/`; a `history_YYYYMMDD/` directory does not match (§2.3). Resolved in Phase 1 preferably through the dated artifact name.
+8. **`diff_locate_baseline`** — baseline exclusion used to be `/YYYYMMDD/`, which did not match `history_YYYYMMDD/`/`recon_YYYYMMDD/` (§2.3). Resolved in the implementation: the exclusion is now `[/_]YYYYMMDD/` (and the module artifact also carries the date in its name).

@@ -183,6 +183,12 @@
 │           ├── README.md               setup guide for each provider
 │           └── MIGRATION.md            migration guide from legacy notify system
 │
+├── tests/                              automated suite in pure bash (bash 3.2/Linux, no Docker and no network)
+│   ├── run_tests.sh                    runner — `bash tests/run_tests.sh [tests/test_X.sh ...]`
+│   ├── lib.sh                          helpers (t_fail/assert_eq/assert_contains/assert_rc/t_tmpdir/load_env/t_db_env)
+│   └── test_*.sh                       test_cli, test_config, test_execution, test_monitor, test_portability, test_utils
+├── .github/workflows/ci.yml            CI (GitHub Actions): bash -n, shellcheck and the suite on ubuntu-latest, Arch (container) and macOS 3.2
+│
 ├── exploits/                            standalone, manual, active-confirmation scripts —
 │                                        NOT sourced by collector, not reachable from any flag
 │                                        (see exploits/README.md for the full rationale)
@@ -609,7 +615,7 @@ vhost_ffuf_threads=50              # ffuf threads when enabled</code></pre>
 <li><code>-wd|--webapp-discovery</code> requires <code>-r|--recon</code> (or a <code>domains_alive.txt</code> from a previous <code>-r</code>) <strong>and</strong> a port-detection mode: <code>-wsd</code>, <code>-wld</code>, or <code>-wcp</code>.</li>
 <li><code>-wc|--webapp-crawler</code>, <code>-ws|--webapp-scan</code>, and <code>-we|--webapp-enum</code> require <code>-wd|--webapp-discovery</code> (or a <code>webapp_consolidated.txt</code> from a previous <code>-wd</code>); <code>-we</code> also requires <code>-ww|--webapp-wordlists</code>.</li>
 <li><code>-vc|--vhost-check</code> and <code>-vp|--vhost-probe</code> require <code>-wd|--webapp-discovery</code>; <code>-vp</code> also requires <code>-vpw|--vhost-probe-wordlist</code>. The two are independent of each other — use either or both.</li>
-<li><code>-dh|--dns-history</code> and <code>-fs|--fdns-snapshot</code> are only accepted with <code>-d|--domain</code> (rejected with <code>-u</code> or <code>-dl</code>) and run standalone (cron) or combined with <code>-r|--recon</code> — see <code>docs/dns-monitoring-modules-en-us.md</code>.</li>
+<li><code>-dh|--dns-history</code> and <code>-fs|--fdns-snapshot</code> are only accepted with <code>-d|--domain</code> (rejected with <code>-u</code> or <code>-dl</code>) and run standalone (cron) or combined with <code>-r|--recon</code>; in the combined mode they run <strong>inside</strong> the recon, right after <code>joining_subdomains()</code> and before <code>organizing_subdomains()</code> — the names they discover today are seeded into <code>domains_found.txt</code> (<code>dns_history_seed_recon()</code>) and go through the same run's resolution/classification — see <code>docs/dns-monitoring-modules-en-us.md</code>.</li>
 <li><code>-wxc|--webapp-xss-confirm</code> only fires when paired with <code>-wc|--webapp-crawler</code> — without the crawler there's no <code>webapp_reflection_candidates.txt</code> to confirm, so the flag simply has no effect on its own (there's no dedicated check rejecting the combination; the real gate is that <code>webapp_xss_confirm_check</code> is only consulted inside the crawler blocks in <code>functions/domains_recon.sh</code>).</li>
 <li><code>-w|--watch</code> is only accepted paired with <code>-ru|--report-up</code> <strong>and</strong> no target flag (<code>-d</code>/<code>-dl</code>/<code>-u</code>) at all — any other combination is rejected: <em>"The -w|--watch option requires -ru|--report-up — a watch cycle is only useful while the dashboard container stays up to run it."</em></li>
 <li><code>-ru|--report-up</code> and <code>-mu|--mcp-up</code> alone (no target flag) trigger no recon at all — they only bring up the corresponding service against whatever already exists in <code>support/database/</code>.</li>
