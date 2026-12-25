@@ -62,7 +62,7 @@ test_wordlists_are_arrays(){
 }
 
 test_schema_applies_and_is_idempotent(){
-    have_sqlite3 || return 0
+    have_fts5 || return 0
     local err
     t_db_env db_usage.sh
     err="$(sqlite3 "${collector_db}" < "${collector_db_schema}" 2>&1)" || t_fail "first schema apply failed: ${err}"
@@ -70,7 +70,7 @@ test_schema_applies_and_is_idempotent(){
 }
 
 test_schema_objects_present(){
-    have_sqlite3 || return 0
+    have_fts5 || return 0
     local obj
     t_db_env db_usage.sh
     sqlite3 "${collector_db}" < "${collector_db_schema}" >/dev/null 2>&1
@@ -81,7 +81,7 @@ test_schema_objects_present(){
 }
 
 test_schema_cascade_deletes_monitor_rows(){
-    have_sqlite3 || return 0
+    have_fts5 || return 0
     local out
     t_db_env db_usage.sh
     sqlite3 "${collector_db}" < "${collector_db_schema}" >/dev/null 2>&1
@@ -106,7 +106,7 @@ test_sql_escape_doubles_quotes(){
 }
 
 test_db_ensure_creates_db_from_schema(){
-    have_sqlite3 || return 0
+    have_fts5 || return 0
     local rc
     t_db_env db_usage.sh
     db_ensure
@@ -117,7 +117,7 @@ test_db_ensure_creates_db_from_schema(){
 }
 
 test_db_delete_domains_removes_rows_and_outputs(){
-    have_sqlite3 || return 0
+    have_fts5 || return 0
     local out rc
     t_db_env db_usage.sh
     db_ensure >/dev/null 2>&1
@@ -142,7 +142,7 @@ INSERT INTO findings (domain,run_id,source) VALUES ('del.example.com','recon_202
 }
 
 test_db_delete_domains_unknown_domain_fails(){
-    have_sqlite3 || return 0
+    have_fts5 || return 0
     local out rc
     t_db_env db_usage.sh
     db_ensure >/dev/null 2>&1
@@ -153,7 +153,7 @@ test_db_delete_domains_unknown_domain_fails(){
 }
 
 test_db_delete_domains_invalid_name_fails(){
-    have_sqlite3 || return 0
+    have_fts5 || return 0
     local rc
     t_db_env db_usage.sh
     db_ensure >/dev/null 2>&1

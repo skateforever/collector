@@ -14,7 +14,7 @@ test_run_dir_helpers_build_history_and_fdns_dirs(){
 }
 
 test_seed_merges_scoped_deduped_hosts(){
-    have_sqlite3 || return 0
+    have_fts5 || return 0
     t_db_env db_usage.sh dns_history.sh fdns_snapshot.sh
     local out rc expected
     domain="example.com"
@@ -38,7 +38,7 @@ INSERT INTO fdns_snapshots (domain,snapshot_run_id,fqdn,rrtype,value,wildcard) V
 }
 
 test_seed_skips_wildcard_and_other_domain(){
-    have_sqlite3 || return 0
+    have_fts5 || return 0
     t_db_env db_usage.sh dns_history.sh fdns_snapshot.sh
     local content
     domain="example.com"
@@ -58,7 +58,7 @@ INSERT INTO fdns_snapshots (domain,snapshot_run_id,fqdn,rrtype,value,wildcard) V
 }
 
 test_seed_noop_when_db_missing(){
-    have_sqlite3 || return 0
+    have_fts5 || return 0
     t_db_env db_usage.sh dns_history.sh fdns_snapshot.sh
     local out rc
     domain="example.com"
@@ -72,7 +72,7 @@ test_seed_noop_when_db_missing(){
 }
 
 test_seed_noop_when_tables_missing(){
-    have_sqlite3 || return 0
+    have_fts5 || return 0
     t_db_env db_usage.sh dns_history.sh fdns_snapshot.sh
     local rc
     domain="example.com"
@@ -85,7 +85,7 @@ test_seed_noop_when_tables_missing(){
 }
 
 test_summary_prints_monitor_row(){
-    have_sqlite3 || return 0
+    have_fts5 || return 0
     t_db_env db_usage.sh dns_history.sh fdns_snapshot.sh
     local out rc
     domain="example.com"

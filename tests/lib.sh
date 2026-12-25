@@ -70,6 +70,14 @@ have_sqlite3(){
     command -v sqlite3 >/dev/null 2>&1
 }
 
+# have_fts5 — the results schema creates an fts5 virtual table (search_index).
+# The container image's sqlite3 has fts5; macOS's system sqlite3 does not, so
+# schema-dependent tests gate on this instead of on sqlite3 alone.
+have_fts5(){
+    have_sqlite3 || return 1
+    sqlite3 :memory: "CREATE VIRTUAL TABLE t USING fts5(x);" >/dev/null 2>&1
+}
+
 # load_env [function_file ...] — source collector's runtime environment the
 # same way the collector entrypoint does: utils.sh + reset_vars, then
 # conf.d/operation.conf and conf.d/functions.conf, then the requested
