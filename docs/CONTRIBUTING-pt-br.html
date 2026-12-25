@@ -350,12 +350,14 @@ fato é verdade sobre o estado do trabalho antes de parar.</p>
 
 <h2>10. Este guia em si não é fixo</h2>
 
-<p>Estas práticas foram dimensionadas para o estado atual do collector: sem CI,<br>
-sem suíte de testes automatizada, uma base pequena de contribuidores, bash +<br>
-Flask com o contrato de pontos de extensão em SEQUENCE-DIAGRAM §9–§14 como a<br>
-coisa mais próxima de uma especificação. Se algo disso mudar — uma suíte de<br>
-testes for adicionada, CI começar a rodar checagens estruturais, a base de<br>
-contribuidores crescer — revisite este documento em vez de assumir que ele<br>
+<p>Estas práticas foram dimensionadas para o estado atual do collector: uma base<br>
+pequena de contribuidores, bash + Flask com o contrato de pontos de extensão<br>
+em SEQUENCE-DIAGRAM §9–§14 como a coisa mais próxima de uma especificação, e<br>
+checagem automatizada mínima — <code>tests/</code> (bash puro, bash 3.2/Linux:<br>
+<code>bash tests/run_tests.sh</code>) mais o CI (<code>.github/workflows/ci.yml</code>, que roda<br>
+<code>bash -n</code>, shellcheck e a suíte). Se algo disso mudar — a suíte crescer, CI<br>
+começar a rodar checagens estruturais, a base de contribuidores crescer —<br>
+revisite este documento em vez de assumir que ele<br>
 ainda é o processo certo. Uma etapa de revisão só merece seu lugar enquanto<br>
 pega problemas reais; se uma checagem automatizada futura tornar redundante<br>
 um dos itens manuais do checklist da §5, remova-o da lista manual em vez de<br>

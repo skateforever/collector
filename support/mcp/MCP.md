@@ -483,11 +483,14 @@ curl -s -X POST "http://127.0.0.1:${MCP_PORT}/mcp" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 ```
 
-The result's `tools` array should list all 11: `list_targets`,
+The result's `tools` array should list all 17: `list_targets`,
 `get_target`, `list_runs`, `get_run`, `list_artifact_kinds`,
 `get_artifact`, `list_raw_file_kinds`, `get_raw_file`, `get_findings`,
-`diff_runs`, `health` — each with its `inputSchema`. If this comes
-back empty or 400s, the session ID didn't make it onto the request.
+`diff_runs`, `health`, plus the DNS-monitoring tools `list_monitor_runs`,
+`get_dns_history`, `list_fdns_snapshots`, `get_fdns_snapshot`,
+`list_monitor_artifact_kinds`, `get_monitor_artifact` — each with its
+`inputSchema`. If this comes back empty or 400s, the session ID didn't
+make it onto the request.
 
 ```bash
 # 4. tools/call health — the one tool that needs no target/run data to
@@ -563,6 +566,12 @@ need to call `list_runs`/`get_target` first just to find the latest
 | `get_raw_file(domain, kind, run_id?, max_lines?)` | A whitelisted file verbatim (nmap/Shodan output, the LLM prompt, precomputed diffs), clipped to `max_lines`. |
 | `get_findings(domain, run_id?, severity?, q?, page?, per_page?)` | Nuclei findings, severity-filterable, with per-severity counts. |
 | `diff_runs(domain, run_from, run_to)` | What's new/gone between two runs across subdomains, IPs, URLs, vhosts, emails. |
+| `list_monitor_runs(domain)` | DNS monitoring module runs (`monitor_runs`): `dns-history` (-dh) / `fdns-snapshot` (-fs), newest first, plus the latest finished run per module and the history host counters (total/active/gone). |
+| `get_dns_history(domain, host?, status?, since?, q?, page?, per_page?)` | Host history from the -dh module (`dns_history_hosts`): `status` all/active/gone (against the latest finished history run), `since` a history run_id or `YYYYMMDD` (first seen on/after), optional `q` substring; with `host` also returns that host's record history (`dns_history_records`). |
+| `list_fdns_snapshots(domain)` | FDNS snapshots recorded by the -fs module, newest first, with per-snapshot rows/fqdns/wildcard counts. |
+| `get_fdns_snapshot(domain, snapshot_run_id?, include_wildcard?, q?, page?, per_page?)` | Rows of one snapshot (fqdn, rrtype, value, wildcard); latest finished snapshot when omitted; wildcard rows excluded unless `include_wildcard=True`. |
+| `list_monitor_artifact_kinds()` | Valid `kind` values for `get_monitor_artifact()` (module report files, different whitelist from `get_artifact`). |
+| `get_monitor_artifact(domain, run_id, kind, q?, page?, per_page?)` | Lines of one module artifact, e.g. `kind="dns_history_changes"` for a `history_YYYYMMDD` run or `kind="fdns_snapshot"` for an `fdns_YYYYMMDD` run. |
 
 ### `get_artifact` kinds
 
@@ -584,6 +593,36 @@ Call `list_raw_file_kinds()` for the live list; as of this writing:
 
 `nmap`, `shodan`, `llm_prompt`, `domains_diff`, `infra_ipv4_diff`,
 `webapp_consolidated_diff`, `vhost_diff`, `email_diff`, `nuclei_diff`.
+
+### Monitor tools (-dh / -fs)
+
+The two per-domain DNS monitoring modules (see
+`docs/dns-monitoring-modules-en-us.md`) write their own tables —
+`monitor_runs`, `dns_history_hosts`, `dns_history_records`,
+`fdns_snapshots` — instead of `recon_runs`, so the recon-oriented tools
+above don't see them. Use:
+
+- `list_monitor_runs(domain)` to discover what exists;
+- `get_dns_history(...)` for host/record history ("which hosts went
+  away?", "what was this host's A record before?", "what appeared
+  since 20261201?");
+- `list_fdns_snapshots(domain)` + `get_fdns_snapshot(...)` for a dated
+  "every FQDN of this domain" snapshot;
+- `get_monitor_artifact(...)` for the module report files.
+
+`list_monitor_artifact_kinds()` for the live list of module artifact
+kinds; as of this writing: `dns_history`, `dns_history_changes`,
+`fdns_snapshot`, `fdns_snapshot_all`, `fdns_snapshot_diff` — the
+`dns_history*` kinds belong to `history_YYYYMMDD` runs and the
+`fdns_snapshot*` kinds to `fdns_YYYYMMDD` runs (a mismatched pair is
+rejected). These are a separate whitelist (`MONITOR_ARTIFACT_KINDS`,
+mirrored in app.py) because module artifacts live under
+`outputs/<domain>/<module_run_id>/report/`, not under a recon run's
+`report_dir`.
+
+A SQLite DB created before these tables existed simply reads as empty
+(the queries swallow "no such table") until the next module run's
+`db_ensure()` adds them.
 
 ## Error handling
 
@@ -625,15 +664,15 @@ apply regardless of transport.
 
 `collector-mcp.py` intentionally duplicates (rather than imports) a
 few things from `app.py`: `ARTIFACT_KINDS`, `RAW_FILES`,
-`safe_report_path()`, the nuclei line parser, and the pagination/
-substring-filter helpers. This is deliberate, not an oversight — this
+`MONITOR_ARTIFACT_KINDS`, `safe_report_path()`, the nuclei line parser,
+and the pagination/substring-filter helpers. This is deliberate, not an oversight — this
 server has to work **standalone**, with no Flask app/request context,
 and must not accidentally instantiate a Flask app instance just to
 borrow one function from it.
 
 The cost of that duplication: if you add a new artifact kind, a new
-raw-file kind, or change the nuclei output format `app.py` parses,
-mirror the change here too. Nothing enforces this automatically — it's
+raw-file kind, a new monitor artifact kind, or change the nuclei output
+format `app.py` parses, mirror the change here too. Nothing enforces this automatically — it's
 a manual step, flagged here so it isn't missed.
 
 ## Requirements

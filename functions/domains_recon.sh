@@ -165,6 +165,33 @@ domains_recon(){
     # Execute all functions
     message "${domain}" start
 
+    # Only DNS monitoring modules (-dh / -fs): standalone (cron) mode —
+    # no --recon and no webapp_* phase. Order as planned: snapshot first
+    # (its universe feeds the history), then the history records today's
+    # outcome. Both write to their own outputs/<domain>/{fdns,history}_*
+    # dirs and to the monitor tables in collector-results.
+    if [[ ( "${dnshistory_check}" == "yes" || "${fdnssnapshot_check}" == "yes" ) && \
+          "${recon_check}" != "yes" && "${webapp_discovery_check}" != "yes" && \
+          "${webapp_crawler_check}" != "yes" && "${webapp_scan_check}" != "yes" && \
+          "${webapp_enum_check}" != "yes" ]]; then
+        local _monitor_rc=0
+        if [[ "${fdnssnapshot_check}" == "yes" ]]; then
+            fdns_snapshot_run || _monitor_rc=1
+        fi
+        if [[ "${dnshistory_check}" == "yes" ]]; then
+            dns_history_run || _monitor_rc=1
+        fi
+        if [[ "${_monitor_rc}" -ne 0 ]]; then
+            message "${domain}" failed
+            exit 1
+        fi
+        run_summary_dns_monitor
+        start_web_report
+        start_mcp_server
+        message "${domain}" finished
+        exit 0
+    fi
+
     # Only web app discovery
     if [[ "${webapp_discovery_check}" == "yes" ]] && [[ -s "${report_dir}/domains_alive.txt" ]] && \
         [[ "${recon_check}" != "yes" ]]; then
@@ -336,6 +363,17 @@ domains_recon(){
         # (one clone per repo, not two), so only one needs to run here.
         github_secrets_scan
         joining_subdomains
+        # -dh/-fs combined with --recon: run the monitoring modules here,
+        # before seeding and before organizing_subdomains, so the names they
+        # see today (history + CT/NSEC/wordlist universe) become recon
+        # candidates and go through resolution/infra/takeover/vhost/webapp
+        # in this same run. Snapshot first, history second — same order as
+        # the standalone branch.
+        [[ "${fdnssnapshot_check}" == "yes" ]] && fdns_snapshot_run
+        [[ "${dnshistory_check}" == "yes" ]] && dns_history_run
+        # hosts recorded by the -dh/-fs monitoring modules (including the
+        # ones just run above) become recon candidates too
+        dns_history_seed_recon
         diff_domains
         if [[ -s "${report_dir}/domains_diff.txt" ]]; then
             organizing_subdomains "${report_dir}/domains_diff.txt"
@@ -618,6 +656,13 @@ domains_recon(){
             dependency_confusion_scan
         fi
         git_rebuild
+    fi
+    # -dh/-fs without --recon that fell through to here (e.g. -we with no
+    # webapp_consolidated.txt): the combined hook above only runs inside the
+    # --recon branch.
+    if [[ "${recon_check}" != "yes" ]]; then
+        [[ "${fdnssnapshot_check}" == "yes" ]] && fdns_snapshot_run
+        [[ "${dnshistory_check}" == "yes" ]] && dns_history_run
     fi
     diff_artifacts
     build_llm_prompt

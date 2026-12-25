@@ -17,7 +17,7 @@ diff_locate_baseline(){
     local name="$1"
     [[ -z "${name}" ]] && return 0
     find "${output_dir}/${domain}" -mindepth 3 -maxdepth 5 -type f -name "${name}" 2>/dev/null \
-        | grep -v "/${date_recon}/" \
+        | grep -Ev "[/_]${date_recon}/" \
         | sort \
         | tail -n1
 }

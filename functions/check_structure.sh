@@ -42,10 +42,32 @@ create_directory_structure(){
     if [[ "${webapp_enum_check}" == "yes" && "${recon_check}" != "yes" && "${webapp_discovery_check}" != "yes" ]]; then
         only_webapp_enum="yes"
     fi
+    # Same reuse-mode reasoning for the DNS monitoring modules: -dh/-fs
+    # standalone (no --recon, no webapp_* phase) get their own run dir
+    # outputs/<domain>/{history,fdns}_YYYYMMDD instead of a recon_* one —
+    # a cron cycle on the same day as a manual recon must not collide on
+    # the run_id. The module functions point tmp_dir/report_dir at their
+    # own dirs; this branch only needs recon_dir/report_dir to exist so
+    # check_parameter_dependency() and the run log have a target.
+    local only_dns_monitor="no"
+    if [[ ( "${dnshistory_check}" == "yes" || "${fdnssnapshot_check}" == "yes" ) && \
+          "${recon_check}" != "yes" && "${webapp_discovery_check}" != "yes" && \
+          "${webapp_crawler_check}" != "yes" && "${webapp_scan_check}" != "yes" && \
+          "${webapp_enum_check}" != "yes" ]]; then
+        only_dns_monitor="yes"
+    fi
 
     if [ "${directory_structure}" == "domain" ]; then
         # Create all main dirs necessaries to report and recon for domain
-        if [[ "${webapp_discovery_check}" == "yes" && "${recon_check}" != "yes" ]] || [[ "${only_webapp_enum}" == "yes" ]]; then
+        if [[ "${only_dns_monitor}" == "yes" ]]; then
+            if [[ "${fdnssnapshot_check}" == "yes" ]]; then
+                recon_dir="${output_dir}/${domain}/fdns_${date_recon}"
+            else
+                recon_dir="${output_dir}/${domain}/history_${date_recon}"
+            fi
+            mkdir -p "${recon_dir}"/{log,tmp}
+            mkdir -p "${recon_dir}"/report/{scan/{nmap,nuclei,shodan},webapp/{aquatone,enum,params,tech,javascript}}
+        elif [[ "${webapp_discovery_check}" == "yes" && "${recon_check}" != "yes" ]] || [[ "${only_webapp_enum}" == "yes" ]]; then
             # Resume: pick the MOST RECENT recon_* dir that has a
             # domains_alive.txt. find's traversal order is unspecified, so
             # add `sort | tail -n1` — otherwise reuse could grab an old run.
@@ -141,6 +163,16 @@ create_directory_structure(){
 
     nuclei_scan_file="${nuclei_dir}/nuclei_scan.result"
     nuclei_web_fuzzing_file="${nuclei_dir}/nuclei_web_fuzzing.result"
+
+    # Standalone -dh/-fs run log lives in its own module dir, named after
+    # the module instead of the recon prefix (see only_dns_monitor above).
+    if [[ "${only_dns_monitor}" == "yes" ]]; then
+        if [[ "${fdnssnapshot_check}" == "yes" ]]; then
+            log_execution_file="${log_dir}/fdns_${date_recon}.log"
+        else
+            log_execution_file="${log_dir}/history_${date_recon}.log"
+        fi
+    fi
 
     # Record the exact invocation at the top of the log so each run is
     # self-describing and reproducible from the artifact alone (the same

@@ -153,3 +153,85 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
     domain, run_id, file, line_no UNINDEXED, content,
     tokenize = 'unicode61'
 );
+
+-- ─────────────────────────────────────────────────────────────────────
+-- Per-domain DNS monitoring modules (-dh|--dns-history, -fs|--fdns-snapshot)
+--
+-- These four tables are written by functions/dns_history.sh and
+-- functions/fdns_snapshot.sh, not by db_usage()'s CSV path. They exist so
+-- the collector can keep the equivalent of a per-domain SecurityTrails
+-- (host + record history) and a per-domain Rapid7 FDNS (dated forward-DNS
+-- snapshot) — see docs/dns-monitoring-modules-pt-br.md.
+--
+-- monitor_runs is deliberately NOT recon_runs: a module run must not
+-- become the dashboard's latest_run nor bump the recon counters. Every
+-- "active vs gone" answer is derived at query time by comparing the
+-- latest run_id in this table against the row's first/last_seen_run_id,
+-- same philosophy as `assets` (no stored status column).
+-- ─────────────────────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS monitor_runs (
+    domain      TEXT NOT NULL COLLATE NOCASE,
+    run_id      TEXT NOT NULL,          -- 'history_YYYYMMDD' | 'fdns_YYYYMMDD'
+    module      TEXT NOT NULL,          -- 'dns-history' | 'fdns-snapshot'
+    run_date    TEXT,
+    started_at  TEXT,
+    finished_at TEXT,
+    status      TEXT,                   -- 'running' | 'finished' | 'failed'
+    counters    TEXT,                   -- JSON: hosts/records or universe/resolved/wildcard_rows
+    PRIMARY KEY (domain, run_id),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+
+-- Module 1 (-dh): every FQDN ever observed for the domain, with
+-- first/last seen in run granularity.
+CREATE TABLE IF NOT EXISTS dns_history_hosts (
+    domain            TEXT NOT NULL COLLATE NOCASE,
+    fqdn              TEXT NOT NULL COLLATE NOCASE,
+    first_seen_run_id TEXT NOT NULL,
+    last_seen_run_id  TEXT NOT NULL,
+    first_seen_at     TEXT NOT NULL,
+    last_seen_at      TEXT NOT NULL,
+    source            TEXT,             -- 'observed' | 'recon' | 'ct'
+    PRIMARY KEY (domain, fqdn),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+
+-- Module 1 (-dh): every (fqdn, rrtype, value) ever resolved, with
+-- first/last seen. A record that stops being observed simply stops
+-- advancing last_seen_run_id; a changed value is a NEW row (the old one
+-- stays in history) — that is the DNS-history behaviour of a passive-DNS
+-- provider, without daily snapshots.
+CREATE TABLE IF NOT EXISTS dns_history_records (
+    domain            TEXT NOT NULL COLLATE NOCASE,
+    fqdn              TEXT NOT NULL COLLATE NOCASE,
+    rrtype            TEXT NOT NULL,    -- A|AAAA|CNAME|NS|MX|TXT|CAA|SOA
+    value             TEXT NOT NULL,
+    first_seen_run_id TEXT NOT NULL,
+    last_seen_run_id  TEXT NOT NULL,
+    first_seen_at     TEXT NOT NULL,
+    last_seen_at      TEXT NOT NULL,
+    PRIMARY KEY (domain, fqdn, rrtype, value),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_dns_history_records_domain ON dns_history_records(domain, fqdn);
+
+-- Module 2 (-fs): dated forward-DNS snapshot — one row per (name, rrtype,
+-- value) per snapshot_run_id. A snapshot is immutable per run (DELETE +
+-- INSERT inside one transaction for that run_id). wildcard=1 marks rows
+-- whose value is part of the zone's wildcard answer set (probed with
+-- random labels before enumeration) so they can be excluded from the
+-- "found FQDNs" view without losing the raw observation.
+CREATE TABLE IF NOT EXISTS fdns_snapshots (
+    domain          TEXT NOT NULL COLLATE NOCASE,
+    snapshot_run_id TEXT NOT NULL,      -- 'fdns_YYYYMMDD'
+    fqdn            TEXT NOT NULL COLLATE NOCASE,
+    rrtype          TEXT NOT NULL,
+    value           TEXT NOT NULL,
+    wildcard        INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (snapshot_run_id, fqdn, rrtype, value),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_fdns_snapshots_domain ON fdns_snapshots(domain, fqdn);

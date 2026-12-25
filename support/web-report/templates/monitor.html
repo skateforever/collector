@@ -1,0 +1,244 @@
+{% extends "base.html" %}
+{% block title %}DNS monitor · {{ target.domain }} · collector{% endblock %}
+{% block content %}
+<div class="mb-4 flex items-center justify-between flex-wrap gap-2">
+  <div>
+    <nav class="text-xs text-slate-500 dark:text-slate-400 mb-1">
+      <a href="/targets/{{ target.domain }}" class="hover:underline text-emerald-700 dark:text-emerald-400">{{ target.domain }}</a>
+      <span class="mx-1">/</span>
+      <span>DNS monitor</span>
+    </nav>
+    <h1 class="text-2xl font-bold">DNS monitoring <span class="text-base font-normal text-slate-500 dark:text-slate-400">(-dh history / -fs snapshot)</span></h1>
+  </div>
+  <a href="/targets/{{ target.domain }}" class="text-sm text-emerald-700 dark:text-emerald-400 hover:underline">← back to target</a>
+</div>
+
+<section class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+  <div class="bg-white dark:bg-slate-900 rounded-lg shadow p-3">
+    <div class="text-xs text-slate-500 dark:text-slate-400">History hosts</div>
+    <div class="text-xl font-semibold">{{ history_counts.total }}</div>
+  </div>
+  <div class="bg-white dark:bg-slate-900 rounded-lg shadow p-3">
+    <div class="text-xs text-slate-500 dark:text-slate-400">Active (latest history run)</div>
+    <div class="text-xl font-semibold text-emerald-700 dark:text-emerald-400">{{ history_counts.active }}</div>
+  </div>
+  <div class="bg-white dark:bg-slate-900 rounded-lg shadow p-3">
+    <div class="text-xs text-slate-500 dark:text-slate-400">Gone</div>
+    <div class="text-xl font-semibold text-red-700 dark:text-red-400">{{ history_counts.gone }}</div>
+  </div>
+  <div class="bg-white dark:bg-slate-900 rounded-lg shadow p-3">
+    <div class="text-xs text-slate-500 dark:text-slate-400">Module runs</div>
+    <div class="text-xl font-semibold">{{ module_runs|length }}</div>
+  </div>
+</section>
+
+<section class="bg-white dark:bg-slate-900 rounded-lg shadow overflow-hidden mb-6">
+  <div class="px-4 py-3 border-b dark:border-slate-700"><h2 class="font-semibold">Module runs</h2></div>
+  {% if module_runs %}
+  <div class="overflow-x-auto">
+  <table class="w-full text-sm">
+    <thead class="text-xs uppercase text-slate-500 dark:text-slate-400 border-b dark:border-slate-700">
+      <tr>
+        <th class="text-left px-4 py-2">Module</th>
+        <th class="text-left px-4 py-2">Run</th>
+        <th class="text-left px-4 py-2">Status</th>
+        <th class="text-left px-4 py-2">Counters</th>
+        <th class="text-left px-4 py-2">Finished</th>
+        <th class="text-left px-4 py-2">Artifacts</th>
+      </tr>
+    </thead>
+    <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+      {% for r in module_runs %}
+      <tr>
+        <td class="px-4 py-1.5 font-mono">{{ r.module }}</td>
+        <td class="px-4 py-1.5 font-mono">{{ r.run_id }}</td>
+        <td class="px-4 py-1.5">{{ r.status or '—' }}</td>
+        <td class="px-4 py-1.5 font-mono text-xs break-all">{{ r.counters or '—' }}</td>
+        <td class="px-4 py-1.5 text-xs">{{ r.finished_at|fmt_dt }}</td>
+        <td class="px-4 py-1.5 text-xs">
+          {% for k, spec in monitor_kinds.items() %}
+            {% if r.run_id.startswith(spec.module ~ '_') %}
+            <a class="underline text-emerald-700 dark:text-emerald-400 mr-2"
+               href="/targets/{{ target.domain }}/monitor/{{ r.run_id }}/{{ k }}">{{ k }}</a>
+            {% endif %}
+          {% endfor %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <div class="px-4 py-8 text-center text-slate-500 dark:text-slate-400 text-sm">
+    No monitor runs yet for this target — run <code>collector -d {{ target.domain }} -dh</code> and/or <code>-fs</code> (cron-friendly).
+  </div>
+  {% endif %}
+</section>
+
+<section class="bg-white dark:bg-slate-900 rounded-lg shadow overflow-hidden mb-6">
+  <div class="px-4 py-3 border-b dark:border-slate-700 flex items-center justify-between flex-wrap gap-2">
+    <h2 class="font-semibold">Host history (-dh)</h2>
+    {% if latest_history %}<span class="text-xs text-slate-500 dark:text-slate-400">latest: <code>{{ latest_history.run_id }}</code></span>{% endif %}
+  </div>
+  {% if latest_history %}
+  <form method="get" class="px-4 py-3 border-b dark:border-slate-700 flex flex-wrap gap-3 items-end">
+    <label class="flex flex-col text-xs text-slate-600 dark:text-slate-300">Host contains
+      <input name="q" value="{{ q }}" placeholder="e.g. api"
+             class="border dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 rounded px-2 py-1 text-sm w-56">
+    </label>
+    <label class="flex flex-col text-xs text-slate-600 dark:text-slate-300">Status
+      <select name="status" class="border dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 rounded px-2 py-1 text-sm">
+        <option value="all" {% if status == 'all' %}selected{% endif %}>all ({{ history_counts.total }})</option>
+        <option value="active" {% if status == 'active' %}selected{% endif %}>active ({{ history_counts.active }})</option>
+        <option value="gone" {% if status == 'gone' %}selected{% endif %}>gone ({{ history_counts.gone }})</option>
+      </select>
+    </label>
+    <button class="bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white text-sm px-3 py-1.5 rounded">Apply</button>
+    <span class="text-xs text-slate-500 dark:text-slate-400">{{ hosts_total }} host(s) · page {{ page }} / {{ hosts_pages }}</span>
+  </form>
+  {% if hosts %}
+  <div class="overflow-x-auto">
+  <table class="w-full text-sm font-mono">
+    <thead class="text-xs uppercase text-slate-500 dark:text-slate-400 border-b dark:border-slate-700">
+      <tr>
+        <th class="text-left px-4 py-2">fqdn</th>
+        <th class="text-left px-4 py-2">first seen</th>
+        <th class="text-left px-4 py-2">last seen</th>
+        <th class="text-left px-4 py-2">state</th>
+        <th class="text-left px-4 py-2">source</th>
+      </tr>
+    </thead>
+    <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+      {% for h in hosts %}
+      <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+        <td class="px-4 py-1.5 break-all"><a class="underline text-emerald-700 dark:text-emerald-400" href="?host={{ h.fqdn|urlencode }}&status={{ status }}&q={{ q|urlencode }}">{{ h.fqdn }}</a></td>
+        <td class="px-4 py-1.5 text-xs">{{ h.first_seen_run_id }}</td>
+        <td class="px-4 py-1.5 text-xs">{{ h.last_seen_run_id }}</td>
+        <td class="px-4 py-1.5 text-xs">{% if h.last_seen_run_id == latest_history.run_id %}active{% else %}gone{% endif %}</td>
+        <td class="px-4 py-1.5 text-xs">{{ h.source or '—' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if hosts_pages > 1 %}
+  <nav class="flex items-center justify-between px-4 py-2 border-t dark:border-slate-700 text-sm">
+    <span class="text-xs text-slate-500 dark:text-slate-400">Page {{ page }} of {{ hosts_pages }}</span>
+    <div class="flex gap-2 text-xs">
+      {% if page > 1 %}<a class="px-2 py-1 border dark:border-slate-600 rounded" href="?page={{ page - 1 }}&status={{ status }}&q={{ q|urlencode }}&host={{ host_sel|urlencode }}">Prev</a>{% endif %}
+      {% if page < hosts_pages %}<a class="px-2 py-1 border dark:border-slate-600 rounded" href="?page={{ page + 1 }}&status={{ status }}&q={{ q|urlencode }}&host={{ host_sel|urlencode }}">Next</a>{% endif %}
+    </div>
+  </nav>
+  {% endif %}
+  {% elif latest_history %}
+  <div class="px-4 py-8 text-center text-slate-500 dark:text-slate-400 text-sm">No hosts match this filter.</div>
+  {% endif %}
+  {% else %}
+  <div class="px-4 py-8 text-center text-slate-500 dark:text-slate-400 text-sm">No finished <code>-dh</code> run yet.</div>
+  {% endif %}
+</section>
+
+{% if host_sel %}
+<section class="bg-white dark:bg-slate-900 rounded-lg shadow overflow-hidden mb-6">
+  <div class="px-4 py-3 border-b dark:border-slate-700 flex items-center justify-between flex-wrap gap-2">
+    <h2 class="font-semibold">Record history · <span class="font-mono text-sm">{{ host_sel }}</span></h2>
+    <a href="?status={{ status }}&q={{ q|urlencode }}" class="text-xs text-emerald-700 dark:text-emerald-400 hover:underline">clear host</a>
+  </div>
+  {% if records %}
+  <div class="overflow-x-auto">
+  <table class="w-full text-sm font-mono">
+    <thead class="text-xs uppercase text-slate-500 dark:text-slate-400 border-b dark:border-slate-700">
+      <tr>
+        <th class="text-left px-4 py-2">rrtype</th>
+        <th class="text-left px-4 py-2">value</th>
+        <th class="text-left px-4 py-2">first seen</th>
+        <th class="text-left px-4 py-2">last seen</th>
+      </tr>
+    </thead>
+    <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+      {% for rec in records %}
+      <tr>
+        <td class="px-4 py-1.5">{{ rec.rrtype }}</td>
+        <td class="px-4 py-1.5 break-all">{{ rec.value }}</td>
+        <td class="px-4 py-1.5 text-xs">{{ rec.first_seen_run_id }}</td>
+        <td class="px-4 py-1.5 text-xs">{{ rec.last_seen_run_id }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <div class="px-4 py-6 text-center text-slate-500 dark:text-slate-400 text-sm">No records recorded for this host.</div>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="bg-white dark:bg-slate-900 rounded-lg shadow overflow-hidden">
+  <div class="px-4 py-3 border-b dark:border-slate-700 flex items-center justify-between flex-wrap gap-2">
+    <h2 class="font-semibold">FDNS snapshots (-fs)</h2>
+    {% if latest_fdns %}<span class="text-xs text-slate-500 dark:text-slate-400">latest: <code>{{ latest_fdns.run_id }}</code></span>{% endif %}
+  </div>
+  {% if snapshot_runs %}
+  <form method="get" class="px-4 py-3 border-b dark:border-slate-700 flex flex-wrap gap-3 items-end">
+    <input type="hidden" name="status" value="{{ status }}">
+    <label class="flex flex-col text-xs text-slate-600 dark:text-slate-300">Snapshot
+      <select name="snapshot" class="border dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 rounded px-2 py-1 text-sm">
+        {% for r in snapshot_runs %}
+        <option value="{{ r.run_id }}" {% if r.run_id == snapshot_sel %}selected{% endif %}>{{ r.run_id }} ({{ r.status or '—' }})</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="flex flex-col text-xs text-slate-600 dark:text-slate-300">FQDN contains
+      <input name="sq" value="{{ snapshot_q }}" placeholder="e.g. mail"
+             class="border dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 rounded px-2 py-1 text-sm w-56">
+    </label>
+    <label class="flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300">
+      <input type="checkbox" name="wildcard" value="1" {% if include_wildcard %}checked{% endif %}> include wildcard rows
+    </label>
+    <button class="bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white text-sm px-3 py-1.5 rounded">Show</button>
+    {% if snapshot_sel %}<span class="text-xs text-slate-500 dark:text-slate-400">{{ snapshot_total }} row(s) · wildcard total {{ snapshot_counts.wildcard }} · page {{ snapshot_page }} / {{ snapshot_pages }}</span>{% endif %}
+  </form>
+  {% if snapshot_sel %}
+    {% if snapshot_rows %}
+    <div class="overflow-x-auto">
+    <table class="w-full text-sm font-mono">
+      <thead class="text-xs uppercase text-slate-500 dark:text-slate-400 border-b dark:border-slate-700">
+        <tr>
+          <th class="text-left px-4 py-2">fqdn</th>
+          <th class="text-left px-4 py-2">rrtype</th>
+          <th class="text-left px-4 py-2">value</th>
+          <th class="text-left px-4 py-2">wildcard</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+        {% for s in snapshot_rows %}
+        <tr>
+          <td class="px-4 py-1.5 break-all">{{ s.fqdn }}</td>
+          <td class="px-4 py-1.5">{{ s.rrtype }}</td>
+          <td class="px-4 py-1.5 break-all">{{ s.value }}</td>
+          <td class="px-4 py-1.5">{{ 'yes' if s.wildcard else 'no' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% if snapshot_pages > 1 %}
+    <nav class="flex items-center justify-between px-4 py-2 border-t dark:border-slate-700 text-xs">
+      <span class="text-slate-500 dark:text-slate-400">Page {{ snapshot_page }} of {{ snapshot_pages }}</span>
+      <div class="flex gap-2">
+        {% if snapshot_page > 1 %}<a class="px-2 py-1 border dark:border-slate-600 rounded" href="?snapshot={{ snapshot_sel }}&sq={{ snapshot_q|urlencode }}&spage={{ snapshot_page - 1 }}{% if include_wildcard %}&wildcard=1{% endif %}&status={{ status }}">Prev</a>{% endif %}
+        {% if snapshot_page < snapshot_pages %}<a class="px-2 py-1 border dark:border-slate-600 rounded" href="?snapshot={{ snapshot_sel }}&sq={{ snapshot_q|urlencode }}&spage={{ snapshot_page + 1 }}{% if include_wildcard %}&wildcard=1{% endif %}&status={{ status }}">Next</a>{% endif %}
+      </div>
+    </nav>
+    {% endif %}
+    {% else %}
+    <div class="px-4 py-8 text-center text-slate-500 dark:text-slate-400 text-sm">No rows for this snapshot/filter.</div>
+    {% endif %}
+  {% else %}
+  <div class="px-4 py-6 text-center text-slate-500 dark:text-slate-400 text-sm">Pick a snapshot above to browse its rows.</div>
+  {% endif %}
+  {% else %}
+  <div class="px-4 py-8 text-center text-slate-500 dark:text-slate-400 text-sm">No finished <code>-fs</code> snapshot yet.</div>
+  {% endif %}
+</section>
+{% endblock %}

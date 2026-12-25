@@ -161,6 +161,16 @@ execução (hits do ASN/PTR sweep e hits confirmados de vhost_probe são
 reresolvidos e mesclados em `domains_found.txt`/`domains_alive.txt` antes das
 etapas de webapp rodarem).
 
+Com `-dh|--dns-history` e/ou `-fs|--fdns-snapshot`, os módulos de
+monitoramento DNS entram no pipeline logo **após** `joining_subdomains()` e
+antes de `diff_domains()`/`organizing_subdomains()`: `fdns_snapshot_run()`
+primeiro, `dns_history_run()` depois, e `dns_history_seed_recon()` mesclando
+o que os dois conhecem em `domains_found.txt`, para que esses nomes passem
+pela resolução, infra, takeover, vhost e webapp do mesmo run (§4.1). Sem
+`-r`, os mesmos módulos rodam sozinhos (modo cron) e gravam em
+`outputs/<domain>/{history,fdns}_YYYYMMDD/` e nas tabelas próprias — nunca
+viram `latest_run` do dashboard.
+
 ## 4. Sequência de execução ponta a ponta
 
 Uma execução única de
@@ -265,6 +275,52 @@ parasse.
 `domains_without_resolution.txt` (o próprio input do takeover), o que
 esconderia esses hosts do takeover inteiramente se ele rodasse depois.
 
+### 4.1 Monitoramento DNS contínuo (`-dh` / `-fs`)
+
+Os dois módulos são **por domínio** (1 domínio por invocação, pensados para
+cron) e independentes do recon — as mesmas funções rodam sozinhas ou
+combinadas com `-r|--recon`, gravando em diretórios próprios e em tabelas
+próprias (nunca em `recon_runs`).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Op as Operador / cron
+    participant Orc as domains_recon.sh
+    participant DNS as DNS autoritativo / crt.sh
+    participant DB as SQLite (collector-results)
+    participant FS as outputs/&lt;domínio&gt;/
+
+    alt standalone (só -dh / -fs, sem -r)
+        Op->>Orc: collector -d example.com -dh / -fs
+        Orc->>FS: create_directory_structure → {fdns,history}_YYYYMMDD/
+    else combinado com -r (dentro do recon)
+        Op->>Orc: collector -d example.com -r -dh -fs
+        Orc->>Orc: subdomains_recon() → joining_subdomains() → domains_found.txt
+    end
+    opt -fs|--fdns-snapshot (sempre antes do -dh)
+        Orc->>DNS: probe de wildcard (labels aleatórios A/AAAA/CNAME)
+        Orc->>DNS: crt.sh + NSEC walk/AXFR + resolução do universo
+        Orc->>FS: fdns_snapshot.tsv · fdns_snapshot_all.tsv · fdns_snapshot_diff.txt
+        Orc->>DB: tx: monitor_runs (fdns_YYYYMMDD) + fdns_snapshots (substitui o snapshot do dia)
+    end
+    opt -dh|--dns-history
+        Orc->>DNS: resolve A/AAAA/CNAME de cada nome conhecido + registros de apex
+        Orc->>FS: dns_history_YYYYMMDD.txt · dns_history_changes.txt
+        Orc->>DB: tx: monitor_runs (history_YYYYMMDD) + dns_history_hosts + dns_history_records
+    end
+    opt combinado com -r
+        Orc->>DB: dns_history_seed_recon() lê dns_history_hosts + fdns_snapshots (wildcard=0)
+        Orc->>Orc: hosts mesclados em domains_found.txt antes de diff_domains()/organizing_subdomains()
+    end
+    Orc-->>Op: Monitor Summary (standalone) / Run Summary (recon)
+```
+
+- **Idempotente por dia:** `run_id` é `history_YYYYMMDD`/`fdns_YYYYMMDD`; repetir no mesmo dia atualiza no lugar (`first_seen_run_id` nunca regride, `last_seen_run_id` avança; o snapshot do dia é substituído dentro de uma transação).
+- **Ativo/desaparecido é derivado, não armazenado:** compara-se o último `run_id` do módulo com `first_seen_run_id`/`last_seen_run_id` — mesma filosofia de `assets`.
+- **Ordem no combinado:** `-fs` antes de `-dh` (o universo do snapshot alimenta o histórico), ambos antes do seed e de `organizing_subdomains()` — ver §3.
+- **Nunca passam pelo CSV do `db_usage()`:** cada módulo faz as suas próprias transações contra o schema (§10.5).
+
 ## 5. Consumo pós-execução (leituras do dashboard & MCP)
 
 Depois que uma execução grava no banco e em `outputs/`, os dois serviços
@@ -274,6 +330,17 @@ explícita do operador (`POST /targets/delete`, mesmo efeito de
 `-dd|--delete-domains`; ver §5 no manual de uso) — esse é seu único caminho
 de escrita, faz commit da exclusão no banco antes de remover
 `outputs/<domain>/`, e nenhum caminho de leitura escreve.
+
+Cada target também tem a página `/targets/<domain>/monitor`, que lê as
+tabelas dos módulos (`monitor_runs`, `dns_history_hosts`,
+`dns_history_records`, `fdns_snapshots`): runs de módulo com
+status/contadores, histórico de hosts com filtro `all|active|gone` + busca,
+registros por host e snapshots FDNS por data (com opção de incluir
+wildcard). No MCP, seis tools expõem os mesmos dados (`list_monitor_runs`,
+`get_dns_history`, `list_fdns_snapshots`, `get_fdns_snapshot`,
+`list_monitor_artifact_kinds`, `get_monitor_artifact`), e os artefatos saem
+por `/targets/<domain>/monitor/<run_id>/<kind>` via `MONITOR_ARTIFACT_KINDS`
+(whitelist própria espelhada em `app.py`/`collector-mcp.py` — §10.6).
 
 ```mermaid
 sequenceDiagram
@@ -411,6 +478,19 @@ sequenceDiagram
 
 ```
 <domínio>/
+├── history_YYYYMMDD/                        módulo -dh (standalone ou combinado no recon)
+│   ├── log/history_YYYYMMDD.log
+│   ├── tmp/
+│   └── report/
+│       ├── dns_history_YYYYMMDD.txt         registros resolvidos no run (fqdn<TAB>rrtype<TAB>value)
+│       └── dns_history_changes.txt          novos/desaparecidos vs. run anterior do módulo
+├── fdns_YYYYMMDD/                           módulo -fs (standalone ou combinado no recon)
+│   ├── log/fdns_YYYYMMDD.log
+│   ├── tmp/
+│   └── report/
+│       ├── fdns_snapshot_all.tsv            snapshot inteiro (fqdn<TAB>rrtype<TAB>value<TAB>wildcard)
+│       ├── fdns_snapshot.tsv                só linhas wildcard=0
+│       └── fdns_snapshot_diff.txt           novos/desaparecidos vs. snapshot anterior
 └── recon_YYYYMMDD/
     ├── log/recon_YYYYMMDD.log
     ├── tmp/                                       arquivos intermediários
@@ -604,6 +684,11 @@ no mesmo formato de todo outro arquivo em `sources/`. **Regra prática**: se
 uma função precisa ser chamável depois que `subdomains_recon()` retorna, ela
 pertence a `functions/`, nunca a `sources/`, não importa quão relacionada
 esteja aos dados daquela fonte.
+Os módulos de monitoramento (`-dh`/`-fs`:
+`functions/dns_history.sh`, `functions/fdns_snapshot.sh`) seguem a mesma
+regra — vivem em `functions/`, não em `sources/`, porque são etapas
+orquestradas (standalone ou dentro do recon), não fontes que depositam um
+arquivo em `tmp_dir`.
 
 ### 10.4 Os arquivos compartilhados do pipeline de subdomínios
 
@@ -648,6 +733,40 @@ CREATE TABLE recon_runs (
 );
 ```
 
+Os módulos de monitoramento (`-dh`/`-fs`) **não** passam por esse CSV: cada
+um grava as suas tabelas numa transação própria (`db_exec` com `.bail on`/
+`BEGIN IMMEDIATE`), reaplicando o schema via `db_ensure()` no início do run
+(as tabelas entram sozinhas em bancos antigos). `monitor_runs` fica separada
+de `recon_runs` para nunca virar `latest_run` no dashboard, e
+ativo/desaparecido não é coluna — é derivado na consulta comparando o
+último `run_id` do módulo com `first_seen_run_id`/`last_seen_run_id`:
+
+```sql
+CREATE TABLE monitor_runs (
+    domain, run_id, module, run_date, started_at, finished_at, status, counters,
+    PRIMARY KEY (domain, run_id),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+CREATE TABLE dns_history_hosts (
+    domain, fqdn, first_seen_run_id, last_seen_run_id, first_seen_at, last_seen_at, source,
+    PRIMARY KEY (domain, fqdn),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+CREATE TABLE dns_history_records (
+    domain, fqdn, rrtype, value, first_seen_run_id, last_seen_run_id, first_seen_at, last_seen_at,
+    PRIMARY KEY (domain, fqdn, rrtype, value),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+CREATE TABLE fdns_snapshots (
+    domain, snapshot_run_id, fqdn, rrtype, value, wildcard,
+    PRIMARY KEY (snapshot_run_id, fqdn, rrtype, value),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+```
+
+`db_delete_domains()` apaga essas quatro tabelas explicitamente (além do
+cascade de `targets`).
+
 **Se sua integração adiciona uma nova métrica contável** (ex. uma nova
 severidade de finding, uma nova contagem de artefato), ela precisa aparecer
 em três lugares que têm que ficar sincronizados — `db_usage()` até confere o
@@ -685,6 +804,13 @@ sem app Flask/contexto de requisição):
 Um novo arquivo de artefato que sua integração grava é invisível a ambos os
 consumidores até que uma entrada seja adicionada em **ambas** as cópias
 desse mapa — veja [§13](#13-expondo-um-novo-artefato-no-dashboardmcp).
+Os artefatos dos módulos de monitoramento (`dns_history_YYYYMMDD.txt`,
+`dns_history_changes.txt`, `fdns_snapshot*.tsv`, `fdns_snapshot_diff.txt`)
+seguem a mesma mecânica numa whitelist separada — `MONITOR_ARTIFACT_KINDS`,
+espelhada em `app.py` e `collector-mcp.py` — servida em
+`/targets/<domain>/monitor/<run_id>/<kind>`, com `run_id` validado por regex
+(`^(history|fdns)_\d{8}$`) e o `kind` obrigado a pertencer ao módulo daquele
+run.
 
 ## 11. Integrando uma fonte OSINT (`sources/*.sh`)
 

@@ -66,6 +66,8 @@ reset_vars(){
     unset args_count
     unset watch_check
     unset recon_replay_args
+    unset dnshistory_check
+    unset fdnssnapshot_check
 }
 
 # scan_js_secrets and scan_js_params moved to scans/js_scans.sh.
@@ -149,6 +151,26 @@ count_lines(){
     [[ -s "$1" ]] && wc -l < "$1" || echo 0
 }
 
+# run_summary_dns_monitor — closing line for a standalone -dh/-fs run.
+# run_summary() above is built around the recon counters (domains_found,
+# infra_ipv4, nuclei results), which a monitor-only run does not produce;
+# this one reports the module rows the run just wrote to monitor_runs.
+run_summary_dns_monitor(){
+    local rows line
+    rows="$(db_exec "${collector_db}" \
+        "SELECT module||': '||run_id||' — '||COALESCE(counters,'-')||' ('||COALESCE(status,'-')||')' FROM monitor_runs WHERE domain='$(sql_escape "${domain}")' AND run_id IN ('history_${date_recon}','fdns_${date_recon}') ORDER BY run_id;" \
+        2>/dev/null)"
+    echo -e "${yellow}$(date +"%d/%m/%Y %H:%M")${reset} ${red}>>${reset} Monitor Summary:"
+    if [[ -n "${rows}" ]]; then
+        while IFS= read -r line; do
+            [[ -z "${line}" ]] && continue
+            echo -e "\t\t      * ${line}"
+        done <<< "${rows}"
+    fi
+    echo -e "\t\t      * Duration:          $((SECONDS / 60))m $((SECONDS % 60))s"
+}
+
+# run_summary — end-of-run summary + notify
 run_summary(){
     local summary_target="${1:-${domain}}"
     local n_found n_alive n_ips n_webapps n_findings
@@ -286,7 +308,7 @@ dig_safe(){
     [[ -z "${hostname}" ]] && return 1
 
     local -a dig_type_args=("${record_type}" "${hostname}")
-    [[ "${record_type^^}" == "PTR" ]] && dig_type_args=(-x "${hostname}")
+    [[ "${record_type}" == "PTR" || "${record_type}" == "ptr" ]] && dig_type_args=(-x "${hostname}")
 
     # +time=2: 2-second timeout
     # +tries=1: single attempt (no retry)
@@ -319,4 +341,59 @@ dig_safe(){
 # dig_timeout AXFR "${domain}" "@${ns_ip}".
 dig_timeout(){
     dig +time=2 +tries=1 "$@" 2>/dev/null | grep -vE '^;;'
+}
+
+# dns_resolve_tsv — bulk-resolve a one-per-line host list into TSV rows
+# `fqdn<TAB>rrtype<TAB>value` (lowercased names, trailing dot stripped,
+# sorted, deduped). Shared by the two DNS monitoring modules
+# (functions/dns_history.sh, functions/fdns_snapshot.sh) so the
+# "name -> records" pass exists once. Same shape as organizing_subdomains'
+# own resolver loop: dig_safe per record type, 16 hosts in flight.
+# Usage: dns_resolve_tsv <hosts_file> <out_tsv> [rrtypes]
+dns_resolve_tsv(){
+    local hosts_file="$1"
+    local out_tsv="$2"
+    local rrtype="${3:-A AAAA CNAME}"
+    local resdir out idx=0 h rt v
+    : > "${out_tsv}"
+    [[ -s "${hosts_file}" ]] || return 0
+    resdir="$(mktemp -d "${tmp_dir:-/tmp}/resolve_tsv.XXXXXX")" || return 1
+    while IFS= read -r h; do
+        [[ -z "${h}" ]] && continue
+        (
+            out="${resdir}/r_${idx}.tmp"
+            for rt in ${rrtype}; do
+                while IFS= read -r v; do
+                    [[ -z "${v}" ]] && continue
+                    v="${v//$'\t'/ }"
+                    printf '%s\t%s\t%s\n' "${h}" "${rt}" "${v}" >> "${out}"
+                done < <(dig_safe "${rt}" "${h}")
+            done
+        ) &
+        idx=$((idx + 1))
+        [ $((idx % 16)) -eq 0 ] && wait 2>/dev/null
+    done < "${hosts_file}"
+    wait 2>/dev/null
+    cat "${resdir}"/r_*.tmp 2>/dev/null \
+        | awk -F'\t' '{gsub(/\.$/,"",$1); gsub(/\.$/,"",$3); printf "%s\t%s\t%s\n", tolower($1), toupper($2), tolower($3)}' \
+        | sort -u > "${out_tsv}"
+    rm -rf "${resdir}"
+}
+
+# dns_apex_records_tsv — zone-level records (NS/MX/TXT/CAA/SOA) for the
+# domain apex, same `fqdn<TAB>rrtype<TAB>value` shape as dns_resolve_tsv.
+# Usage: dns_apex_records_tsv <zone> <out_tsv>
+dns_apex_records_tsv(){
+    local zone="$1"
+    local out_tsv="$2"
+    local rt v
+    : > "${out_tsv}"
+    for rt in NS MX TXT CAA SOA; do
+        while IFS= read -r v; do
+            [[ -z "${v}" ]] && continue
+            v="${v//$'\t'/ }"
+            printf '%s\t%s\t%s\n' "${zone}" "${rt}" "${v}" >> "${out_tsv}"
+        done < <(dig_safe "${rt}" "${zone}")
+    done
+    sort -u -o "${out_tsv}" "${out_tsv}"
 }

@@ -553,7 +553,7 @@ joining_subdomains(){
             # source (Shodan's own "hostnames" field, built from TLS
             # cert SANs, not just live DNS) can return a hostname that
             # CONTAINS "domain.domain" without ending there, e.g.
-            # "mail.c6bank.com.c6bank.com.br" (confirmed non-resolving,
+            # "mail.example.com.example.com.br" (confirmed non-resolving,
             # real noise, not something collector itself constructed).
             # With the old unanchored grep, that line's mere presence
             # kept the condition true forever while the end-anchored sed

@@ -15,6 +15,7 @@ This README covers day-to-day usage. Everything else — the full usage manual, 
 | [`docs/CONTRIBUTING-en-us.md`](docs/CONTRIBUTING-en-us.md) / [`pt-br`](docs/CONTRIBUTING-pt-br.md) | Collaboration playbook: the extension-point contract as review checklist, done-criteria, and session handoff practices |
 | [`docs/CONTRIBUTING-en-us.html`](docs/CONTRIBUTING-en-us.html) / [`pt-br`](docs/CONTRIBUTING-pt-br.html) | Browser version of the playbook above, nice to view in a plain browser |
 | [`docs/securitytrails-rapid7-en-us.md`](docs/securitytrails-rapid7-en-us.md) / [`pt-br`](docs/securitytrails-rapid7-pt-br.md) | SecurityTrails, Rapid7 FDNS and collector compared: what each one is, storage cost to build an equivalent, and which one to use for pentesting |
+| [`docs/dns-monitoring-modules-en-us.md`](docs/dns-monitoring-modules-en-us.md) / [`pt-br`](docs/dns-monitoring-modules-pt-br.md) | Implementation plan for the two per-domain cron modules: `-dh` DNS history and `-fs` FQDN snapshot |
 
 ## Quick start
 
@@ -187,13 +188,22 @@ The hook calls `collector-docker --image build-only` internally.
 |------|-------------|
 | `-s \| --subdomain-brute <file[,file]>` | Additional wordlists for DNS brute-force via gobuster + dnssearch. |
 
+### DNS monitoring (per-domain, cron-friendly)
+
+| Flag | Description |
+|------|-------------|
+| `-dh \| --dns-history` | Per-domain DNS history module (`functions/dns_history.sh`): resolves every name already known for the domain and keeps host + record history (first/last seen per run, new/gone) in `collector-results` (`monitor_runs`, `dns_history_hosts`, `dns_history_records`), with artifacts under `outputs/<domain>/history_YYYYMMDD/report/` (`dns_history_YYYYMMDD.txt`, `dns_history_changes.txt`). Only with `-d`; standalone (cron: `collector-docker -d example.com -dh`) or combined with `-r` (then it runs inside the recon, right after `joining_subdomains` and before resolution, seeding `domains_found.txt`). |
+| `-fs \| --fdns-snapshot` | Per-domain FDNS snapshot module (`functions/fdns_snapshot.sh`): builds the name universe (history + last recon lists + crt.sh + `dns_wordlists` + NSEC walk/zone transfer), probes the zone wildcard with random labels, resolves everything into `fdns_snapshots` and writes `outputs/<domain>/fdns_YYYYMMDD/report/fdns_snapshot.tsv`, `fdns_snapshot_all.tsv` and `fdns_snapshot_diff.txt` (new/gone vs previous snapshot). Only with `-d`; standalone or combined with `-r` (then it runs inside the recon, right after `joining_subdomains` and before resolution, seeding `domains_found.txt`). |
+
+See [`docs/dns-monitoring-modules-pt-br.md`](docs/dns-monitoring-modules-pt-br.md) (EN: [`en-us`](docs/dns-monitoring-modules-en-us.md)) for the data model, cron recipe and worked example.
+
 ### Scope filtering
 
 | Flag | Description |
 |------|-------------|
 | `-ed \| --exclude-domains <d1,d2>` | Comma-separated subdomains to exclude from results. Used with `-d`. |
 | `-el \| --exclude-domain-list <file>` | File of subdomains to exclude. Used with `-d` or `-dl`. |
-| `-dd \| --delete-domains <d1,d2>` | Deletes one or more domains from `collector-results` (`targets`, `recon_runs`, `findings`, `assets`, `search_index`) and removes `outputs/<domain>/` completely. Comma-separated domains; may be repeated. Must be used alone. |
+| `-dd \| --delete-domains <d1,d2>` | Deletes one or more domains from `collector-results` (`targets`, `recon_runs`, `findings`, `assets`, `search_index`, `monitor_runs`, `dns_history_hosts`, `dns_history_records`, `fdns_snapshots`) and removes `outputs/<domain>/` completely. Comma-separated domains; may be repeated. Must be used alone. |
 
 ### Dashboard control
 
@@ -308,6 +318,19 @@ Drop-in scheduling files are in `support/templates/`:
 
 Both use `collector-docker` — each run fires an ephemeral container. Results persist via the `/opt/collector/outputs` volume. Per-target `flock` prevents overlapping runs for the same domain when triggered by cron or timers.
 
+## Tests and CI
+
+Automated checks live in `tests/` — pure bash, bash 3.2 / Linux compatible, no Docker daemon and no network; every test writes only to a per-test `mktemp -d` (never `outputs/` or `support/database`):
+
+```bash
+bash tests/run_tests.sh                        # whole suite
+bash tests/run_tests.sh tests/test_cli.sh      # one file
+```
+
+Coverage: `collector-docker` help/validation with a stub `docker`, the option registry in `functions/menu.sh` + usage text, `check_parameter_conflicts` rules, config defaults, results schema/DB helpers (`db_delete_domains`, FK cascade), DNS monitoring helpers (`-dh`/`-fs` run dirs, recon seeding, run summary), diff/utils helpers, and a bash 3.2 portability gate for the host-sourced files.
+
+`.github/workflows/ci.yml` runs on every push/PR: `bash -n` over all scripts + `conf.d/*.conf`, shellcheck (production `--severity=error` excluding the pre-existing `SC2145,SC2068,SC2261`; tests `--severity=warning`), and the suite on Linux plus a `macos-latest` job under `/bin/bash` 3.2.
+
 ## APIs and tools used
 
 **Subdomain sources (partial list — the full inventory is the 67 modules under `sources/`):** alienvault, builtwith, certspotter, commoncrawl, crt.sh, dnsdumpster, hackertarget, rapiddns, securitytrails, shodan, virustotal, webarchive, whoisxmlapi
@@ -421,6 +444,8 @@ Flask + HTMX dashboard at `http://0.0.0.0:8001` by default — **on-demand only*
 ```bash
 collector-docker -d example.com --recon --webapp-discovery --webapp-short-detection --report-up
 ```
+
+Each target page also carries a **DNS monitor** section (`/targets/<domain>/monitor`) with the `-dh`/`-fs` module runs, host/record history (active vs gone) and FDNS snapshots.
 
 The Dashboard `Targets — latest run` table lets you select one or more domains and delete them after confirmation; deletion removes every DB row for the domain and its complete `outputs/<domain>/` directory (the same action as `-dd|--delete-domains` on the CLI).
 

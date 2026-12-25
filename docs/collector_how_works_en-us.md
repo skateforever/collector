@@ -41,7 +41,9 @@ collector/
 │   ├── sequence-diagram-en-us.html     browser version of the guide above (inline SVG)
 │   ├── sequence-diagram-pt-br.html     Portuguese mirror
 │   ├── securitytrails-rapid7-en-us.md  SecurityTrails, Rapid7 FDNS and collector: what each one is and which to use for pentesting
-│   └── securitytrails-rapid7-pt-br.md  Portuguese mirror of the document above
+│   ├── securitytrails-rapid7-pt-br.md  Portuguese mirror of the document above
+│   ├── dns-monitoring-modules-en-us.md plan for the per-domain DNS monitoring modules (-dh and -fs) meant for cron
+│   └── dns-monitoring-modules-pt-br.md Portuguese mirror of the plan above
 │
 ├── collector                           main Bash script (container entrypoint)
 ├── collector-docker                    host wrapper: injects -v always, -p only with --report-up,
@@ -83,7 +85,9 @@ collector/
 │   ├── cloudflare_tunnel.sh            cloudflared quick-tunnel for the dashboard (opt-in)
 │   ├── db_usage.sh                     idempotent SQLite ingestion of the per-run history CSV
 │   ├── llm_prompt.sh                   build_llm_prompt + llm_emit_artifact (LLM bundle builder)
-│   └── llm_json.sh                     build_llm_json (collector-report-<target>.json for LLM/API consumption)
+│   ├── llm_json.sh                     build_llm_json (collector-report-<target>.json for LLM/API consumption)
+│   ├── dns_history.sh                  -dh module: per-domain DNS history (hosts + records, first/last seen in monitor_runs)
+│   └── fdns_snapshot.sh               -fs module: per-domain FDNS snapshot (universe + wildcard + diff)
 │
 ├── scans/                              scanners invoked by the recon pipelines
 │   ├── nmap.sh                         port scan
@@ -156,6 +160,12 @@ collector/
 │           ├── README.md               setup guide for each provider
 │           └── MIGRATION.md            migration guide from legacy notify system
 │
+├── tests/                              automated suite in pure bash (bash 3.2/Linux, no Docker and no network)
+│   ├── run_tests.sh                    runner — `bash tests/run_tests.sh [tests/test_X.sh ...]`
+│   ├── lib.sh                          helpers (t_fail/assert_eq/assert_contains/assert_rc/t_tmpdir/load_env/t_db_env)
+│   └── test_*.sh                       test_cli, test_config, test_execution, test_monitor, test_portability, test_utils
+├── .github/workflows/ci.yml            CI (GitHub Actions): bash -n, shellcheck and the suite on ubuntu-latest, Arch (container) and macOS 3.2
+│
 ├── exploits/                            standalone, manual, active-confirmation scripts —
 │                                        NOT sourced by collector, not reachable from any flag
 │                                        (see exploits/README.md for the full rationale)
@@ -171,7 +181,7 @@ collector/
 The container entrypoint is the `collector` script. The flow is, in short:
 
 1. **Bootstrap.** `collector` loads `functions/utils.sh` (banner, helpers, global-variable reset) and then `source`s `conf.d/operation.conf` and `conf.d/functions.conf` (required) followed by `conf.d/apis-recon.conf` and `conf.d/apis-emails.conf` — falling back to their `.example` templates if the real, gitignored files don't exist — to inherit timeouts, threads, short/long port lists and API keys.
-2. **Module loading.** Every essential file under `functions/` (`menu.sh`, `usage.sh`, `check_*`, `domains_*`, `url_recon.sh`, `webapp_*`, `emails_recon.sh`, `github_recon.sh`, `git.sh`, `diff.sh`, `files.sh`, `infra.sh`, plus the web-report/dashboard modules `cloudflare_tunnel.sh`, `web_report.sh`, `mcp_server.sh`, `db_usage.sh`, `llm_prompt.sh`, `llm_json.sh`) and `scans/` (`acunetix.sh`, `nmap.sh`, `nuclei.sh`, `shodan.sh`, `takeover.sh`, `js_scans.sh`, `graphql_introspection.sh`, `s3_bucket_scan.sh`, `mcp_exposure_scan.sh`) is sourced in sequence — into the main shell, once, up front, which is exactly why `github_recon.sh` has to be a `functions/` file and not part of `sources/github.sh`: its functions are called *after* `subdomains_recon()`'s per-source `( source ... ) &` subshells have already exited, and a function defined inside one of those subshells doesn't survive it.
+2. **Module loading.** Every essential file under `functions/` (`menu.sh`, `usage.sh`, `check_*`, `domains_*`, `url_recon.sh`, `webapp_*`, `emails_recon.sh`, `github_recon.sh`, `git.sh`, `diff.sh`, `files.sh`, `infra.sh`, plus the web-report/dashboard modules `cloudflare_tunnel.sh`, `web_report.sh`, `mcp_server.sh`, `db_usage.sh`, `llm_prompt.sh`, `llm_json.sh`, `dns_history.sh`, `fdns_snapshot.sh`) and `scans/` (`acunetix.sh`, `nmap.sh`, `nuclei.sh`, `shodan.sh`, `takeover.sh`, `js_scans.sh`, `graphql_introspection.sh`, `s3_bucket_scan.sh`, `mcp_exposure_scan.sh`) is sourced in sequence — into the main shell, once, up front, which is exactly why `github_recon.sh` has to be a `functions/` file and not part of `sources/github.sh`: its functions are called *after* `subdomains_recon()`'s per-source `( source ... ) &` subshells have already exited, and a function defined inside one of those subshells doesn't survive it.
 3. **Validation.** `check_container` confirms execution is happening inside Docker (the script aborts otherwise); `check_binaries` validates the presence of the required tools in PATH.
 4. **CLI parsing.** `menu "$@"` processes the flags (`-d`, `-dl`, `-u`, `-r`, `-wd`, `-we`, `-ws`, `-wc`, `-vc`, `-dr`, etc.). `validate_domain` applies a strict regex to each target. With no arguments, `usage` is shown.
 5. **Coherence.** `check_execution` validates invalid flag combinations, `check_parameter_conflicts` rejects mutually exclusive ones, `check_directory_permission` ensures `/opt/collector/outputs` is writable.
@@ -267,7 +277,7 @@ Every final artifact lives under `outputs/<domain>/recon_YYYYMMDD/`:
 ### Synthesis and persistence
 `report/llm-prompt.txt` — single bundle with every artifact above plus an instruction header; ready to paste into any LLM for follow-up analysis.
 `<domain>_history.csv` (inside this `report/`) — one row per run, feeds the trend view in the dashboard.
-`support/database/collector-results` (its own volume, `DATABASE_DIR`, shared by web-report and collector-mcp.py) — SQLite with `targets(domain PK)` + `recon_runs(domain, run_id, ...)` + `latest_run` view, plus a `search_index` FTS5 virtual table (one row per line of every `*.txt` file under a run's `report_dir`, populated by `ingest_search_index()` in `db_usage.sh`) that backs the dashboard's `/search` route — only the latest run per domain stays indexed, same scope the route always had. Idempotent: re-running the same `run_id` only writes when the payload changes.
+`support/database/collector-results` (its own volume, `DATABASE_DIR`, shared by web-report and collector-mcp.py) — SQLite with `targets(domain PK)` + `recon_runs(domain, run_id, ...)` + `latest_run` view, plus a `search_index` FTS5 virtual table (one row per line of every `*.txt` file under a run's `report_dir`, populated by `ingest_search_index()` in `db_usage.sh`) that backs the dashboard's `/search` route — only the latest run per domain stays indexed, same scope the route always had. Idempotent: re-running the same `run_id` only writes when the payload changes. The monitoring modules (`-dh`/`-fs`) write their own tables into the same database — `monitor_runs` (module run registry, kept apart from `recon_runs` so it never becomes `latest_run`), `dns_history_hosts`, `dns_history_records` and `fdns_snapshots` — without going through `db_usage()`'s CSV path (details in `docs/dns-monitoring-modules-en-us.md`).
 
 ## 5. How to run collector
 
@@ -473,11 +483,13 @@ Every setting that affects dashboard exposure lives in `conf.d/operation.conf` �
 
 Note that `--report-up` names a single fixed container (`COLLECTOR_CONTAINER_NAME`, default `collector-reconnaissance`) and publishes a single fixed port — it's meant to run once, not multiple times in parallel. Running several recons at once against different domains is fine without `--report-up` (per-target lock + anonymous containers + a WAL-mode results DB make that safe); bring up one shared dashboard afterward to see all of them together.
 
-The dashboard is not strictly read-only: its `Targets — latest run` table lets you select one or more domains and delete them after confirmation (`POST /targets/delete`), and the CLI equivalent is `-dd|--delete-domains d1,d2` (comma-separated, may be repeated; `-dd` must be used alone — `collector` rejects any other flag alongside it). Either path removes the domain's rows from every table (`findings`, `search_index`, `assets`, `recon_runs`, `targets`) and deletes `outputs/<domain>/` completely; the DB transaction commits before any filesystem removal, so a failed DB write leaves the outputs untouched. That is the only write the Flask app ever performs — every read path still opens SQLite with `mode=ro`.
+The dashboard is not strictly read-only: its `Targets — latest run` table lets you select one or more domains and delete them after confirmation (`POST /targets/delete`), and the CLI equivalent is `-dd|--delete-domains d1,d2` (comma-separated, may be repeated; `-dd` must be used alone — `collector` rejects any other flag alongside it). Either path removes the domain's rows from every table (`findings`, `search_index`, `assets`, `recon_runs`, `monitor_runs`, `dns_history_hosts`, `dns_history_records`, `fdns_snapshots`, `targets`) and deletes `outputs/<domain>/` completely; the DB transaction commits before any filesystem removal, so a failed DB write leaves the outputs untouched. That is the only write the Flask app ever performs — every read path still opens SQLite with `mode=ro`.
+
+Every target also has the `/targets/<domain>/monitor` page, which reads the DNS monitoring modules' tables (`-dh`/`-fs`, see `docs/dns-monitoring-modules-en-us.md`): module runs with status/counters, the host history with `all|active|gone` filtering and search, one host's record history (clicking an fqdn) and the FDNS snapshots (by date, with an option to include wildcard rows). Module artifacts (`dns_history_*.txt`, `dns_history_changes.txt`, `fdns_snapshot*.tsv`, `fdns_snapshot_diff.txt`) are served by `/targets/<domain>/monitor/<run_id>/<kind>` through their own whitelist (`MONITOR_ARTIFACT_KINDS`) — same rule as `ARTIFACT_KINDS`: only listed kinds are served. A database created before those tables existed reads as empty until the next module run applies the schema.
 
 ### 5.7. The MCP server — on-demand only, via `--mcp-up`
 
-`support/mcp/collector-mcp.py` (see `support/mcp/MCP.md`) exposes collector's results as MCP tools for an agent client. Normally an MCP client (Claude Desktop/Code) launches it itself over stdio — nothing in `collector`'s own CLI is involved. `-mu|--mcp-up` adds a second way to run it: as a long-lived `streamable-http` service managed exactly like the dashboard, for a client on another machine or just to keep it running independently of any one client's lifecycle.
+`support/mcp/collector-mcp.py` (see `support/mcp/MCP.md`) exposes collector's results as MCP tools for an agent client — including the six monitoring-module tools (`list_monitor_runs`, `get_dns_history`, `list_fdns_snapshots`, `get_fdns_snapshot`, `list_monitor_artifact_kinds`, `get_monitor_artifact`), which read `monitor_runs`/`dns_history_*`/`fdns_snapshots`. Normally an MCP client (Claude Desktop/Code) launches it itself over stdio — nothing in `collector`'s own CLI is involved. `-mu|--mcp-up` adds a second way to run it: as a long-lived `streamable-http` service managed exactly like the dashboard, for a client on another machine or just to keep it running independently of any one client's lifecycle.
 
 `functions/mcp_server.sh` mirrors `functions/web_report.sh` point for point — same background/foreground dual-mode `run_mcp_server()`, same shared pidfile (`support/mcp/run/collector-mcp.pid`, mounted via `MCP_RUN_DIR`) so `--shutdown` can stop either launch mode, same `/proc/<pid>/cmdline` disambiguation to avoid mistaking container PID 1 for a stale pidfile's process, same SIGTERM→wait 5s→SIGKILL stop:
 
@@ -564,6 +576,7 @@ Every reuse below depends on the most recent `recon_YYYYMMDD/` (or `url_YYYYMMDD
 | Just want the dashboard up against existing results, no new recon | `collector-docker --report-up` | an existing `collector-results` under `support/database/` | `run_web_report`'s message: *"${tag}: ${collector_db_name} not found at ${db}."* followed by *"no scan has completed on this outputs dir, so there is nothing to render."* (see §5.6) |
 | Just want the MCP server, no recon | `collector-docker --mcp-up` | `collector_mcp_transport="streamable-http"` in `conf.d/operation.conf` (default is `"stdio"`) | *"${tag}: collector_mcp_transport is '${collector_mcp_transport}', not 'streamable-http'."* followed by the hint to fix the config (see §5.7) |
 | `-sd\|--shutdown` used alone (optionally with a scope: `recon\|url\|report\|mcp\|domain-list\|all`) | `collector-docker --shutdown` (or `--shutdown report`/`mcp`/`recon`/`url`/`domain-list`) | nothing — stops whatever is up within the requested scope (`all` by default), a no-op for whatever is already stopped | combining it with any other flag is rejected: *"-sd\|--shutdown must be used alone, with no other parameters."* (checked both by `collector-docker` on the host and by `collector` inside the container — see §5.6) |
+| Just run the DNS monitoring for the target (cron), no recon | `collector-docker -d example.com --dns-history` and/or `--fdns-snapshot` (combinable) | nothing — the module creates `outputs/<domain>/{history,fdns}_YYYYMMDD/` and writes to `collector-results` (see `docs/dns-monitoring-modules-en-us.md`) | *"You can only use -dh\|--dns-history and -fs\|--fdns-snapshot with -d\|--domain!"* when used with `-u` or `-dl` |
 | Just validate config, no traffic generated | — | see **§5.1** (`-dr\|--dry-run`) — not repeated here | — |
 
 **C. Flag dependency rules — quick reference**
@@ -571,6 +584,7 @@ Every reuse below depends on the most recent `recon_YYYYMMDD/` (or `url_YYYYMMDD
 - `-wd|--webapp-discovery` requires `-r|--recon` (or a `domains_alive.txt` from a previous `-r`) **and** a port-detection mode: `-wsd`, `-wld`, or `-wcp`.
 - `-wc|--webapp-crawler`, `-ws|--webapp-scan`, and `-we|--webapp-enum` require `-wd|--webapp-discovery` (or a `webapp_consolidated.txt` from a previous `-wd`); `-we` also requires `-ww|--webapp-wordlists`.
 - `-vc|--vhost-check` and `-vp|--vhost-probe` require `-wd|--webapp-discovery`; `-vp` also requires `-vpw|--vhost-probe-wordlist`. The two are independent of each other — use either or both.
+- `-dh|--dns-history` and `-fs|--fdns-snapshot` are only accepted with `-d|--domain` (rejected with `-u` or `-dl`) and run standalone (cron) or combined with `-r|--recon`; in the combined mode they run **inside** the recon, right after `joining_subdomains()` and before `organizing_subdomains()` — the names they discover today are seeded into `domains_found.txt` (`dns_history_seed_recon()`) and go through the same run's resolution/classification — see `docs/dns-monitoring-modules-en-us.md`.
 - `-wxc|--webapp-xss-confirm` only fires when paired with `-wc|--webapp-crawler` — without the crawler there's no `webapp_reflection_candidates.txt` to confirm, so the flag simply has no effect on its own (there's no dedicated check rejecting the combination; the real gate is that `webapp_xss_confirm_check` is only consulted inside the crawler blocks in `functions/domains_recon.sh`).
 - `-w|--watch` is only accepted paired with `-ru|--report-up` **and** no target flag (`-d`/`-dl`/`-u`) at all — any other combination is rejected: *"The -w\|--watch option requires -ru\|--report-up — a watch cycle is only useful while the dashboard container stays up to run it."*
 - `-ru|--report-up` and `-mu|--mcp-up` alone (no target flag) trigger no recon at all — they only bring up the corresponding service against whatever already exists in `support/database/`.
