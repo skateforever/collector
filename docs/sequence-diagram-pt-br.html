@@ -411,6 +411,8 @@ svg .band{opacity:0.5;}
     <p class="cap">Figura 3 — não é um script de passo único: <code>diff_artifacts()</code>/<code>diff_domains()</code> comparam todo artefato contra a execução <code>recon_*</code> anterior daquele domínio, e as etapas de infra/vhost realimentam hosts recém-descobertos de volta para a resolução DNS <em>dentro da mesma execução</em> antes das etapas de webapp continuarem.</p>
   </div>
 
+  <p>Com <code>-dh|--dns-history</code> e/ou <code>-fs|--fdns-snapshot</code>, os módulos de monitoramento DNS entram no pipeline logo <strong>após</strong> <code>joining_subdomains()</code> e antes de <code>diff_domains()</code>/<code>organizing_subdomains()</code> — <code>fdns_snapshot_run()</code> primeiro, <code>dns_history_run()</code> depois e <code>dns_history_seed_recon()</code> mesclando em <code>domains_found.txt</code> o que os dois conhecem, para esses nomes passarem pela resolução/infra/takeover/vhost/webapp do mesmo run (Figura 4b). Sem <code>-r</code> rodam sozinhos (modo cron), gravando em <code>outputs/&lt;domain&gt;/{history,fdns}_YYYYMMDD/</code> e nas tabelas próprias — nunca viram <code>latest_run</code> do dashboard.</p>
+
   <h2 id="s4"><span class="num">04</span>Execução completa — sequência de chamadas</h2>
   <p>Uma execução de <code>collector-docker -d target.com --recon --webapp-discovery --report-up --mcp-up</code>, do comando do operador até os dois serviços serem anunciados como no ar.</p>
   <div class="panel wide">
@@ -552,6 +554,81 @@ svg .band{opacity:0.5;}
     <p class="cap">Figura 4 — numerada para corresponder à ordem em <code>functions/domains_recon.sh</code> e <code>functions/message.sh</code>. <code>start_web_report()</code> e <code>start_mcp_server()</code> rodam <em>antes</em> de <code>message(finished)</code> deliberadamente: a linha "está no ar" do dashboard/MCP deve ser lida antes do veredito "finished!" da própria execução, não depois de um hold de dashboard possivelmente de horas. <code>takeover_scan()</code> (passo 8) roda deliberadamente antes do sweep ASN/PTR e antes de <code>vhost_check</code>/<code>vhost_probe</code>: <code>vhost_check</code> remove vhosts confirmados de <code>domains_without_resolution.txt</code> (o próprio input do takeover), o que esconderia esses hosts do takeover inteiramente se ele rodasse depois.</p>
   </div>
 
+  <h3>4.1 Monitoramento DNS contínuo (<code>-dh</code> / <code>-fs</code>)</h3>
+  <p>Os dois módulos são <strong>por domínio</strong> (1 domínio por invocação, pensados para cron) e independentes do recon — as mesmas funções rodam sozinhas ou combinadas com <code>-r|--recon</code>, gravando em diretórios próprios e em tabelas próprias (nunca em <code>recon_runs</code>).</p>
+  <div class="panel wide">
+<svg viewBox="0 0 1000 736" role="img" aria-label="Sequência do monitoramento DNS: o operador invoca -dh/-fs sozinho ou com -r; no combinado os módulos rodam após joining_subdomains; -fs faz probe de wildcard, crt.sh/NSEC e resolve o universo gravando fdns_snapshot*.tsv e fdns_snapshots; -dh resolve A/AAAA/CNAME gravando dns_history_* e as tabelas de histórico; dns_history_seed_recon mescla os hosts em domains_found.txt antes de diff_domains/organizing_subdomains; resumo no fecho.">
+  <defs>
+    <marker id="a41c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+    <marker id="a41d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--data)"/></marker>
+  </defs>
+  <g class="lane-line">
+    <line x1="60" y1="70" x2="60" y2="706"/>
+    <line x1="220" y1="70" x2="220" y2="706"/>
+    <line x1="480" y1="70" x2="480" y2="706"/>
+    <line x1="700" y1="70" x2="700" y2="706"/>
+    <line x1="900" y1="70" x2="900" y2="706"/>
+  </g>
+  <g font-family="var(--font-display)" font-size="11" font-weight="600">
+    <rect class="box" x="-2" y="36" width="124" height="30" rx="6"/><text x="60" y="56" text-anchor="middle">Operador / cron</text>
+    <rect class="box" x="160" y="36" width="120" height="30" rx="6"/><text x="220" y="56" text-anchor="middle">Orquestrador</text>
+    <rect class="box" x="418" y="36" width="124" height="30" rx="6"/><text x="480" y="56" text-anchor="middle">DNS / crt.sh</text>
+    <rect class="box" x="650" y="36" width="100" height="30" rx="6"/><text x="700" y="56" text-anchor="middle">SQLite</text>
+    <rect class="box" x="844" y="36" width="112" height="30" rx="6"/><text x="900" y="56" text-anchor="middle">outputs/</text>
+  </g>
+  <rect class="band" x="40" y="80" width="940" height="140" fill="var(--accent-soft)"/>
+  <text class="zone-ttl" x="48" y="96">Modo: standalone (cron) ou combinado com -r</text>
+  <circle class="step" cx="60" cy="120" r="10"/><text class="step-n" x="60" y="123.5" text-anchor="middle">1</text>
+  <line class="ctrl" x1="60" y1="120" x2="220" y2="120" marker-end="url(#a41c)"/>
+  <text class="lbl" x="68" y="114">collector-docker -d example.com -dh / -fs   [ou  -r -dh -fs]</text>
+  <circle class="step" cx="220" cy="152" r="10"/><text class="step-n" x="220" y="155.5" text-anchor="middle">2</text>
+  <path class="ctrl" d="M220,152 C266,152 266,166 220,166" marker-end="url(#a41c)"/>
+  <text class="lbl" x="232" y="148">combinado com -r: subdomains_recon() → joining_subdomains() → domains_found.txt</text>
+  <circle class="step" cx="220" cy="184" r="10"/><text class="step-n" x="220" y="187.5" text-anchor="middle">3</text>
+  <line class="data" x1="220" y1="184" x2="900" y2="184" marker-end="url(#a41d)"/>
+  <text class="lbl" x="228" y="178">diretórios próprios: {fdns,history}_YYYYMMDD/{log,tmp,report}</text>
+  <rect class="band" x="40" y="220" width="940" height="172" fill="var(--data-soft)"/>
+  <text class="zone-ttl" x="48" y="236">-fs | --fdns-snapshot (sempre primeiro)</text>
+  <circle class="step" cx="220" cy="260" r="10"/><text class="step-n" x="220" y="263.5" text-anchor="middle">4</text>
+  <line class="ctrl" x1="220" y1="260" x2="480" y2="260" marker-end="url(#a41c)"/>
+  <text class="lbl" x="228" y="254">probe de wildcard (labels aleatórios A/AAAA/CNAME)</text>
+  <circle class="step" cx="220" cy="292" r="10"/><text class="step-n" x="220" y="295.5" text-anchor="middle">5</text>
+  <line class="ctrl" x1="220" y1="292" x2="480" y2="292" marker-end="url(#a41c)"/>
+  <text class="lbl" x="228" y="286">crt.sh + NSEC walk/AXFR + resolução do universo</text>
+  <circle class="step" cx="220" cy="324" r="10"/><text class="step-n" x="220" y="327.5" text-anchor="middle">6</text>
+  <line class="data" x1="220" y1="324" x2="900" y2="324" marker-end="url(#a41d)"/>
+  <text class="lbl" x="228" y="318">fdns_snapshot.tsv · fdns_snapshot_all.tsv · fdns_snapshot_diff.txt</text>
+  <circle class="step" cx="220" cy="356" r="10"/><text class="step-n" x="220" y="359.5" text-anchor="middle">7</text>
+  <line class="data" x1="220" y1="356" x2="700" y2="356" marker-end="url(#a41d)"/>
+  <text class="lbl" x="228" y="350">tx: monitor_runs (fdns_YYYYMMDD) + fdns_snapshots (snapshot do dia)</text>
+  <rect class="band" x="40" y="392" width="940" height="140" fill="var(--accent-soft)"/>
+  <text class="zone-ttl" x="48" y="408">-dh | --dns-history</text>
+  <circle class="step" cx="220" cy="432" r="10"/><text class="step-n" x="220" y="435.5" text-anchor="middle">8</text>
+  <line class="ctrl" x1="220" y1="432" x2="480" y2="432" marker-end="url(#a41c)"/>
+  <text class="lbl" x="228" y="426">resolve A/AAAA/CNAME de cada nome conhecido + registros de apex</text>
+  <circle class="step" cx="220" cy="464" r="10"/><text class="step-n" x="220" y="467.5" text-anchor="middle">9</text>
+  <line class="data" x1="220" y1="464" x2="900" y2="464" marker-end="url(#a41d)"/>
+  <text class="lbl" x="228" y="458">dns_history_YYYYMMDD.txt · dns_history_changes.txt</text>
+  <circle class="step" cx="220" cy="496" r="10"/><text class="step-n" x="220" y="499.5" text-anchor="middle">10</text>
+  <line class="data" x1="220" y1="496" x2="700" y2="496" marker-end="url(#a41d)"/>
+  <text class="lbl" x="228" y="490">tx: monitor_runs (history_YYYYMMDD) + dns_history_hosts/records</text>
+  <rect class="band" x="40" y="532" width="940" height="108" fill="var(--data-soft)"/>
+  <text class="zone-ttl" x="48" y="548">seed no recon (só com -r)</text>
+  <circle class="step" cx="220" cy="572" r="10"/><text class="step-n" x="220" y="575.5" text-anchor="middle">11</text>
+  <line class="ctrl" x1="220" y1="572" x2="700" y2="572" marker-end="url(#a41c)"/>
+  <text class="lbl" x="228" y="566">dns_history_seed_recon() lê dns_history_hosts + fdns_snapshots (wildcard=0)</text>
+  <circle class="step" cx="220" cy="604" r="10"/><text class="step-n" x="220" y="607.5" text-anchor="middle">12</text>
+  <path class="ctrl" d="M220,604 C266,604 266,618 220,618" marker-end="url(#a41c)"/>
+  <text class="lbl" x="232" y="600">hosts mesclados em domains_found.txt antes de diff_domains()/organizing_subdomains()</text>
+  <rect class="band" x="40" y="640" width="940" height="76" fill="var(--spawn-soft)"/>
+  <text class="zone-ttl" x="48" y="656">fecho</text>
+  <circle class="step" cx="220" cy="680" r="10"/><text class="step-n" x="220" y="683.5" text-anchor="middle">13</text>
+  <line class="ctrl" x1="220" y1="680" x2="60" y2="680" marker-end="url(#a41c)"/>
+  <text class="lbl" x="228" y="674">Monitor Summary (standalone) / Run Summary (recon)</text>
+</svg>
+    <p class="cap">Figura 4b — os módulos entram no pipeline logo <strong>após</strong> <code>joining_subdomains()</code> e antes de <code>diff_domains()</code>/<code>organizing_subdomains()</code>; <code>-fs</code> sempre antes de <code>-dh</code> (o universo do snapshot alimenta o histórico) e <code>dns_history_seed_recon()</code> mescla os hosts em <code>domains_found.txt</code> para a resolução/infra/takeover/vhost/webapp do mesmo run. Repetir no mesmo dia atualiza no lugar (<code>run_id</code> = <code>history_YYYYMMDD</code>/<code>fdns_YYYYMMDD</code>), e ativo/desaparecido é derivado na consulta comparando o último <code>run_id</code> com <code>first_seen_run_id</code>/<code>last_seen_run_id</code> — as quatro tabelas próprias ficam fora do CSV do <code>db_usage()</code> (§10.5) e nunca viram <code>latest_run</code>.</p>
+  </div>
+
   <h2 id="s5"><span class="num">05</span>Consumo pós-execução &amp; <span class="num" style="margin-left:4px">06</span>ciclo de vida</h2>
   <div class="panel wide">
     <svg viewBox="0 0 900 300" role="img" aria-label="Ciclo de vida: tanto collector --shutdown quanto docker stop / Ctrl-C enviam SIGTERM, ambos os caminhos convergindo em stop_web_report e stop_mcp_server com escalada SIGTERM-depois-SIGKILL, depois cleanup_global sinaliza filhos órfãos, espera-e-sonda, descarrega o log e sai.">
@@ -585,6 +662,8 @@ svg .band{opacity:0.5;}
     </svg>
     <p class="cap">Figura 5 — <code>--shutdown</code> substitui as antigas flags separadas <code>--report-down</code>/<code>--mcp-down</code>. O loop de espera-e-sonda e a exclusão explícita de pid dentro de <code>cleanup_global()</code> existem por causa de um bug reproduzido: dentro do Docker, collector é o PID 1 do container, então os processos de dashboard/MCP que ele acabou de iniciar são reparentados para ele no instante em que a subshell que os lançou termina — um <code>pkill -P $$</code> cego aqui mataria um serviço segundos depois de confirmá-lo vivo. Independentemente do shutdown, depois que uma execução grava no banco e em <code>outputs/</code>, o dashboard e o servidor MCP respondem consultas por conta própria (Figura 2) — nenhum chama de volta para o fluxo de recon. O dashboard também apaga um domínio por confirmação explícita do operador (<code>POST /targets/delete</code>, mesmo efeito de <code>-dd|--delete-domains</code>) — seu único caminho de escrita; faz commit da exclusão no banco antes de remover <code>outputs/&lt;domain&gt;/</code>, e nenhum caminho de leitura escreve.</p>
   </div>
+
+  <p>Cada target também tem a página <code>/targets/&lt;domain&gt;/monitor</code>, que lê as tabelas dos módulos (<code>monitor_runs</code>, <code>dns_history_hosts</code>, <code>dns_history_records</code>, <code>fdns_snapshots</code>): runs de módulo com status/contadores, histórico de hosts com filtro <code>all|active|gone</code> + busca, registros por host e snapshots FDNS por data (com opção de incluir wildcard). No MCP, seis tools expõem os mesmos dados (<code>list_monitor_runs</code>, <code>get_dns_history</code>, <code>list_fdns_snapshots</code>, <code>get_fdns_snapshot</code>, <code>list_monitor_artifact_kinds</code>, <code>get_monitor_artifact</code>), e os artefatos saem por <code>/targets/&lt;domain&gt;/monitor/&lt;run_id&gt;/&lt;kind&gt;</code> via <code>MONITOR_ARTIFACT_KINDS</code> — whitelist própria espelhada em <code>app.py</code>/<code>collector-mcp.py</code> (§10.6).</p>
 
   <h2 id="s7"><span class="num">07</span>Modos domain-list &amp; URL-only</h2>
   <table class="ref">
@@ -674,6 +753,14 @@ svg .band{opacity:0.5;}
   <h2 id="s8"><span class="num">08</span>Layout de saída</h2>
   <div class="tree">
 <pre>&lt;domain&gt;/
+├── history_YYYYMMDD/                    <span class="c">módulo -dh (standalone ou combinado no recon)</span>
+│   ├── log/history_YYYYMMDD.log
+│   ├── tmp/
+│   └── report/{dns_history_YYYYMMDD.txt, dns_history_changes.txt}
+├── fdns_YYYYMMDD/                       <span class="c">módulo -fs (standalone ou combinado no recon)</span>
+│   ├── log/fdns_YYYYMMDD.log
+│   ├── tmp/
+│   └── report/{fdns_snapshot_all.tsv, fdns_snapshot.tsv, fdns_snapshot_diff.txt}
 └── recon_YYYYMMDD/
     ├── log/recon_YYYYMMDD.log
     ├── tmp/                               <span class="c">arquivos intermediários</span>
@@ -797,7 +884,7 @@ svg .band{opacity:0.5;}
 ├── domains_found.tmp          <span class="c">← joining_subdomains() acumula aqui os hostnames já</span>
 │                                 <span class="c">interpretados de toda fonte (texto puro, um por linha)</span>
 └── ...</pre></div>
-  <p><strong>As funções de um arquivo <code>sources/*.sh</code> não sobrevivem à subshell em que ele roda.</strong> <code>subdomains_recon()</code> dispara cada fonte como <code>( source ".../sources/${src}" ) &amp;</code> — uma subshell em background por fonte. Qualquer função que essa subshell define desaparece no instante em que ela termina. <code>sources/github.sh</code> costumava definir <code>github_repos_scan_and_wordlist</code>/<code>github_secrets_scan</code>/<code>github_wordlist_build</code> junto do seu worker real <code>github-src</code>, o que quebrou com "command not found" depois que as fontes foram paralelizadas assim — confirmado num run real. Fix: essas três funções foram pra <code>functions/github_recon.sh</code>, sourced uma vez, no início, no shell principal. Regra prática: uma função chamável <em>depois</em> que <code>subdomains_recon()</code> retorna pertence a <code>functions/</code>, nunca a <code>sources/</code>.</p>
+  <p><strong>As funções de um arquivo <code>sources/*.sh</code> não sobrevivem à subshell em que ele roda.</strong> <code>subdomains_recon()</code> dispara cada fonte como <code>( source ".../sources/${src}" ) &amp;</code> — uma subshell em background por fonte. Qualquer função que essa subshell define desaparece no instante em que ela termina. <code>sources/github.sh</code> costumava definir <code>github_repos_scan_and_wordlist</code>/<code>github_secrets_scan</code>/<code>github_wordlist_build</code> junto do seu worker real <code>github-src</code>, o que quebrou com "command not found" depois que as fontes foram paralelizadas assim — confirmado num run real. Fix: essas três funções foram pra <code>functions/github_recon.sh</code>, sourced uma vez, no início, no shell principal. Regra prática: uma função chamável <em>depois</em> que <code>subdomains_recon()</code> retorna pertence a <code>functions/</code>, nunca a <code>sources/</code>. Os módulos de monitoramento (<code>-dh</code>/<code>-fs</code>: <code>functions/dns_history.sh</code>, <code>functions/fdns_snapshot.sh</code>) seguem a mesma regra — vivem em <code>functions/</code>, não em <code>sources/</code>, porque são etapas orquestradas (standalone ou dentro do recon), não fontes que depositam um arquivo em <code>tmp_dir</code>.</p>
 
   <h3 class="sub">10.4 Os arquivos compartilhados do pipeline de subdomínios</h3>
   <div class="panel wide">
@@ -853,6 +940,28 @@ svg .band{opacity:0.5;}
     ingested_at,
     PRIMARY KEY (domain, run_id)
 );</pre></div>
+  <p>Os módulos de monitoramento (<code>-dh</code>/<code>-fs</code>) <strong>não</strong> passam por esse CSV: cada um grava as suas tabelas numa transação própria (<code>db_exec</code> com <code>.bail on</code>/<code>BEGIN IMMEDIATE</code>), reaplicando o schema via <code>db_ensure()</code> no início do run (as tabelas entram sozinhas em bancos antigos). <code>monitor_runs</code> fica separada de <code>recon_runs</code> para nunca virar <code>latest_run</code> no dashboard, e ativo/desaparecido não é coluna — é derivado na consulta comparando o último <code>run_id</code> do módulo com <code>first_seen_run_id</code>/<code>last_seen_run_id</code>:</p>
+  <div class="code"><pre>CREATE TABLE monitor_runs (
+    domain, run_id, module, run_date, started_at, finished_at, status, counters,
+    PRIMARY KEY (domain, run_id),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+CREATE TABLE dns_history_hosts (
+    domain, fqdn, first_seen_run_id, last_seen_run_id, first_seen_at, last_seen_at, source,
+    PRIMARY KEY (domain, fqdn),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+CREATE TABLE dns_history_records (
+    domain, fqdn, rrtype, value, first_seen_run_id, last_seen_run_id, first_seen_at, last_seen_at,
+    PRIMARY KEY (domain, fqdn, rrtype, value),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+CREATE TABLE fdns_snapshots (
+    domain, snapshot_run_id, fqdn, rrtype, value, wildcard,
+    PRIMARY KEY (snapshot_run_id, fqdn, rrtype, value),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);</pre></div>
+  <p><code>db_delete_domains()</code> apaga essas quatro tabelas explicitamente (além do cascade de <code>targets</code>).</p>
   <div class="note warn"><strong>Uma nova métrica contável</strong> (ex. uma nova severidade de finding) precisa aparecer em três lugares sincronizados — <code>db_usage()</code> confere o header do CSV contra uma string literal e se recusa a ingerir em caso de qualquer divergência:
     <ul>
       <li>A string de header do CSV em <code>record_history()</code> (<code>functions/diff.sh</code>)</li>
@@ -872,6 +981,8 @@ svg .band{opacity:0.5;}
         "hint": "host" | "url" | "ip" | "raw" | "comment",
     }
 }</pre></div>
+
+  <p>Os artefatos dos módulos de monitoramento (<code>dns_history_YYYYMMDD.txt</code>, <code>dns_history_changes.txt</code>, <code>fdns_snapshot*.tsv</code>, <code>fdns_snapshot_diff.txt</code>) seguem a mesma mecânica numa whitelist separada — <code>MONITOR_ARTIFACT_KINDS</code>, espelhada em <code>app.py</code> e <code>collector-mcp.py</code> — servida em <code>/targets/&lt;domain&gt;/monitor/&lt;run_id&gt;/&lt;kind&gt;</code>, com <code>run_id</code> validado por regex (<code>^(history|fdns)_\d{8}$</code>) e o <code>kind</code> obrigado a pertencer ao módulo daquele run.</p>
 
   <h2 id="s11"><span class="num">11</span>Integrando uma fonte OSINT (sources/*.sh)</h2>
   <div class="code"><pre>#!/bin/bash
