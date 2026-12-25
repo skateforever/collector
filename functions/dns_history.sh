@@ -176,7 +176,9 @@ dns_history_run(){
 # so they go through the normal resolution/classification stages. No-op
 # when the DB or the monitor tables don't exist yet (fresh install, or a
 # DB created before the -dh/-fs tables landed). Called from the -r branch
-# of domains_recon() right after joining_subdomains().
+# of domains_recon() right after joining_subdomains() and the monitoring
+# modules themselves, so names found by -dh/-fs today are seeded too, ahead
+# of organizing_subdomains().
 dns_history_seed_recon(){
     local db="${collector_db}" domain_safe seeded count
     [[ -s "${db}" && -d "${report_dir}" ]] || return 0

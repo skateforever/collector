@@ -99,3 +99,19 @@ test_summary_prints_monitor_row(){
     assert_contains "${out}" "dns-history: history_20260101" "module row"
     assert_contains "${out}" "finished" "run status"
 }
+
+test_combined_modules_run_before_seed_and_organizing(){
+    local f="${REPO_ROOT}/functions/domains_recon.sh"
+    local join_line fs_line dh_line seed_line org_line
+    join_line="$(grep -nE '^[[:space:]]*joining_subdomains[[:space:]]*$' "${f}" | head -1 | cut -d: -f1)"
+    [[ -n "${join_line}" ]] || t_fail "joining_subdomains call not found"
+    fs_line="$(awk -v j="${join_line}" 'NR>j && /fdns_snapshot_run$/ {print NR; exit}' "${f}")"
+    dh_line="$(awk -v j="${join_line}" 'NR>j && /dns_history_run$/ {print NR; exit}' "${f}")"
+    seed_line="$(awk -v j="${join_line}" 'NR>j && /^[[:space:]]*dns_history_seed_recon[[:space:]]*$/ {print NR; exit}' "${f}")"
+    org_line="$(awk -v j="${join_line}" 'NR>j && /^[[:space:]]*organizing_subdomains / {print NR; exit}' "${f}")"
+    [[ -n "${fs_line}" && -n "${dh_line}" && -n "${seed_line}" && -n "${org_line}" ]] || t_fail "could not locate combined hook lines (fs=${fs_line} dh=${dh_line} seed=${seed_line} org=${org_line})"
+    [[ "${fs_line}" -lt "${dh_line}" ]] || t_fail "snapshot must run before history (fs=${fs_line} dh=${dh_line})"
+    [[ "${dh_line}" -lt "${seed_line}" ]] || t_fail "modules must run before dns_history_seed_recon (dh=${dh_line} seed=${seed_line})"
+    [[ "${seed_line}" -lt "${org_line}" ]] || t_fail "seed must run before organizing_subdomains (seed=${seed_line} org=${org_line})"
+    return 0
+}

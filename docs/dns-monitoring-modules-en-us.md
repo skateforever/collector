@@ -34,7 +34,7 @@ Both modules live in `functions/` (`functions/dns_history.sh`, `functions/fdns_s
 - Neither takes a value (`collector_option_takes_value` unchanged).
 - **Only with `-d | --domain`**: with `-u | --url` they are rejected in `check_parameter_conflicts()` (same error text as `-s | --subdomain-brute`). `-dl | --domain-list` is out of scope for this delivery (the request is 1 domain); it can come later without touching the module — just a host-side loop, like `-dl` already does.
 - They can be combined (`-dh -fs`): in that order the snapshot enriches the universe and the history records the outcome.
-- **Independent of `-r | --recon`**: they run on their own (cron). Combining with `-r` in the same invocation is Phase 2 (§5), once the position inside the recon pipeline is defined.
+- **Independent of `-r | --recon`**: they run on their own (cron). Combined with `-r` they run inside the recon, right after `joining_subdomains()` and before `dns_history_seed_recon()`/`organizing_subdomains()` — the names they see today go through the run's own resolution/classification (§5, Phase 4).
 - New state in `functions/utils.sh::reset_vars`: `dnshistory_check`, `fdnssnapshot_check` (and `dnshistory_dir`/`fdnssnapshot_dir` if persisted as globals, like `recon_dir`).
 
 ### 2.3 Per-run directory
@@ -195,7 +195,7 @@ Acceptance: first run without any prior recon works (apex/www fallback); a secon
 
 Files: `functions/fdns_snapshot.sh`, standalone branch + combined `-r -dh/-fs` branch in `functions/domains_recon.sh`, `functions/check_execution.sh` (ordering/dependency).
 
-Acceptance: snapshot with a universe coming from history + CT + wordlist; wildcard detected on a test domain with a real wildcard (rows marked, `fdns_snapshot.tsv` without them); diff against the previous snapshot lists new/gone; a re-run on the same day replaces the snapshot transactionally; `-r -fs` runs after recon and inherits `domains_found.txt`.
+Acceptance: snapshot with a universe coming from history + CT + wordlist; wildcard detected on a test domain with a real wildcard (rows marked, `fdns_snapshot.tsv` without them); diff against the previous snapshot lists new/gone; a re-run on the same day replaces the snapshot transactionally; `-r -fs` runs inside the recon (after `joining_subdomains`, before `organizing_subdomains`) and feeds `domains_found.txt`.
 
 ### Phase 3 — cron and documentation
 
@@ -210,7 +210,7 @@ Implemented:
 - **Dashboard** (`support/web-report/app.py` + `templates/monitor.html`): `/targets/<domain>/monitor` page with module runs (status/counters/artifact links), host history with `all|active|gone` filtering + search and pagination, the selected host's record history, and the FDNS snapshots (by date, with/without wildcard, fqdn filter). "DNS monitor (-dh/-fs)" link on the target page. Module artifacts served by `/targets/<domain>/monitor/<run_id>/<kind>` through `MONITOR_ARTIFACT_KINDS` (its own whitelist; `run_id` regex-validated and the `kind` must match the run's module).
 - **MCP** (`support/mcp/collector-mcp.py` + `support/mcp/MCP.md`): `list_monitor_runs`, `get_dns_history` (status all/active/gone, `since` a run_id or `YYYYMMDD`, `q`, plus records when `host` is given), `list_fdns_snapshots`, `get_fdns_snapshot` (latest by default, `include_wildcard`), `list_monitor_artifact_kinds`, `get_monitor_artifact`. `MONITOR_ARTIFACT_KINDS` mirrored (duplication by design, no shared import). Queries against the monitor tables tolerate an older DB without them (read as empty).
 - **LLM / search**: when combined with `-r`, the modules also copy `dns_history_changes.txt` / `fdns_snapshot_diff.txt` into the run's `report_dir`; both were added to `llm_prompt.sh`'s artifact list (they show up in `llm-prompt.txt` and its index) and in the FTS5 `search_index` (via `ingest_search_index`, which indexes every `*.txt` in `report_dir`).
-- **Recon fed by history**: `dns_history_seed_recon()` (in `functions/dns_history.sh`, called in the `-r` branch right after `joining_subdomains()`) merges the domain's `dns_history_hosts` + `fdns_snapshots` (wildcard=0) hosts into `domains_found.txt` — the historical candidates go through the normal resolution/classification stages. No-op when the DB/tables don't exist yet.
+- **Recon fed by history**: in the combined `-r -dh/-fs` mode the modules run in the `-r` branch right after `joining_subdomains()` (snapshot first, history second) and before `dns_history_seed_recon()`/`organizing_subdomains()`, so the names they discovered today (history + CT/NSEC/wordlist) land in `domains_found.txt` and go through resolution/infra/takeover/vhost/webapp in the same run. `dns_history_seed_recon()` (in `functions/dns_history.sh`) merges the domain's `dns_history_hosts` + `fdns_snapshots` (wildcard=0) hosts into `domains_found.txt` — the historical candidates go through the normal resolution/classification stages. No-op when the DB/tables don't exist yet.
 
 ## 6. Running from cron
 
@@ -244,6 +244,6 @@ The number that decides is the `fdns_snapshots` table for a large domain: 11 GB/
 3. **Large-domain snapshot** — 11 GB/year at 100k names with a daily snapshot. Decide in Phase 2: retention (e.g. keep N daily + 1 per week) or lower frequency above a threshold.
 4. **Empty wordlist** — `dns_wordlists` is `()` by default in conf.d/functions.conf. With it empty, `-fs` runs with history + CT only; decide whether to warn (proposed: print a warning) or fail.
 5. **DNS load under cron** — resolving thousands of names/day against the target's authoritative servers. Parallelism is the pipeline's existing one (batches of 16 + massdns); no new rate limit. If the target has protection, the daily cron becomes visible noise — an engagement decision, not a code one.
-6. **Combined `-r -dh/-fs`** — ordering inside the recon pipeline (after `diff_artifacts`? before `record_history`?) is left for Phase 2; cron from this delivery does not need it.
+6. **Combined `-r -dh/-fs`** — ordering settled in Phase 4: the modules run after `joining_subdomains()` (before the seed and `organizing_subdomains()`), so the names they discover today enter `domains_found.txt` and go through resolution/infra/takeover/vhost/webapp in the same run; `diff_artifacts`/`db_usage` stay at the recon close-out.
 7. **`-dl` with the modules** — out of scope (1 domain per invocation). Later it is a host-side loop, no change to the modules.
 8. **`diff_locate_baseline`** — baseline exclusion is by `/YYYYMMDD/`; a `history_YYYYMMDD/` directory does not match (§2.3). Resolved in Phase 1 preferably through the dated artifact name.
