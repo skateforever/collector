@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plano — expansão de recall do hdc (outras possibilidades)</title>
+<meta name="description" content="Plano de implementação das outras fontes de correlação horizontal do hdc (hdc v2): pivôs keyless, app stores, GitHub, ASN/inetnum/PTR, crawl/Wayback, dorks, provedores pagos e datasets locais.">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="page">
+
+<h1>Plano de implementação — expansão de recall do hdc (outras possibilidades)</h1>
+
+<p class="lang-switch"><a href="hdc-recall-expansion-en-us.html">Read this in English</a></p>
+
+<nav class="crosslinks" aria-label="Links cruzados entre documentos">
+<a href="index.html">Índice</a>
+<a href="collector_how_works_pt-br.html">Manual de uso</a>
+<a href="domain-correlation-pt-br.html">Correlação horizontal (hdc)</a>
+<a href="sequence-diagram-pt-br.html">Diagramas de sequência</a>
+<a href="CONTRIBUTING-pt-br.html">Guia de colaboração</a>
+<a href="TODO.html">Backlog</a>
+</nav>
+
+<p>O <code>hdc v2</code> (<code>sources/hdc.sh</code>) já roda em todo recon, sem flag, e tem os <strong>3 caminhos</strong> combinados: adapters pagos/histórico (WhoisXMLAPI reverse whois <code>historic</code> + paginação, Shodan, Censys, FOFA, BuiltWith, SecurityTrails), importação de dataset/zone local (<code>hdc_zone_files</code>) e probe de registro para candidatos sem A (<code>hdc_probe_unresolved</code>). No benchmark <code>c6bank.com</code> (27/12/2026) isso deu <strong>71 accepted + 8 review = 79 domínios</strong>, contra <code>domaincount: 319</code> do CNPJ <code>31.872.495/0001-72</code> no Registro.br (contador, não lista — ver <a href="domain-correlation-pt-br.md"><code>domain-correlation-pt-br.md</code></a> §6).</p>
+
+<p>Este plano cobre as <strong>outras fontes</strong> para atacar a distância que resta: domínios que não resolvem, não estão em CT, não linkam entre si e não aparecem nas permutações de marca. O princípio continua o mesmo do hdc v2: <strong>fonte nova = função <code>hdc_pivot_*</code> em <code>sources/hdc.sh</code> + sinal/score em <code>conf.d/functions.conf</code> + teste offline em <code>tests/test_hdc.sh</code></strong>, sem flag nova, sem tabela nova; tudo cai em <code>correlated_domains</code> (accepted/review/candidates) com <code>signals</code>/<code>evidence</code>.</p>
+
+<h2>1. Possibilidades e prioridade</h2>
+
+<table>
+<thead>
+<tr><th>#</th><th>Fonte/pivô</th><th>Como funciona</th><th>Custo/chave</th><th>Ganho esperado</th><th>Risco</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td>ID de analytics/tags</td><td>Buscar <code>GTM-WPNQXBF</code>, <code>UA-*</code>/<code>G-*</code>, <code>pub-*</code> (AdSense), <code>AW-*</code> (meta <code>pixel:</code>/<code>verify</code>) já extraídos de seed/domínios-irmãos em PublicWWW/SpyOnWeb/BuiltWith relationships</td><td>source <code>publicwww.sh</code>/chave em <code>apis-recon.conf</code> (verificar se a chave está configurada); SpyOnWeb scraping; BuiltWith pago</td><td>Médio-alto: sites de produto/defensivos usam o mesmo container GTM ou GA do grupo</td><td>IDs compartilhados por agência/terceiro; exigir 2º sinal ou revisão</td></tr>
+<tr><td>2</td><td>App stores (Play/Apple)</td><td>Localizar apps do C6 por developer/package, extrair URLs de privacidade/site/descrição e “outros apps do desenvolvedor”</td><td>Keyless (JS/HTML), throttle</td><td>Médio: produto lançado fora do domínio principal aparece na ficha do app</td><td>Scraping sensível a layout/ToS; cachear e limitar</td></tr>
+<tr><td>3</td><td>GitHub / código público</td><td>Org <code>C6Bank</code>/repos + code search por domínio, arquivos de config/CI, READMEs; reusar <code>sources/github.sh</code> como base</td><td>API GitHub (token/rate limit); keyless com baixo volume</td><td>Médio: configs internas citam domínios de produto (já apareceu <code>gondor.infra</code> em página do <code>c6globalinvest</code>)</td><td>Muito ruído (forks, libs, exemplos); só contar domínio citado com marca/família ou validação RDAP/DNS</td></tr>
+<tr><td>4</td><td>ASN / inetnum / PTR</td><td>Registro.br informa <code>inetcount: 1</code> para <code>BANCO C6 S/A</code>; obter bloco via RDAP/WHOIS LACNIC+Registro.br e varrer PTR/reverse DNS, Shodan/FOFA/Censys <code>net:</code></td><td>Keyless para WHOIS/PTR + consultas pagas limitadas</td><td>Baixo-médio: C6 é Cloudflare/Akamai, mas bloco próprio pode ter API/VPN/serviços</td><td>Range grande/ruidoso; cap baixo, só PTR com marca/tenant conhecido</td></tr>
+<tr><td>5</td><td>Crawl recursivo de sites de produto + JS + Wayback</td><td>Expandir <code>link_pivot</code> para homepages de accepted/linked (profundidade 1), extrair hosts de bundles JS, <code>robots.txt</code>/sitemap e links antigos via Wayback CDX</td><td>Keyless; reutilizar <code>katana</code>/<code>spider</code>/<code>waybackurls</code>/<code>gau</code>/<code>robots-sitemap</code></td><td>Baixo: teste nas homepages de produto voltou aos mesmos roots (<code>c6bank.com.br</code>, <code>c6beneficios</code>, <code>c6globalinvest</code>, <code>c6consig</code>, <code>c6imobiliario</code>, <code>premioc6</code>)</td><td>Pouco retorno; limitar nº de páginas/hosts e tempo</td></tr>
+<tr><td>6</td><td>Certificados OV/EV por organização</td><td>Já coberto pelos adapters Censys/FOFA/Shodan/Netlas (<code>cert O</code>/<code>org</code>)</td><td>Chaves pagas (algumas ausentes)</td><td>Baixo para C6: CDN/DV (Let's Encrypt/Cloudflare) sem <code>O</code></td><td>Zero se DV; manter como sinal auxiliar</td></tr>
+<tr><td>7</td><td>Reverse whois/histórico pago + bases</td><td>Adicionar Whoxy, WhoisDS, DomainTools Iris e WHOIS history; usar WhoIsXMLAPI <code>historic</code> já implementado; dataset <code>.br</code> com owner (comercial) via <code>hdc_zone_files</code></td><td>Pago/licença; chaves em <code>conf.d/apis-recon.conf</code></td><td>Alto — é a única via para os ~319 <code>.br</code> e gTLDs redigidos/históricos</td><td>Custo; dados de terceiros e LGPD/uso; adapter deve reportar status (<code>auth_error</code>/<code>credit_error</code>/<code>disabled</code>)</td></tr>
+<tr><td>8</td><td>Dorks em busca (Bing/DDG)</td><td>Buscar ID de analytics/legal entity entre aspas, nomes de produtos, <code>-site:</code> do alvo</td><td>Keyless scraping ou API Bing existente (<code>sources/bing.sh</code>)</td><td>Baixo-médio: acha site de produto/parceiro indexado</td><td>Bloqueio/captcha; ruído; usar como candidato/review</td></tr>
+<tr><td>9</td><td>Listas/zone públicas e abertas</td><td>Tranco/Crux/Common Crawl/URL lists e CZDS (gTLDs) alimentando <code>hdc_zone_files</code>; nunca versionar a lista</td><td>Grátis (CZDS exige aprovação)</td><td>Médio para gTLDs; baixo para <code>.br</code> (sem owner)</td><td>Volume; filtro por token/owner antes de candidatar</td></tr>
+</tbody>
+</table>
+
+<p>Não estão na lista, por já estarem cobertos (ou não valerem a pena): DNS/TXT cluster (SPF/DMARC/DKIM/NS/MX), RDAP/WHOIS por domínio, CT <code>crt.sh</code>, favicon/HTML fingerprint, permutações e ViewDNS por titular/email. Brute force cego nos 6M+ nomes <code>.br</code> via WHOIS/RDAP fica fora: rate limit, política do Registro.br e custo sem retorno garantido.</p>
+
+<h2>2. Fases de implementação</h2>
+
+<h3>Fase 5 — pivôs keyless/baratos sobre o que o hdc já coleta</h3>
+
+<p>Objetivo: transformar identificadores já extraídos (<code>analytics_ids</code>, links, tokens meta) e fontes públicas em candidatos com proveniência.</p>
+
+<ul>
+<li><strong><code>hdc_pivot_analytics</code></strong>: consultar cada ID de <code>HDC_ANALYTICS</code> (GTM/GA/AdSense/AW) e <code>tokens</code> de verificação; PublicWWW quando houver chave (reusar formatação <code>websites/&lt;query&gt;/?export=csv&amp;k=</code>), SpyOnWeb scraping como fallback; extrair domínios da resposta; sinal <code>analytics_id</code> (peso proposto 70, review por padrão) com evidência <code>id=GTM-...;source=publicwww</code>. Cache por ID em <code>${HDC_WORK}</code>; respeitar cap <code>hdc_analytics_max_queries</code>.</li>
+<li><strong><code>hdc_pivot_appstores</code></strong>: buscar apps por nome/developer do alvo (Play Store HTML + Apple Search API <code>itunes.apple.com/search</code> ou lookup); extrair URLs/domínios das fichas e links de privacidade; sinal <code>app_store_link</code> (60) com <code>app=&lt;package/name&gt;</code>; limite <code>hdc_appstore_max_apps</code>.</li>
+<li><strong><code>hdc_pivot_github</code></strong>: buscar org/repos pelo nome do alvo (<code>api.github.com/orgs/&lt;org&gt;/repos</code>, code search se token <code>github_token</code> disponível), baixar README/configs e extrair domínios que batem com marca/família; sinal <code>github_ref</code> (50); cap <code>hdc_github_max_repos</code>; ignorar <code>*.github.io</code>, <code>github.com</code> e domínios de terceiros sem match de marca.</li>
+<li><strong><code>hdc_pivot_weblinks</code></strong>: aprofundar <code>hdc_profile_links</code> em accepted/linked (<code>hdc_crawl_max_hosts</code>, profundidade 1), pegar hosts de <code>&lt;script src&gt;</code>, <code>robots.txt</code>, sitemap e Wayback CDX (<code>web.archive.org/cdx/search/cdx?url=...&amp;output=txt&amp;fl=original&amp;collapse=urlkey&amp;limit=...</code>); sinal <code>wayback_link</code>/<code>js_link</code> (40) para revisão; alimentar também os tokens de família.</li>
+<li><strong>Dorks</strong> (<code>hdc_pivot_search</code>): usar fonte <code>bing.sh</code>/DuckDuckGo HTML para <code>"&lt;analytics_id&gt;"</code>, <code>"&lt;owner legal name&gt;"</code>, <code>"&lt;produto&gt;"</code> com <code>-site</code> do seed; sinal <code>search_ref</code> (40); cap curto e backoff.</li>
+</ul>
+
+
+<p>Cada pivô: função em <code>sources/hdc.sh</code>, chamada em <code>hdc_src()</code> depois de <code>hdc_profile_web</code>/<code>hdc_profile_links</code> (analytics/appstores/github/search) ou após <code>hdc_build_name_tokens</code> (weblinks), status em <code>${HDC_WORK}/status_&lt;fonte&gt;</code>, pesos <code>hdc_w_*</code> em <code>conf.d/functions.conf</code>, testes offline com fixtures HTML/JSON em <code>tests/test_hdc.sh</code>.</p>
+
+<p>Aceite da Fase 5: todos os pivôs tolerantes a falha (HTTP 403/429 → <code>source-error</code> + status, nunca derrubam o hdc); nenhum candidato novo entra em <code>accepted</code> com um único sinal de peso &lt; 80; <code>domains_correlation_summary.txt</code> lista os novos status; rodar em <code>c6bank.com</code> em scratch e comparar com a linha de base 71+8 (sem perder accepted existente; novos em review/evidence auditável).</p>
+
+<h3>Fase 6 — ASN/inetnum/PTR</h3>
+
+<ul>
+<li><strong><code>hdc_pivot_inetnum</code></strong>: a partir do <code>whois -h whois.registro.br &lt;CNPJ&gt;</code> (já lido por <code>hdc_profile_org_counts</code>), capturar <code>inetcount</code> e consultar o RDAP/WHOIS LACNIC pelo titular/CNPJ; extrair blocos CIDR; para cada bloco (cap <code>hdc_inetnum_max_ips</code>, default baixo), fazer PTR sweep (<code>dig -x</code> em lote com <code>xargs -P</code>, reusando o padrão de <code>sources/ptr-sweep.sh</code>) e opcionalmente Shodan/FOFA <code>net:&lt;cidr&gt;</code> se houver chave; sinal <code>asn_own</code> (90, accepted) para domínio cujo PTR/nome valida marca/tenant e <code>ptr_own</code> (50) para o resto.</li>
+<li>Guardrails: nunca varrer bloco &gt; cap; pular CDN/Cloudflare/Akamai; registrar evidência <code>cidr=...;ptr=...</code>; timeout curto.</li>
+<li>Aceite: teste com bloco sintético e fixture de PTR; <code>c6bank.com</code> mostra <code>inetcount</code> e blocos no summary; nenhum PTR de terceiro entra accepted sem validação de marca/owner.</li>
+</ul>
+
+
+<h3>Fase 7 — provedores pagos/bases históricas</h3>
+
+<ul>
+<li>Generalizar <code>hdc_provider_*</code>: chaves novas em <code>conf.d/apis-recon.conf(.example)</code> (<code>whoxy_api_key</code>, <code>whoisds_dataset_path</code>/<code>whoisds_api_key</code>, <code>domain_tools_api_key</code> etc., vazias por padrão), nunca hardcoded; cada adapter faz health-check → <code>status_&lt;provider&gt;</code> (<code>ok(q=N)</code>, <code>auth_error</code>, <code>credit_error</code>, <code>disabled</code>) e loga <code>source-error</code> em falha.</li>
+<li><strong>WhoisXMLAPI</strong>: manter reverse whois <code>historic</code> paginado; adicionar WHOIS history por domínio quando o plano/credencial permitir (para revelar owner/email antigo de candidato gTLD) e reverse DNS por NS como pivô.</li>
+<li><strong>Whoxy/DomainTools/WhoisDS</strong>: adapters de reverse whois por nome/email/CNPJ e importação de dump; termos vêm de <code>HDC_OWNERS</code>/<code>HDC_EMAILS</code>/<code>HDC_CNPJS</code>; resultados entram como <code>reverse_whois_holder</code>/<code>reverse_whois</code>.</li>
+<li><strong>Dataset <code>.br</code> com owner</strong>: documentar no plano/manual o formato aceito por <code>hdc_zone_files</code> (<code>dominio&lt;TAB&gt;owner&lt;TAB&gt;cnpj</code>, <code>.txt</code>/<code>.gz</code>) e um script de normalização em <code>support/runtime/scripts/</code> (não versionar dados); com a lista completa + CNPJ, os 319 <code>.br</code> entram via <code>zone_owner</code>.</li>
+</ul>
+
+
+<p>Aceite da Fase 7: com chave inválida/ausente nada muda (status explícito, sem falso “0 resultados”); com fixture de resposta sintética, paginação/parse/dedupe passam em teste; manual de uso e <code>docs/domain-correlation-*</code> atualizados com os novos adapters/chaves.</p>
+
+<h3>Fase 8 — consolidação, dashboard e operação</h3>
+
+<ul>
+<li>Expor novos sinais na página <code>/targets/&lt;domain&gt;/correlation</code> (já mostra <code>signals</code>/<code>evidence</code>; conferir filtros e cards) e no <code>llm-prompt.txt</code>/MCP (<code>get_correlated_domains</code> não muda de schema).</li>
+<li>Adicionar receita operacional em <code>docs/domain-correlation-*</code> e <code>README.md</code>: como ligar chaves opcionais, onde colocar <code>hdc_zone_files</code>, o que esperar de cada fonte (incluindo “não é possível listar os 319 no Registro.br”).</li>
+<li>Rodar o benchmark C6 após cada fase, registrar accepted/review e anexar evidências; manter <code>tests/</code> + shellcheck + CI verdes; bash 3.2 no host.</li>
+</ul>
+
+
+<h2>3. Fora de escopo / decisões mantidas</h2>
+
+<ul>
+<li><strong>Sem flag nova</strong> para hdc: continua autônomo em <code>sources/hdc.sh</code>, chamado por todo recon; pivôs novos são internos.</li>
+<li><strong>Sem tabela nova</strong>: <code>correlated_domains</code> + <code>targets</code> + artefatos <code>domains_correlation_*</code> já carregam score/level/signals/evidence/first/last seen.</li>
+<li><strong>Sem brute force em massa</strong> de <code>.br</code> via WHOIS/RDAP; o caminho para os 319 é dataset externo (path 2) ou reverse whois pago (path 1).</li>
+<li><strong>Sem dados de terceiros versionados</strong> (zone files/keys ficam em <code>conf.d/apis-recon.conf</code> ou paths locais configurados; <code>.example</code> só com placeholders).</li>
+<li><strong>Sem bypass de login/paywall/captcha</strong>; respeito a ToS/rate limit dos provedores.</li>
+</ul>
+
+
+<h2>4. Perguntas abertas</h2>
+
+<ul>
+<li>Qual provedor pago destravar primeiro: Whoxy/WhoisDS (base .com histórica) ou uma lista <code>.br</code> com owner (path 2)? O primeiro fecha gTLD; o segundo fecha os 319 <code>.br</code>.</li>
+<li>PublicWWW/SpyOnWeb: usar chave existente do collector ou manter só scraping? Verificar ToS e limite de resultados por ID.</li>
+<li>App stores/GitHub: rodar sempre no recon ou apenas como revisão manual sob demanda? (custo/ruído x recall).</li>
+<li>Peso de <code>analytics_id</code>: começar em review (70) e promover a accepted quando houver 2º sinal (NS/owner/created/brand + outro pivô) — medir no C6 antes de fechar.</li>
+</ul>
+
+
+<footer class="back-link"><a href="index.html">← Voltar ao índice</a></footer>
+
+</div>
+</body>
+</html>
