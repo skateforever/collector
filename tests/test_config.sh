@@ -74,7 +74,7 @@ test_schema_objects_present(){
     local obj
     t_db_env db_usage.sh
     sqlite3 "${collector_db}" < "${collector_db_schema}" >/dev/null 2>&1
-    for obj in targets recon_runs findings assets monitor_runs dns_history_hosts dns_history_records fdns_snapshots search_index latest_run; do
+    for obj in targets recon_runs findings assets monitor_runs dns_history_hosts dns_history_records fdns_snapshots correlated_domains search_index latest_run; do
         assert_eq "$(sqlite3 "${collector_db}" "SELECT COUNT(*) FROM sqlite_master WHERE name='${obj}';")" "1" "missing schema object ${obj}"
     done
     assert_eq "$(sqlite3 "${collector_db}" "SELECT type FROM sqlite_master WHERE name='latest_run';")" "view" "latest_run must be a view"
@@ -91,13 +91,15 @@ INSERT INTO monitor_runs (domain,run_id,module) VALUES ('a.example.com','history
 INSERT INTO dns_history_hosts (domain,fqdn,first_seen_run_id,last_seen_run_id,first_seen_at,last_seen_at) VALUES ('a.example.com','x.a.example.com','r','r','t','t'),('b.example.com','x.b.example.com','r','r','t','t');
 INSERT INTO dns_history_records (domain,fqdn,rrtype,value,first_seen_run_id,last_seen_run_id,first_seen_at,last_seen_at) VALUES ('a.example.com','x.a.example.com','A','192.0.2.1','r','r','t','t');
 INSERT INTO fdns_snapshots (domain,snapshot_run_id,fqdn,rrtype,value) VALUES ('a.example.com','fdns_20260101','x.a.example.com','A','192.0.2.1');
+INSERT INTO correlated_domains (domain,fqdn,score,level,first_seen_run_id,last_seen_run_id,first_seen_at,last_seen_at) VALUES ('a.example.com','b.example.com',90,'accepted','r','r','t','t');
 DELETE FROM targets WHERE domain='a.example.com';
 SELECT (SELECT COUNT(*) FROM monitor_runs WHERE domain='a.example.com')
    || '/' || (SELECT COUNT(*) FROM dns_history_hosts WHERE domain='a.example.com')
    || '/' || (SELECT COUNT(*) FROM dns_history_records WHERE domain='a.example.com')
    || '/' || (SELECT COUNT(*) FROM fdns_snapshots WHERE domain='a.example.com')
+   || '/' || (SELECT COUNT(*) FROM correlated_domains WHERE domain='a.example.com')
    || '/' || (SELECT COUNT(*) FROM dns_history_hosts WHERE domain='b.example.com');")"
-    assert_eq "${out}" "0/0/0/0/1" "FK cascade from targets"
+    assert_eq "${out}" "0/0/0/0/0/1" "FK cascade from targets"
 }
 
 test_sql_escape_doubles_quotes(){
@@ -128,6 +130,7 @@ INSERT INTO monitor_runs (domain,run_id,module) VALUES ('del.example.com','histo
 INSERT INTO dns_history_hosts (domain,fqdn,first_seen_run_id,last_seen_run_id,first_seen_at,last_seen_at) VALUES ('del.example.com','x.del.example.com','r','r','t','t'),('keep.example.com','x.keep.example.com','r','r','t','t');
 INSERT INTO dns_history_records (domain,fqdn,rrtype,value,first_seen_run_id,last_seen_run_id,first_seen_at,last_seen_at) VALUES ('del.example.com','x.del.example.com','A','192.0.2.1','r','r','t','t');
 INSERT INTO fdns_snapshots (domain,snapshot_run_id,fqdn,rrtype,value) VALUES ('del.example.com','fdns_20260101','x.del.example.com','A','192.0.2.1');
+INSERT INTO correlated_domains (domain,fqdn,score,level,first_seen_run_id,last_seen_run_id,first_seen_at,last_seen_at) VALUES ('del.example.com','sibling.example',90,'accepted','r','r','t','t');
 INSERT INTO assets (domain,asset_type,value,first_seen_run_id,last_seen_run_id) VALUES ('del.example.com','subdomain','x.del.example.com','r','r');
 INSERT INTO findings (domain,run_id,source) VALUES ('del.example.com','recon_20260101','nuclei_scan.result');"
     mkdir -p "${output_dir}/del.example.com/recon_20260101/report"
@@ -136,7 +139,7 @@ INSERT INTO findings (domain,run_id,source) VALUES ('del.example.com','recon_202
     rc=$?
     assert_rc 0 "${rc}" "db_delete_domains must succeed: ${out}"
     assert_contains "${out}" "Removed from database: del.example.com" "delete confirmation"
-    assert_eq "$(sqlite3 "${collector_db}" "SELECT (SELECT COUNT(*) FROM recon_runs WHERE domain='del.example.com') || '/' || (SELECT COUNT(*) FROM monitor_runs WHERE domain='del.example.com') || '/' || (SELECT COUNT(*) FROM dns_history_hosts WHERE domain='del.example.com') || '/' || (SELECT COUNT(*) FROM dns_history_records WHERE domain='del.example.com') || '/' || (SELECT COUNT(*) FROM fdns_snapshots WHERE domain='del.example.com') || '/' || (SELECT COUNT(*) FROM assets WHERE domain='del.example.com') || '/' || (SELECT COUNT(*) FROM findings WHERE domain='del.example.com');")" "0/0/0/0/0/0/0" "all domain rows removed"
+    assert_eq "$(sqlite3 "${collector_db}" "SELECT (SELECT COUNT(*) FROM recon_runs WHERE domain='del.example.com') || '/' || (SELECT COUNT(*) FROM monitor_runs WHERE domain='del.example.com') || '/' || (SELECT COUNT(*) FROM dns_history_hosts WHERE domain='del.example.com') || '/' || (SELECT COUNT(*) FROM dns_history_records WHERE domain='del.example.com') || '/' || (SELECT COUNT(*) FROM fdns_snapshots WHERE domain='del.example.com') || '/' || (SELECT COUNT(*) FROM correlated_domains WHERE domain='del.example.com') || '/' || (SELECT COUNT(*) FROM assets WHERE domain='del.example.com') || '/' || (SELECT COUNT(*) FROM findings WHERE domain='del.example.com');")" "0/0/0/0/0/0/0/0" "all domain rows removed"
     assert_no_file "${output_dir}/del.example.com"
     assert_eq "$(sqlite3 "${collector_db}" "SELECT COUNT(*) FROM dns_history_hosts WHERE domain='keep.example.com';")" "1" "other domains untouched"
 }

@@ -315,6 +315,11 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "http_methods":                  {"file": "webapp_dangerous_methods.txt", "label": "Dangerous HTTP methods enabled"},
     "waf_detected":                  {"file": "webapp_waf_detected.txt", "label": "WAF detected (excluded from active scan)"},
     "cve_enrichment":                {"file": "nuclei_cve_enrichment.txt", "label": "CVE details (NVD)"},
+    "correlation_found":             {"file": "domains_correlation_found.txt",     "label": "Correlated domains (accepted)"},
+    "correlation_review":            {"file": "domains_correlation_review.txt",    "label": "Correlated domains (review)"},
+    "correlation_candidates":        {"file": "domains_correlation_candidates.txt", "label": "Correlated domains (weak)"},
+    "correlation_evidence":          {"file": "domains_correlation_evidence.tsv",  "label": "Correlation evidence (TSV)"},
+    "correlation_summary":           {"file": "domains_correlation_summary.txt",   "label": "Correlation summary"},
 }
 
 # Same whitelist as app.py's RAW_FILES.
@@ -829,6 +834,56 @@ def get_raw_file(
 # monitor_runs, dns_history_hosts/records and fdns_snapshots written by
 # functions/dns_history.sh and functions/fdns_snapshot.sh.
 # ---------------------------------------------------------------------------
+
+
+@mcp.tool()
+def get_correlated_domains(
+    domain: str,
+    level: str = "accepted",
+    q: Optional[str] = None,
+    min_score: int = 0,
+    page: int = 1,
+    per_page: int = 200,
+) -> dict:
+    """Accepted/review correlated domains for a target (the hdc source that
+    runs on every recon): sibling domains of the same organization with the
+    score, signals and evidence that linked them, plus first/last seen runs.
+
+    - `level`: "accepted" (default) | "review" | "all"
+    - `min_score`: minimum score filter."""
+    canonical = _resolve_target_domain(domain)
+    if level not in ("accepted", "review", "all"):
+        raise ValueError("level must be one of: accepted, review, all")
+    where = ["domain = ? COLLATE NOCASE", "score >= ?"]
+    params: list = [canonical, max(min_score, 0)]
+    if level != "all":
+        where.append("level = ?")
+        params.append(level)
+    if q:
+        where.append("(fqdn LIKE ? ESCAPE '\\' OR signals LIKE ? ESCAPE '\\' OR evidence LIKE ? ESCAPE '\\')")
+        like = f"%{_like_escape(q)}%"
+        params.extend([like, like, like])
+    where_sql = " AND ".join(where)
+    cnt = monitor_query_one(f"SELECT COUNT(*) AS c FROM correlated_domains WHERE {where_sql}", tuple(params))
+    total = cnt["c"] if cnt is not None else 0
+    per_page = max(min(per_page, 1000), 1)
+    pages = (total + per_page - 1) // per_page if total else 0
+    page = max(page, 1)
+    rows = monitor_query(
+        f"""SELECT fqdn, score, level, signals, evidence, first_seen_run_id, last_seen_run_id,
+                   first_seen_at, last_seen_at
+            FROM correlated_domains WHERE {where_sql}
+            ORDER BY score DESC, fqdn LIMIT ? OFFSET ?""",
+        tuple(params) + (per_page, (page - 1) * per_page),
+    )
+    return {
+        "domain": canonical,
+        "total": total,
+        "page": page,
+        "pages": pages,
+        "per_page": per_page,
+        "domains": [row_to_dict(r) for r in rows],
+    }
 
 
 @mcp.tool()

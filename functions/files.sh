@@ -67,6 +67,15 @@ joining_subdomains(){
                 | sed 's/\*\.//g' \
                 | sort -u >> "${tmp_dir}/domains_found.tmp" 2>> "${log_execution_file}"
         fi
+
+        # hdc (horizontal domain correlation) writes accepted correlated
+        # root domains to ${tmp_dir}/hdc_output.tmp; unlike subdomain
+        # sources these are sibling domains, not <host>.<domain>, so they
+        # are appended verbatim after the recon's own sources.
+        if [ -s "${tmp_dir}/hdc_output.tmp" ]; then
+            echo "Parsing hdc correlated domains" >> "${log_execution_file}"
+            sort -u "${tmp_dir}/hdc_output.tmp" >> "${tmp_dir}/domains_found.tmp" 2>> "${log_execution_file}"
+        fi
         
         if [ -s "${tmp_dir}/dnsdumpster_output.json" ]; then
             echo "Parsing dns dumpster" >> "${log_execution_file}"

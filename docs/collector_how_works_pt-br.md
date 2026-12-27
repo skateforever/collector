@@ -43,7 +43,9 @@ collector/
 │   ├── securitytrails-rapid7-pt-br.md  SecurityTrails, Rapid7 FDNS e collector: o que é cada um e qual usar no pentest
 │   ├── securitytrails-rapid7-en-us.md  espelho em inglês do documento acima
 │   ├── dns-monitoring-modules-pt-br.md plano dos módulos de monitoramento DNS (-dh e -fs) para rodar via cron
-│   └── dns-monitoring-modules-en-us.md espelho em inglês do plano acima
+│   ├── dns-monitoring-modules-en-us.md espelho em inglês do plano acima
+│   ├── domain-correlation-pt-br.md     correlação horizontal de domínios (hdc): o que era, por que quebrou e o que funciona hoje
+│   └── domain-correlation-en-us.md     espelho em inglês do documento acima
 │
 ├── collector                           script Bash principal (entrypoint do container)
 ├── collector-docker                    wrapper de host: injeta -v sempre, -p só com --report-up,
@@ -108,6 +110,7 @@ collector/
 │   ├── bruteforce.sh, ns-brute.sh, nsec-walk.sh, ptr-sweep.sh, asn-sweep.sh,
 │   ├── caa-enum.sh, dns-mining.sh, srv-enum.sh, zonetransfer.sh,
 │   ├── vhost-check.sh, vhost-probe.sh,
+│   ├── hdc.sh                          correlação horizontal de domínios (hdc v2, roda em todo recon, sem flag: RDAP/CNPJ/DNS/CT/web/permutações + adaptadores → domains_correlation_* + correlated_domains)
 │   └── …  (cada arquivo expõe uma função, executada por domains_sources.sh)
 │
 ├── support/
@@ -123,6 +126,7 @@ collector/
 │   │                                   OpenAPI 3.0 YAML + Postman Collection v2.1) +
 │   │                                   jwt_forge_confusion.py (conversão JWK→PEM + forja de
 │   │                                   token HS256 pro branch de algorithm-confusion do jwt_analyze()) +
+│   │                                   hdc_permute.py / hdc_helper.py / favicon_mmh3.py (gerador de candidatos e parsers da correlação horizontal hdc) +
 │   │                                   web_report_healthcheck.sh (sonda do HEALTHCHECK Docker da
 │   │                                   imagem — só reporta unhealthy se o dashboard foi de fato
 │   │                                   pedido via -ru|--report-up e seu /health não responder) +
@@ -483,6 +487,8 @@ Toda configuração que afeta a exposição do dashboard mora em `conf.d/operati
 Vale notar que `--report-up` nomeia um único container fixo (`COLLECTOR_CONTAINER_NAME`, default `collector-reconnaissance`) e publica uma única porta fixa — é feito pra rodar uma vez, não várias em paralelo. Rodar vários recons ao mesmo tempo contra domínios diferentes funciona bem sem `--report-up` (lock por alvo + containers anônimos + banco de resultados em modo WAL tornam isso seguro); suba um único dashboard compartilhado depois pra ver todos juntos.
 
 O dashboard não é estritamente read-only: sua tabela `Targets — latest run` permite selecionar um ou mais domínios e apagá-los após confirmação (`POST /targets/delete`), e o equivalente na CLI é `-dd|--delete-domains d1,d2` (separados por vírgula, pode repetir; `-dd` tem que ser usado isolado — o `collector` rejeita qualquer outra flag junto). Os dois caminhos removem as linhas do domínio de todas as tabelas (`findings`, `search_index`, `assets`, `recon_runs`, `monitor_runs`, `dns_history_hosts`, `dns_history_records`, `fdns_snapshots`, `targets`) e apagam `outputs/<domain>/` por completo; a transação do banco faz commit antes de qualquer remoção no filesystem, então uma falha de escrita no banco deixa os outputs intactos. Essa é a única escrita que o app Flask faz — todo caminho de leitura continua abrindo o SQLite com `mode=ro`.
+
+Cada target tem também a página `/targets/<domain>/correlation`, que lê `correlated_domains` (fonte `sources/hdc.sh`, que roda em todo recon): cards accepted/review/total, abas accepted/review/all, filtro por domínio/sinal/evidência e paginação; os arquivos `domains_correlation_*.txt/.tsv` ficam disponíveis pelos kinds `correlation_found`, `correlation_review`, `correlation_candidates`, `correlation_evidence` e `correlation_summary` em `ARTIFACT_KINDS`, e a tool MCP `get_correlated_domains(domain, level?, q?, min_score?, page?, per_page?)` expõe as mesmas linhas.
 
 Cada target tem também a página `/targets/<domain>/monitor`, que lê as tabelas dos módulos de monitoramento (`-dh`/`-fs`, veja `docs/dns-monitoring-modules-pt-br.md`): os runs de módulo com status/contadores, o histórico de hosts com filtro `all|active|gone` e busca, o histórico de registros de um host (clicando no fqdn) e os snapshots FDNS (por data, com opção de incluir linhas wildcard). Os artefatos dos módulos (`dns_history_*.txt`, `dns_history_changes.txt`, `fdns_snapshot*.tsv`, `fdns_snapshot_diff.txt`) são servidos por `/targets/<domain>/monitor/<run_id>/<kind>` com uma whitelist própria (`MONITOR_ARTIFACT_KINDS`) — mesma regra de `ARTIFACT_KINDS`: só tipo listado é servido. Se o banco for anterior a essas tabelas, a página lê como vazia até o próximo run de módulo aplicar o schema.
 

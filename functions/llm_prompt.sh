@@ -121,6 +121,10 @@ build_llm_prompt(){
         "s3_buckets_found.txt"
         "dns_history_changes.txt"
         "fdns_snapshot_diff.txt"
+        "domains_correlation_found.txt"
+        "domains_correlation_review.txt"
+        "domains_correlation_evidence.tsv"
+        "domains_correlation_summary.txt"
         # The 5 entries below are produced by scanners this session's
         # concurrent agents are implementing in parallel with item 0.4
         # (items 1.9/1.11/1.12/1.13, 1.10, 2.7, 2.8) — added speculatively

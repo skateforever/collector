@@ -43,7 +43,9 @@ collector/
 │   ├── securitytrails-rapid7-en-us.md  SecurityTrails, Rapid7 FDNS and collector: what each one is and which to use for pentesting
 │   ├── securitytrails-rapid7-pt-br.md  Portuguese mirror of the document above
 │   ├── dns-monitoring-modules-en-us.md plan for the per-domain DNS monitoring modules (-dh and -fs) meant for cron
-│   └── dns-monitoring-modules-pt-br.md Portuguese mirror of the plan above
+│   ├── dns-monitoring-modules-pt-br.md Portuguese mirror of the plan above
+│   ├── domain-correlation-en-us.md     horizontal domain correlation (hdc): what it was, why it broke, and what works today
+│   └── domain-correlation-pt-br.md     Portuguese mirror of the document above
 │
 ├── collector                           main Bash script (container entrypoint)
 ├── collector-docker                    host wrapper: injects -v always, -p only with --report-up,
@@ -108,6 +110,7 @@ collector/
 │   ├── bruteforce.sh, ns-brute.sh, nsec-walk.sh, ptr-sweep.sh, asn-sweep.sh,
 │   ├── caa-enum.sh, dns-mining.sh, srv-enum.sh, zonetransfer.sh,
 │   ├── vhost-check.sh, vhost-probe.sh,
+│   ├── hdc.sh                          horizontal domain correlation (hdc v2, runs on every recon, no flag: RDAP/CNPJ/DNS/CT/web/permutations + adapters → domains_correlation_* + correlated_domains)
 │   └── …  (each file exposes a function, invoked by domains_sources.sh)
 │
 ├── support/
@@ -118,7 +121,8 @@ collector/
 │   │   ├── patterns/                   regexes for secrets and sensitive parameter names
 │   │   ├── prompts/                    header for llm-prompt.txt
 │   │   ├── schema/                     SQL schema for collector-results
-│   │   └── scripts/                    web_report_healthcheck.sh (the image's Docker
+│   │   └── scripts/                    hdc_permute.py / hdc_helper.py / favicon_mmh3.py (horizontal correlation candidate generator and parsers) +
+│   │                                   web_report_healthcheck.sh (the image's Docker
 │   │                                   HEALTHCHECK probe — only reports unhealthy if the
 │   │                                   dashboard was actually requested via -ru|--report-up
 │   │                                   and its /health fails to answer) +
@@ -484,6 +488,8 @@ Every setting that affects dashboard exposure lives in `conf.d/operation.conf` �
 Note that `--report-up` names a single fixed container (`COLLECTOR_CONTAINER_NAME`, default `collector-reconnaissance`) and publishes a single fixed port — it's meant to run once, not multiple times in parallel. Running several recons at once against different domains is fine without `--report-up` (per-target lock + anonymous containers + a WAL-mode results DB make that safe); bring up one shared dashboard afterward to see all of them together.
 
 The dashboard is not strictly read-only: its `Targets — latest run` table lets you select one or more domains and delete them after confirmation (`POST /targets/delete`), and the CLI equivalent is `-dd|--delete-domains d1,d2` (comma-separated, may be repeated; `-dd` must be used alone — `collector` rejects any other flag alongside it). Either path removes the domain's rows from every table (`findings`, `search_index`, `assets`, `recon_runs`, `monitor_runs`, `dns_history_hosts`, `dns_history_records`, `fdns_snapshots`, `targets`) and deletes `outputs/<domain>/` completely; the DB transaction commits before any filesystem removal, so a failed DB write leaves the outputs untouched. That is the only write the Flask app ever performs — every read path still opens SQLite with `mode=ro`.
+
+Every target also has the `/targets/<domain>/correlation` page, which reads `correlated_domains` (the `sources/hdc.sh` source, which runs on every recon): accepted/review/total cards, accepted/review/all tabs, domain/signal/evidence filtering and pagination; the `domains_correlation_*.txt/.tsv` files are served through the `correlation_found`, `correlation_review`, `correlation_candidates`, `correlation_evidence` and `correlation_summary` kinds in `ARTIFACT_KINDS`, and the MCP tool `get_correlated_domains(domain, level?, q?, min_score?, page?, per_page?)` exposes the same rows.
 
 Every target also has the `/targets/<domain>/monitor` page, which reads the DNS monitoring modules' tables (`-dh`/`-fs`, see `docs/dns-monitoring-modules-en-us.md`): module runs with status/counters, the host history with `all|active|gone` filtering and search, one host's record history (clicking an fqdn) and the FDNS snapshots (by date, with an option to include wildcard rows). Module artifacts (`dns_history_*.txt`, `dns_history_changes.txt`, `fdns_snapshot*.tsv`, `fdns_snapshot_diff.txt`) are served by `/targets/<domain>/monitor/<run_id>/<kind>` through their own whitelist (`MONITOR_ARTIFACT_KINDS`) — same rule as `ARTIFACT_KINDS`: only listed kinds are served. A database created before those tables existed reads as empty until the next module run applies the schema.
 

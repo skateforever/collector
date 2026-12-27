@@ -235,3 +235,27 @@ CREATE TABLE IF NOT EXISTS fdns_snapshots (
 );
 
 CREATE INDEX IF NOT EXISTS idx_fdns_snapshots_domain ON fdns_snapshots(domain, fqdn);
+
+-- Horizontal domain correlation (sources/hdc.sh): one row per domain
+-- correlated to a target by the automatic hdc source that runs on every
+-- recon. SCD2-style like dns_history_hosts: first/last seen in run
+-- granularity (run_id = recon_YYYYMMDD), with the score and the signals /
+-- evidence that justified the link kept per row so the dashboard can show
+-- why a domain was accepted. "Active vs gone" is derived by comparing the
+-- target's latest recon run_id with last_seen_run_id — no stored status.
+CREATE TABLE IF NOT EXISTS correlated_domains (
+    domain            TEXT NOT NULL COLLATE NOCASE,
+    fqdn              TEXT NOT NULL COLLATE NOCASE,
+    score             INTEGER NOT NULL DEFAULT 0,
+    level             TEXT NOT NULL DEFAULT 'accepted', -- accepted | review
+    signals           TEXT,             -- comma list: ownerid,dkim_tenant,...
+    evidence          TEXT,             -- human-readable key=value pairs
+    first_seen_run_id TEXT NOT NULL,
+    last_seen_run_id  TEXT NOT NULL,
+    first_seen_at     TEXT NOT NULL,
+    last_seen_at      TEXT NOT NULL,
+    PRIMARY KEY (domain, fqdn),
+    FOREIGN KEY (domain) REFERENCES targets(domain) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_correlated_domains_domain ON correlated_domains(domain, score DESC);
