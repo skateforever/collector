@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block title %}Correlated domains · {{ target.domain }} · collector{% endblock %}
+{% block content %}
+<div class="mb-4 flex items-center justify-between flex-wrap gap-2">
+  <div>
+    <nav class="text-xs text-slate-500 dark:text-slate-400 mb-1">
+      <a href="/targets/{{ target.domain }}" class="hover:underline text-emerald-700 dark:text-emerald-400">{{ target.domain }}</a>
+      <span class="mx-1">/</span>
+      <span>Correlated domains</span>
+    </nav>
+    <h1 class="text-2xl font-bold">Horizontal domain correlation <span class="text-base font-normal text-slate-500 dark:text-slate-400">(hdc)</span></h1>
+  </div>
+  <a href="/targets/{{ target.domain }}" class="text-sm text-emerald-700 dark:text-emerald-400 hover:underline">← back to target</a>
+</div>
+
+<section class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+  <div class="bg-white dark:bg-slate-900 rounded-lg shadow p-3">
+    <div class="text-xs text-slate-500 dark:text-slate-400">Accepted domains</div>
+    <div class="text-xl font-semibold text-emerald-700 dark:text-emerald-400">{{ counts.accepted }}</div>
+  </div>
+  <div class="bg-white dark:bg-slate-900 rounded-lg shadow p-3">
+    <div class="text-xs text-slate-500 dark:text-slate-400">Review domains</div>
+    <div class="text-xl font-semibold">{{ counts.review }}</div>
+  </div>
+  <div class="bg-white dark:bg-slate-900 rounded-lg shadow p-3">
+    <div class="text-xs text-slate-500 dark:text-slate-400">Total recorded</div>
+    <div class="text-xl font-semibold">{{ counts.total }}</div>
+  </div>
+  <div class="bg-white dark:bg-slate-900 rounded-lg shadow p-3">
+    <div class="text-xs text-slate-500 dark:text-slate-400">Latest recon run</div>
+    <div class="text-xl font-semibold font-mono text-sm">{{ latest_run_id or '—' }}</div>
+  </div>
+</section>
+
+<section class="bg-white dark:bg-slate-900 rounded-lg shadow overflow-hidden">
+  <div class="px-4 py-3 border-b dark:border-slate-700 flex items-center justify-between flex-wrap gap-2">
+    <h2 class="font-semibold">Correlated domains</h2>
+    <span class="text-xs text-slate-500 dark:text-slate-400">source: <code>sources/hdc.sh</code> (runs on every recon)</span>
+  </div>
+  <div class="px-4 py-2 border-b dark:border-slate-700 flex gap-2 text-xs">
+    {% for lv, label in [('accepted', 'Accepted'), ('review', 'Review'), ('all', 'All')] %}
+    <a class="px-2 py-1 rounded border {% if level == lv %}bg-emerald-600 text-white border-emerald-600{% else %}border-slate-200 dark:border-slate-700 hover:border-emerald-500{% endif %}"
+       href="?level={{ lv }}&q={{ q|urlencode }}">{{ label }}</a>
+    {% endfor %}
+  </div>
+  <form method="get" class="px-4 py-3 border-b dark:border-slate-700 flex flex-wrap gap-3 items-end">
+    <input type="hidden" name="level" value="{{ level }}">
+    <label class="flex flex-col text-xs text-slate-600 dark:text-slate-300">Domain / signal / evidence contains
+      <input name="q" value="{{ q }}" placeholder="e.g. dkim_tenant or c6"
+             class="border dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 rounded px-2 py-1 text-sm w-72">
+    </label>
+    <button class="bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white text-sm px-3 py-1.5 rounded">Filter</button>
+    <span class="text-xs text-slate-500 dark:text-slate-400">{{ total }} domain(s) · page {{ page }} / {{ pages }}</span>
+  </form>
+  {% if rows %}
+  <div class="overflow-x-auto">
+  <table class="w-full text-sm">
+    <thead class="text-xs uppercase text-slate-500 dark:text-slate-400 border-b dark:border-slate-700">
+      <tr>
+        <th class="text-left px-4 py-2">fqdn</th>
+        <th class="text-left px-4 py-2">score</th>
+        <th class="text-left px-4 py-2">level</th>
+        <th class="text-left px-4 py-2">signals</th>
+        <th class="text-left px-4 py-2">evidence</th>
+        <th class="text-left px-4 py-2">first seen</th>
+        <th class="text-left px-4 py-2">last seen</th>
+      </tr>
+    </thead>
+    <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+      {% for r in rows %}
+      <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+        <td class="px-4 py-1.5 font-mono break-all">{{ r.fqdn }}</td>
+        <td class="px-4 py-1.5 font-mono">{{ r.score }}</td>
+        <td class="px-4 py-1.5 text-xs">{{ r.level }}</td>
+        <td class="px-4 py-1.5 font-mono text-xs">{{ r.signals or '—' }}</td>
+        <td class="px-4 py-1.5 text-xs break-all">{{ r.evidence or '—' }}</td>
+        <td class="px-4 py-1.5 text-xs">{{ r.first_seen_run_id }}</td>
+        <td class="px-4 py-1.5 text-xs">{{ r.last_seen_run_id }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if pages > 1 %}
+  <nav class="flex items-center justify-between px-4 py-2 border-t dark:border-slate-700 text-sm">
+    <span class="text-xs text-slate-500 dark:text-slate-400">Page {{ page }} of {{ pages }}</span>
+    <div class="flex gap-2 text-xs">
+      {% if page > 1 %}<a class="px-2 py-1 border dark:border-slate-600 rounded" href="?page={{ page - 1 }}&level={{ level }}&q={{ q|urlencode }}">Prev</a>{% endif %}
+      {% if page < pages %}<a class="px-2 py-1 border dark:border-slate-600 rounded" href="?page={{ page + 1 }}&level={{ level }}&q={{ q|urlencode }}">Next</a>{% endif %}
+    </div>
+  </nav>
+  {% endif %}
+  {% else %}
+  <div class="px-4 py-8 text-center text-slate-500 dark:text-slate-400 text-sm">
+    {% if q %}No correlated domains match this filter.{% else %}No correlated domains recorded yet — the hdc source runs automatically on the next recon of {{ target.domain }}.<br>Raw report files: <code>domains_correlation_found.txt</code>, <code>domains_correlation_evidence.tsv</code>, <code>domains_correlation_summary.txt</code>.{% endif %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

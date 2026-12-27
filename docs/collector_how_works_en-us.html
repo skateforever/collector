@@ -133,6 +133,7 @@
 │   ├── bruteforce.sh, ns-brute.sh, nsec-walk.sh, ptr-sweep.sh, asn-sweep.sh,
 │   ├── caa-enum.sh, dns-mining.sh, srv-enum.sh, zonetransfer.sh,
 │   ├── vhost-check.sh, vhost-probe.sh,
+│   ├── hdc.sh                          horizontal domain correlation (hdc v2, runs on every recon, no flag: RDAP/CNPJ/DNS/CT/web/permutations + adapters → domains_correlation_* + correlated_domains)
 │   └── …  (each file exposes a function, invoked by domains_sources.sh)
 │
 ├── support/
@@ -143,7 +144,8 @@
 │   │   ├── patterns/                   regexes for secrets and sensitive parameter names
 │   │   ├── prompts/                    header for llm-prompt.txt
 │   │   ├── schema/                     SQL schema for collector-results
-│   │   └── scripts/                    web_report_healthcheck.sh (the image's Docker
+│   │   └── scripts/                    hdc_permute.py / hdc_helper.py / favicon_mmh3.py (horizontal correlation candidate generator and parsers) +
+│   │                                   web_report_healthcheck.sh (the image's Docker
 │   │                                   HEALTHCHECK probe — only reports unhealthy if the
 │   │                                   dashboard was actually requested via -ru|--report-up
 │   │                                   and its /health fails to answer) +
@@ -507,6 +509,8 @@ collector-docker --shutdown           # stop when done</code></pre>
 <p>Note that <code>--report-up</code> names a single fixed container (<code>COLLECTOR_CONTAINER_NAME</code>, default <code>collector-reconnaissance</code>) and publishes a single fixed port — it's meant to run once, not multiple times in parallel. Running several recons at once against different domains is fine without <code>--report-up</code> (per-target lock + anonymous containers + a WAL-mode results DB make that safe); bring up one shared dashboard afterward to see all of them together.</p>
 
 <p>The dashboard is not strictly read-only: its <code>Targets — latest run</code> table lets you select one or more domains and delete them after confirmation (<code>POST /targets/delete</code>), and the CLI equivalent is <code>-dd|--delete-domains d1,d2</code> (comma-separated, may be repeated; <code>-dd</code> must be used alone — <code>collector</code> rejects any other flag alongside it). Either path removes the domain's rows from every table (<code>findings</code>, <code>search_index</code>, <code>assets</code>, <code>recon_runs</code>, <code>monitor_runs</code>, <code>dns_history_hosts</code>, <code>dns_history_records</code>, <code>fdns_snapshots</code>, <code>targets</code>) and deletes <code>outputs/&lt;domain&gt;/</code> completely; the DB transaction commits before any filesystem removal, so a failed DB write leaves the outputs untouched. That is the only write the Flask app ever performs — every read path still opens SQLite with <code>mode=ro</code>.</p>
+
+<p>Every target also has the <code>/targets/&lt;domain&gt;/correlation</code> page, which reads <code>correlated_domains</code> (the <code>sources/hdc.sh</code> source, which runs on every recon): accepted/review/total cards, accepted/review/all tabs, domain/signal/evidence filtering and pagination; the <code>domains_correlation_*.txt/.tsv</code> files are served through the <code>correlation_found</code>, <code>correlation_review</code>, <code>correlation_candidates</code>, <code>correlation_evidence</code> and <code>correlation_summary</code> kinds in <code>ARTIFACT_KINDS</code>, and the MCP tool <code>get_correlated_domains(domain, level?, q?, min_score?, page?, per_page?)</code> exposes the same rows.</p>
 
 <p>Every target also has the <code>/targets/&lt;domain&gt;/monitor</code> page, which reads the DNS monitoring modules' tables (<code>-dh</code>/<code>-fs</code>, see <code>docs/dns-monitoring-modules-en-us.md</code>): module runs with status/counters, the host history with <code>all|active|gone</code> filtering and search, one host's record history (clicking an fqdn) and the FDNS snapshots (by date, with an option to include wildcard rows). Module artifacts (<code>dns_history_*.txt</code>, <code>dns_history_changes.txt</code>, <code>fdns_snapshot*.tsv</code>, <code>fdns_snapshot_diff.txt</code>) are served by <code>/targets/&lt;domain&gt;/monitor/&lt;run_id&gt;/&lt;kind&gt;</code> through their own whitelist (<code>MONITOR_ARTIFACT_KINDS</code>) — same rule as <code>ARTIFACT_KINDS</code>: only listed kinds are served. A database created before those tables existed reads as empty until the next module run applies the schema.</p>
 

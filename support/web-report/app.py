@@ -301,6 +301,12 @@ ARTIFACT_KINDS: dict[str, dict] = {
     "http_methods":                {"file": "webapp_dangerous_methods.txt",      "label": "Dangerous HTTP methods enabled", "hint": "host"},
     "waf_detected":                {"file": "webapp_waf_detected.txt",           "label": "WAF detected (excluded from active scan)", "hint": "host"},
     "cve_enrichment":              {"file": "nuclei_cve_enrichment.txt",         "label": "CVE details (NVD)",         "hint": "comment"},
+    # Horizontal domain correlation (sources/hdc.sh)
+    "correlation_found":           {"file": "domains_correlation_found.txt",     "label": "Correlated domains (accepted)", "hint": "host"},
+    "correlation_review":          {"file": "domains_correlation_review.txt",    "label": "Correlated domains (review)",   "hint": "host"},
+    "correlation_candidates":      {"file": "domains_correlation_candidates.txt", "label": "Correlated domains (weak)",  "hint": "host"},
+    "correlation_evidence":        {"file": "domains_correlation_evidence.tsv",  "label": "Correlation evidence (TSV)",   "hint": "raw"},
+    "correlation_summary":         {"file": "domains_correlation_summary.txt",   "label": "Correlation summary",          "hint": "comment"},
 }
 
 
@@ -912,6 +918,73 @@ def monitor(domain: str):
         snapshot_page=request_snap_page,
         snapshot_counts=snapshot_counts,
         monitor_kinds=MONITOR_ARTIFACT_KINDS,
+    )
+
+
+@app.route("/targets/<domain>/correlation")
+def correlation(domain: str):
+    """Per-target horizontal domain correlation (sources/hdc.sh): accepted
+    domains from correlated_domains with score/signals/evidence, filterable
+    and paginated. Reads only the DB; the raw artifacts remain reachable
+    through artifact() (correlation_* kinds)."""
+    target = query_one("SELECT * FROM targets WHERE domain = ? COLLATE NOCASE", (domain,))
+    if target is None:
+        abort(404)
+    domain = target["domain"]
+
+    q = request.args.get("q", "").strip()
+    level = request.args.get("level", "accepted").strip()
+    if level not in ("accepted", "review", "all"):
+        level = "accepted"
+    page = max(int(request.args.get("page", "1") or 1), 1)
+    per_page = 100
+    where = ["domain = ? COLLATE NOCASE"]
+    params: list = [domain]
+    if level != "all":
+        where.append("level = ?")
+        params.append(level)
+    if q:
+        where.append("(fqdn LIKE ? ESCAPE '\\' OR signals LIKE ? ESCAPE '\\' OR evidence LIKE ? ESCAPE '\\')")
+        like = f"%{_like_escape(q)}%"
+        params.extend([like, like, like])
+    where_sql = " AND ".join(where)
+    cnt = monitor_query_one(f"SELECT COUNT(*) AS c FROM correlated_domains WHERE {where_sql}", tuple(params))
+    total = cnt["c"] if cnt is not None else 0
+    lv = monitor_query_one(
+        """SELECT COUNT(*) AS total,
+                  COALESCE(SUM(CASE WHEN level = 'accepted' THEN 1 ELSE 0 END), 0) AS accepted,
+                  COALESCE(SUM(CASE WHEN level = 'review' THEN 1 ELSE 0 END), 0) AS review
+           FROM correlated_domains WHERE domain = ? COLLATE NOCASE""",
+        (domain,),
+    )
+    counts = {"total": lv["total"] if lv else 0, "accepted": lv["accepted"] if lv else 0, "review": lv["review"] if lv else 0}
+    latest_run = monitor_query_one(
+        "SELECT run_id FROM recon_runs WHERE domain = ? COLLATE NOCASE ORDER BY run_id DESC LIMIT 1",
+        (domain,),
+    )
+    latest_dom = monitor_query_one(
+        "SELECT last_seen_run_id AS rid FROM correlated_domains WHERE domain = ? COLLATE NOCASE ORDER BY last_seen_run_id DESC LIMIT 1",
+        (domain,),
+    )
+    pages = max((total + per_page - 1) // per_page, 1)
+    rows = monitor_query(
+        f"""SELECT fqdn, score, level, signals, evidence, first_seen_run_id, last_seen_run_id
+            FROM correlated_domains WHERE {where_sql}
+            ORDER BY score DESC, fqdn LIMIT ? OFFSET ?""",
+        tuple(params) + (per_page, (page - 1) * per_page),
+    )
+    return render_template(
+        "correlation.html",
+        target=target,
+        rows=rows,
+        total=total,
+        page=page,
+        per_page=per_page,
+        pages=pages,
+        q=q,
+        level=level,
+        counts=counts,
+        latest_run_id=latest_run["run_id"] if latest_run is not None else (latest_dom["rid"] if latest_dom is not None else None),
     )
 
 

@@ -483,10 +483,10 @@ curl -s -X POST "http://127.0.0.1:${MCP_PORT}/mcp" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 ```
 
-The result's `tools` array should list all 17: `list_targets`,
+The result's `tools` array should list all 18: `list_targets`,
 `get_target`, `list_runs`, `get_run`, `list_artifact_kinds`,
 `get_artifact`, `list_raw_file_kinds`, `get_raw_file`, `get_findings`,
-`diff_runs`, `health`, plus the DNS-monitoring tools `list_monitor_runs`,
+`diff_runs`, `health`, the horizontal-correlation tool `get_correlated_domains`, plus the DNS-monitoring tools `list_monitor_runs`,
 `get_dns_history`, `list_fdns_snapshots`, `get_fdns_snapshot`,
 `list_monitor_artifact_kinds`, `get_monitor_artifact` — each with its
 `inputSchema`. If this comes back empty or 400s, the session ID didn't
@@ -566,6 +566,7 @@ need to call `list_runs`/`get_target` first just to find the latest
 | `get_raw_file(domain, kind, run_id?, max_lines?)` | A whitelisted file verbatim (nmap/Shodan output, the LLM prompt, precomputed diffs), clipped to `max_lines`. |
 | `get_findings(domain, run_id?, severity?, q?, page?, per_page?)` | Nuclei findings, severity-filterable, with per-severity counts. |
 | `diff_runs(domain, run_from, run_to)` | What's new/gone between two runs across subdomains, IPs, URLs, vhosts, emails. |
+| `get_correlated_domains(domain, level?, q?, min_score?, page?, per_page?)` | Correlated sibling domains from the automatic hdc source (`correlated_domains`): score, level (`accepted`/`review`), signals, evidence and first/last seen runs; filterable by `q` and `min_score`. |
 | `list_monitor_runs(domain)` | DNS monitoring module runs (`monitor_runs`): `dns-history` (-dh) / `fdns-snapshot` (-fs), newest first, plus the latest finished run per module and the history host counters (total/active/gone). |
 | `get_dns_history(domain, host?, status?, since?, q?, page?, per_page?)` | Host history from the -dh module (`dns_history_hosts`): `status` all/active/gone (against the latest finished history run), `since` a history run_id or `YYYYMMDD` (first seen on/after), optional `q` substring; with `host` also returns that host's record history (`dns_history_records`). |
 | `list_fdns_snapshots(domain)` | FDNS snapshots recorded by the -fs module, newest first, with per-snapshot rows/fqdns/wildcard counts. |
@@ -585,7 +586,8 @@ writing:
 `subdomains_internal_ipv4`, `subdomains_external_ipv4`,
 `subdomains_external_ipv6`, `zone_transfer`, `ips`, `infra_as`,
 `infra_blocks`, `webapp_consolidated`, `robots_urls`, `vhosts_strong`,
-`emails`, `js_secrets`, `js_params`.
+`emails`, `js_secrets`, `js_params`, `correlation_found`, `correlation_review`,
+`correlation_candidates`, `correlation_evidence`, `correlation_summary`.
 
 ### `get_raw_file` kinds
 

@@ -133,6 +133,7 @@
 │   ├── bruteforce.sh, ns-brute.sh, nsec-walk.sh, ptr-sweep.sh, asn-sweep.sh,
 │   ├── caa-enum.sh, dns-mining.sh, srv-enum.sh, zonetransfer.sh,
 │   ├── vhost-check.sh, vhost-probe.sh,
+│   ├── hdc.sh                          correlação horizontal de domínios (hdc v2, roda em todo recon, sem flag: RDAP/CNPJ/DNS/CT/web/permutações + adaptadores → domains_correlation_* + correlated_domains)
 │   └── …  (cada arquivo expõe uma função, executada por domains_sources.sh)
 │
 ├── support/
@@ -148,6 +149,7 @@
 │   │                                   OpenAPI 3.0 YAML + Postman Collection v2.1) +
 │   │                                   jwt_forge_confusion.py (conversão JWK→PEM + forja de
 │   │                                   token HS256 pro branch de algorithm-confusion do jwt_analyze()) +
+│   │                                   hdc_permute.py / hdc_helper.py / favicon_mmh3.py (gerador de candidatos e parsers da correlação horizontal hdc) +
 │   │                                   web_report_healthcheck.sh (sonda do HEALTHCHECK Docker da
 │   │                                   imagem — só reporta unhealthy se o dashboard foi de fato
 │   │                                   pedido via -ru|--report-up e seu /health não responder) +
@@ -506,6 +508,8 @@ collector-docker --shutdown           # encerra quando terminar</code></pre>
 <p>Vale notar que <code>--report-up</code> nomeia um único container fixo (<code>COLLECTOR_CONTAINER_NAME</code>, default <code>collector-reconnaissance</code>) e publica uma única porta fixa — é feito pra rodar uma vez, não várias em paralelo. Rodar vários recons ao mesmo tempo contra domínios diferentes funciona bem sem <code>--report-up</code> (lock por alvo + containers anônimos + banco de resultados em modo WAL tornam isso seguro); suba um único dashboard compartilhado depois pra ver todos juntos.</p>
 
 <p>O dashboard não é estritamente read-only: sua tabela <code>Targets — latest run</code> permite selecionar um ou mais domínios e apagá-los após confirmação (<code>POST /targets/delete</code>), e o equivalente na CLI é <code>-dd|--delete-domains d1,d2</code> (separados por vírgula, pode repetir; <code>-dd</code> tem que ser usado isolado — o <code>collector</code> rejeita qualquer outra flag junto). Os dois caminhos removem as linhas do domínio de todas as tabelas (<code>findings</code>, <code>search_index</code>, <code>assets</code>, <code>recon_runs</code>, <code>monitor_runs</code>, <code>dns_history_hosts</code>, <code>dns_history_records</code>, <code>fdns_snapshots</code>, <code>targets</code>) e apagam <code>outputs/&lt;domain&gt;/</code> por completo; a transação do banco faz commit antes de qualquer remoção no filesystem, então uma falha de escrita no banco deixa os outputs intactos. Essa é a única escrita que o app Flask faz — todo caminho de leitura continua abrindo o SQLite com <code>mode=ro</code>.</p>
+
+<p>Cada target tem também a página <code>/targets/&lt;domain&gt;/correlation</code>, que lê <code>correlated_domains</code> (fonte <code>sources/hdc.sh</code>, que roda em todo recon): cards accepted/review/total, abas accepted/review/all, filtro por domínio/sinal/evidência e paginação; os arquivos <code>domains_correlation_*.txt/.tsv</code> ficam disponíveis pelos kinds <code>correlation_found</code>, <code>correlation_review</code>, <code>correlation_candidates</code>, <code>correlation_evidence</code> e <code>correlation_summary</code> em <code>ARTIFACT_KINDS</code>, e a tool MCP <code>get_correlated_domains(domain, level?, q?, min_score?, page?, per_page?)</code> expõe as mesmas linhas.</p>
 
 <p>Cada target tem também a página <code>/targets/&lt;domain&gt;/monitor</code>, que lê as tabelas dos módulos de monitoramento (<code>-dh</code>/<code>-fs</code>, veja <code>docs/dns-monitoring-modules-pt-br.md</code>): os runs de módulo com status/contadores, o histórico de hosts com filtro <code>all|active|gone</code> e busca, o histórico de registros de um host (clicando no fqdn) e os snapshots FDNS (por data, com opção de incluir linhas wildcard). Os artefatos dos módulos (<code>dns_history_*.txt</code>, <code>dns_history_changes.txt</code>, <code>fdns_snapshot*.tsv</code>, <code>fdns_snapshot_diff.txt</code>) são servidos por <code>/targets/&lt;domain&gt;/monitor/&lt;run_id&gt;/&lt;kind&gt;</code> com uma whitelist própria (<code>MONITOR_ARTIFACT_KINDS</code>) — mesma regra de <code>ARTIFACT_KINDS</code>: só tipo listado é servido. Se o banco for anterior a essas tabelas, a página lê como vazia até o próximo run de módulo aplicar o schema.</p>
 

@@ -461,6 +461,7 @@ DELETE FROM monitor_runs WHERE domain = '${d_safe}';
 DELETE FROM dns_history_hosts WHERE domain = '${d_safe}';
 DELETE FROM dns_history_records WHERE domain = '${d_safe}';
 DELETE FROM fdns_snapshots WHERE domain = '${d_safe}';
+DELETE FROM correlated_domains WHERE domain = '${d_safe}';
 DELETE FROM targets WHERE domain = '${d_safe}';
 COMMIT;
 SQL
